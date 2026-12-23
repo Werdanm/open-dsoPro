@@ -158,6 +158,7 @@ private:
     View view_;
     Phosphor phosphor_;
     bool mapOn_ = false;                    // яркость копится в карте
+    Curve mapCurve_ = Curve::Splines;       // каким видом линии она накоплена
     bool mapShown_ = false;                 // карта соответствует экрану
     Measurement meas_;
     Record last_;

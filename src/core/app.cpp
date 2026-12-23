@@ -238,7 +238,7 @@ void App::rebuild() {
     if (recLive_) {
         const uint64_t s = spp();
         const int64_t from = last_.trigQ16 - int64_t(trigX_) * int64_t(s);
-        view_.build(last_, s, trigX_);
+        view_.build(last_, {s, trigX_, set_.curve});
         if (!measureDue()) { dirty_ |= PMemory; fieldDirty_ = true; return; }   // цифры реже кадров
         meas_ = measure(last_, from >> 16, (from + int64_t(kWaveW * s)) >> 16, nullptr, !running_);
         // По всей записи частота точнее. После STOP важнее то, что выбрали на экране.
@@ -276,8 +276,11 @@ void App::accumulate() {
         lastFade_ = t;
         phosphor_.fade();
     }
+    // Другой вид линии: старую карту держим до первого захвата в новом, иначе накопленное пропало бы зря.
+    if (mapCurve_ != set_.curve && spp() < 65536) phosphor_.clear();
+    mapCurve_ = set_.curve;
     setScale();
-    phosphor_.add(last_, {spp(), trigX_}, scene_);
+    phosphor_.add(last_, {spp(), trigX_, set_.curve}, scene_);
     mapShown_ = true;
 }
 
@@ -695,6 +698,11 @@ void App::menuAction(MenuItem item, int dir) {
         case I::Holdoff: set_.holdoff = uint8_t(std::clamp(set_.holdoff + d, 0, kHoldoffCount - 1)); break;
         case I::Theme: set_.light = !set_.light; redrawAll(); return;
         case I::Grid: set_.grid = step(set_.grid, d, 3); return;
+        case I::Curve:                                    // это только рисование: захват, лента и ожидание идут дальше
+            set_.curve = step(set_.curve, d, 3);
+            if (recLive_) rebuild();                      // карту люминофора обновит accumulate()
+            fieldDirty_ = true;
+            return;
         case I::Trace: set_.phosphor = !set_.phosphor; settingChanged(false); return;
         case I::Persist: set_.persist = step(set_.persist, d, 3); settingChanged(false); return;
         case I::Acquire: set_.acquire = step(set_.acquire, d, 3); settingChanged(false); return;
@@ -780,7 +788,8 @@ void App::menuValue(MenuItem item, char* out) const {
         case I::Holdoff: if (set_.holdoff) si(out, kHoldoffUs[set_.holdoff], -6, "s"); else put(out, "Off"); break;
         case I::Theme: put(out, set_.light ? "Light" : "Dark"); break;
         case I::Grid: put(out, set_.grid == Grid::Full ? "Full" : set_.grid == Grid::Axes ? "Axes" : "Off"); break;
-        case I::Trace: put(out, set_.phosphor ? "Phosphor" : "Line"); break;
+        case I::Curve: put(out, set_.curve == Curve::Splines ? "Splines" : set_.curve == Curve::Lines ? "Lines" : "Dots"); break;
+        case I::Trace: put(out, set_.phosphor ? "Phosphor" : "Normal"); break;
         case I::Persist: put(out, set_.persist == 0 ? "Short" : set_.persist == 1 ? "Long" : "Hold"); break;
         case I::Acquire: put(out, set_.acquire == Acquire::Normal ? "Normal" : set_.acquire == Acquire::Peak ? "Peak" : "HD"); break;
         case I::Volts: {
@@ -1099,7 +1108,7 @@ void App::tick() {
             last_ = acq_.rollView();
             markRecord();
             dimmed_ = false;
-            view_.build(last_, spp(), kWaveW, &acq_);
+            view_.build(last_, {spp(), kWaveW, set_.curve}, &acq_);
             if (measureDue()) { meas_ = measure(last_, 0, last_.length, &acq_); remeasure_ = false; measured(); }
             startDrawing();
         } else if (stopping_ && t > stopAt_) {
@@ -1224,7 +1233,7 @@ void App::startDrawing() {
     s.theme = &theme();
     s.view = &view_;
     const bool live = last_.length && (recLive_ || (running_ && rolling()));
-    s.time = {live ? spp() : 0, running_ && rolling() ? kWaveW : trigX_};
+    s.time = {live ? spp() : 0, running_ && rolling() ? kWaveW : trigX_, set_.curve};
     s.map = mapShown_ && !phosphor_.empty() ? &phosphor_ : nullptr;
     s.dwell = set_.phosphor && !s.map && live && s.time.sppQ16 >= kDwellFrom ? &last_ : nullptr;
     s.grid = set_.grid;

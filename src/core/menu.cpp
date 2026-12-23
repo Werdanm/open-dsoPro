@@ -9,7 +9,7 @@ using I = MenuItem;
 constexpr I kRoot[] = {I::OpenMeasure, I::OpenTrigger, I::OpenDisplay, I::OpenSystem, I::OpenFiles, I::OpenSave, I::Acquire};
 constexpr I kMeasure[] = {I::Freq, I::Period, I::Duty, I::Vpp, I::Rms, I::Avg, I::Max, I::Min, I::Rate};
 constexpr I kTrigger[] = {I::Mode, I::Fast20, I::Type, I::Condition, I::Width, I::Noise, I::Holdoff};
-constexpr I kDisplay[] = {I::Trace, I::Persist, I::Theme, I::Grid};
+constexpr I kDisplay[] = {I::Curve, I::Trace, I::Persist, I::Theme, I::Grid};
 constexpr I kSystem[] = {I::Zero, I::Volts, I::Defaults, I::SelfTest, I::Version};
 constexpr I kFile[] = {I::OpenFile, I::DeleteFile};
 constexpr I kSave[] = {I::SavePng, I::SaveRaw, I::SaveBoth, I::Cancel};
@@ -56,7 +56,7 @@ const char* Menu::label(MenuItem i) {
         "Frequency", "Period", "Duty", "Vpp", "RMS", "Average", "Max", "Min", "Sample rate",
         "Acquire",
         "Mode", "20MSa/s", "Type", "Pulse", "Width", "Noise rej.", "Holdoff",
-        "Trace", "Persistence", "Theme", "Grid",
+        "Curve", "Trace", "Persistence", "Theme", "Grid",
         "Zero adjust", "Volts", "Defaults", "Self-test", "Version",
         "", "No files", "Open", "Delete",
         "PNG", "Raw", "Both", "Cancel"};

@@ -24,6 +24,7 @@ struct Settings {
     uint8_t persist = 1;                    // номер в kFadeMs
     Acquire acquire = Acquire::Normal;
     Grid grid = Grid::Full;
+    Curve curve = Curve::Splines;
 };
 constexpr uint32_t kWidths[] = {200, 500, 1000, 2000, 5000, 10'000, 20'000, 50'000, 100'000,
                                 200'000, 500'000, 1'000'000, 2'000'000, 5'000'000, 10'000'000};
@@ -41,7 +42,7 @@ enum class MenuItem : uint8_t {
     Freq, Period, Duty, Vpp, Rms, Avg, Max, Min, Rate,
     Acquire,
     Mode, Fast20, Type, Condition, Width, Noise, Holdoff,
-    Trace, Persist, Theme, Grid,
+    Curve, Trace, Persist, Theme, Grid,
     Zero, Volts, Defaults, SelfTest, Version,
     AFile, NoFiles, OpenFile, DeleteFile,
     SavePng, SaveRaw, SaveBoth, Cancel

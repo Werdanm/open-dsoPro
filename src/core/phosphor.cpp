@@ -29,10 +29,30 @@ struct Dwell {
 bool collect(Dwell& d, const Record& r, const Horizontal& h, const Vertical& v, int x) {
     const int64_t a = r.trigQ16 + int64_t(x - h.trigX) * int64_t(h.sppQ16);
     const int64_t b = a + int64_t(h.sppQ16), last = int64_t(r.length) - 1;
+    if (h.sppQ16 < 65536 && h.curve == Curve::Dots) {    // столбец без выборки остаётся пустым
+        const int64_t i = (a + 0xFFFF) >> 16;
+        if (i < 0 || i > last || i << 16 >= b) return false;
+        int lo, hi;
+        r.span(uint32_t(i), lo, hi);
+        d.segment((v.rowQ4(hi) + 8) >> 4, (v.rowQ4(lo) + 8) >> 4);
+        return true;
+    }
     if (a < 0 || (b >> 16) >= last) return false;
     auto row = [&](int q4) { return (v.rowQ4(q4) + 8) >> 4; };
     if (h.sppQ16 < 65536) {
         hal::spent(150);
+        if (h.curve == Curve::Lines) {
+            const int64_t i = (a >> 16) + 1;             // излом внутри столбца
+            const int from = row(lineAt(r, a)), to = row(lineAt(r, b));
+            if (i << 16 < b) {
+                const int mid = row(r.q4(uint32_t(i)));
+                d.segment(from, mid);
+                d.segment(mid, to);
+            } else {
+                d.segment(from, to);
+            }
+            return true;
+        }
         d.segment(row(curveAt(r, a)), row(curveAt(r, b)));
         return true;
     }
@@ -71,6 +91,13 @@ int curveAt(const Record& r, int64_t pos) {              // Катмулл-Ро�
     k = ((k * f) >> 12) + 2 * p0 - 5 * p1 + 4 * p2 - p3;
     k = ((k * f) >> 12) + p2 - p0;
     return std::clamp(p1 + ((k * f) >> 13), 0, 255 * 16);
+}
+
+int lineAt(const Record& r, int64_t pos) {
+    const int64_t last = int64_t(r.length) - 1;
+    const int64_t i = std::clamp<int64_t>(pos >> 16, 0, last);
+    const int p = r.q4(uint32_t(i)), q = r.q4(uint32_t(std::min(i + 1, last)));
+    return p + (((q - p) * (int(pos & 0xFFFF) >> 4)) >> 12);
 }
 
 bool dwellColumn(const Record& r, const Horizontal& h, const Vertical& v, int x, uint8_t alpha[kWaveH]) {

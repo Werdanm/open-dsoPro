@@ -1793,6 +1793,176 @@ static void damagedRecordsAreRefused() {
     CHECK(opened > 30 && opened < 200);
 }
 
+// ---------------------------------------------------------------- вид линии
+
+static void curveStyles() {
+    for (const char* signal : {"sine1m", "square"}) for (int tb : {0, 1, 2}) for (int phosphor : {0, 1}) {
+        App& app = freshApp(signal, true, 12);
+        if (phosphor) setItem(app, MenuPage::Display, MenuItem::Trace, 1);
+        runFor(app, 500);
+        app.press(KeyHalf);                                // уровень на середину: фронт посреди экрана
+        toTimebase(app, tb);
+        runFor(app, 500);
+        app.press(KeyRun);
+        runFor(app, 300);
+        CHECK(app.settings().curve == Curve::Splines && app.scene().time.sppQ16 < 65536);
+        const auto splines = app.view();
+        setItem(app, MenuPage::Display, MenuItem::Curve, 1);
+        settle(app);
+        const auto lines = app.view();
+        setItem(app, MenuPage::Display, MenuItem::Curve, 1);
+        settle(app);
+        const auto dots = app.view();
+        CHECK(app.settings().curve == Curve::Dots && dots.dot > 0 && !lines.dot && !splines.dot && (app.scene().map != nullptr) == bool(phosphor));
+        const Record& r = app.shown();
+        const double spp = double(app.scene().time.sppQ16) / 65536;
+        std::vector<int> at(kWaveW, -1);                   // какая выборка в каком столбце, посчитано независимо
+        int inside = 0;
+        for (uint32_t i = 0; i < r.length; ++i) {
+            const double x = (double(i) - double(r.trigQ16) / 65536) / spp + app.trigX();
+            if (x >= 0 && x < kWaveW) { at[size_t(x)] = int(i); ++inside; }
+        }
+        CHECK(inside > 20);
+        int shown = 0;
+        for (int x = 0; x < kWaveW; ++x) {
+            const Column d = dots.col[x], l = lines.col[x];
+            shown += d.lo <= d.hi;
+            CHECK((d.lo <= d.hi) == (at[size_t(x)] >= 0));
+            if (at[size_t(x)] < 0) continue;
+            const int q = r.q4(uint32_t(at[size_t(x)]));
+            CHECK(d.lo == q && d.hi == q && l.lo <= q && l.hi >= q);
+        }
+        CHECK(shown == inside);
+        // Прямая не выходит за соседние выборки, а сплайн у крутого фронта рисует выброс, которого не мерили.
+        int lo = 9999, hi = 0, over = 0;
+        for (uint32_t i = 0; i < r.length; ++i) { lo = std::min(lo, r.q4(i)); hi = std::max(hi, r.q4(i)); }
+        for (int x = 0; x < kWaveW; ++x) {
+            CHECK(lines.col[x].lo >= lo && lines.col[x].hi <= hi);
+            over = std::max(over, int(splines.col[x].hi) - hi);
+        }
+        if (!std::strcmp(signal, "square")) CHECK(over > 16);
+        // На экране между точками пусто.
+        app.press(KeyDown); app.press(KeyUp);
+        settle(app);
+        const auto screen = picture();
+        int lit = 0;
+        for (int x = 0; x < kWaveW; ++x) {
+            bool near = false;
+            for (int k = std::max(0, x - 1); k <= std::min(kWaveW - 1, x + 1); ++k) near |= at[size_t(k)] >= 0;
+            bool any = false;
+            for (int y = 60; y < 200; ++y) any |= screen[size_t((kFieldY + y - 20) * 320 + kFieldX + x)] == kDark.trace;
+            lit += any;
+            CHECK(near || !any);
+        }
+        CHECK(lit > 15);
+    }
+    // Где точек больше, чем столбцов, вид ничего не меняет.
+    App& app = freshApp("square", true, 12);
+    toTimebase(app, 11);
+    runFor(app, 300);
+    app.press(KeyRun);
+    runFor(app, 300);
+    settle(app);
+    const auto was = picture();
+    for (int i = 0; i < 2; ++i) {
+        setItem(app, MenuPage::Display, MenuItem::Curve, 1);
+        settle(app);
+        CHECK(picture() == was);
+    }
+}
+static void dotsFillThePhosphor() {
+    // Запуск попадает в разные места между выборками, поэтому точки за много захватов рисуют форму целиком.
+    App& app = freshApp("sine1m", true, 12);
+    setItem(app, MenuPage::Display, MenuItem::Trace, 1);
+    setItem(app, MenuPage::Display, MenuItem::Persist, 1);
+    setItem(app, MenuPage::Display, MenuItem::Curve, 2);
+    toTimebase(app, 0);
+    runFor(app, 3000);
+    CHECK(app.scene().map != nullptr);
+    int columns = 0, lit = 0, far = 0;
+    const Vertical& v = app.scene();
+    const double perPx = double(kTimebaseNs[0]) * kDivsX / kWaveW * 1e-9;
+    const double px = 1e6 / kUvPerCode[kRanges[app.range()].gain] * v.pxPerCodeQ12 / 4096;
+    for (int x = 0; x < kWaveW; ++x) {
+        bool any = false;
+        const double y = v.groundY - px * std::sin(6.283185307 * 1e6 * (x + 0.5 - app.trigX()) * perPx);
+        for (int row = 0; row < kWaveH; ++row) {
+            if (!app.phosphor().level(x, row)) continue;
+            any = true;
+            ++lit;
+            far += std::fabs(row - y) > 6;
+        }
+        columns += any;
+    }
+    std::printf("  dots: %d columns of %d, %d pixels, %d far\n", columns, kWaveW, lit, far);
+    CHECK(columns > 250 && far < lit / 50);
+}
+static void curveKeepsThePhosphor() {
+    // Смена вида не выбрасывает накопленное: карта живёт до первого захвата в новом виде.
+    auto lit = [](const App& app) {
+        int n = 0;
+        for (int x = 0; x < kWaveW; ++x) for (int y = 0; y < kWaveH; ++y) n += app.phosphor().level(x, y) > 0;
+        return n;
+    };
+    for (int tb : {0, 2, 4, 6}) for (bool stopped : {true, false}) {
+        // Меандр виден полторы секунды, затем тишина: в Normal новых захватов нет.
+        App& app = freshApp(nullptr, true, 12);
+        sim::setSignal([](double t) { return t < 1.5 && std::fmod(t, 50e-6) < 15e-6 ? 3.0 : 0.0; });
+        setItem(app, MenuPage::Display, MenuItem::Trace, 1);
+        setItem(app, MenuPage::Display, MenuItem::Persist, 1);
+        runFor(app, 200);
+        app.press(KeyHalf);
+        app.press(KeyTrig);
+        toTimebase(app, tb);
+        runFor(app, 2500);
+        if (stopped) app.press(KeyRun);
+        runFor(app, 1500);
+        const int before = lit(app);
+        CHECK(before > 300 && app.scene().map && app.running() == !stopped);
+        for (int i = 0; i < 2; ++i) {
+            setItem(app, MenuPage::Display, MenuItem::Curve, 1);
+            runFor(app, 300);
+            CHECK(app.scene().map && lit(app) == before);
+        }
+    }
+    // Новый захват: от сплайнов в карте Dots ничего не остаётся, а где вид не важен, накопленное цело.
+    for (int tb : {0, 5}) {
+        App& app = freshApp(nullptr, true, 12);            // размах меняется: след прежнего есть только в накопленном
+        sim::setSignal([](double t) { return std::fmod(t, 50e-6) < 15e-6 ? (t < 1.2 ? 3.0 : 2.2) : 0.0; });
+        setItem(app, MenuPage::Display, MenuItem::Trace, 1);
+        setItem(app, MenuPage::Display, MenuItem::Persist, 1);
+        runFor(app, 300);
+        app.press(KeyHalf);
+        toTimebase(app, tb);
+        runFor(app, 1500);
+        const int before = lit(app);
+        setItem(app, MenuPage::Display, MenuItem::Curve, 2);
+        runFor(app, 1500);
+        CHECK(app.scene().map && (tb ? lit(app) >= before : lit(app) < before));
+    }
+}
+static void curveIsOnlyDrawing() {
+    // Смена вида не перезапускает ни ожидание события, ни ленту, и переживает выключение.
+    App& wait = freshApp("dc", true, 12);
+    toTimebase(wait, 8);
+    wait.press(KeyTrig); wait.press(KeyTrig);
+    runFor(wait, 4000);
+    const auto records = wait.acquisition().stats().records;
+    for (int i = 0; i < 2; ++i) { setItem(wait, MenuPage::Display, MenuItem::Curve, 1); runFor(wait, 1200); }
+    CHECK(wait.running() && wait.watchShown() == 100 && wait.acquisition().stats().records == records);
+    runFor(wait, 3000);
+    reboot(wait);
+    CHECK(wait.settings().curve == Curve::Dots);
+
+    App& tape = freshApp("slow");
+    toTimebase(tape, 20);
+    runFor(tape, 4000);
+    const uint32_t before = tape.shown().length;
+    setItem(tape, MenuPage::Display, MenuItem::Curve, 1);
+    runFor(tape, 500);
+    CHECK(tape.shown().length > before && tape.acquisition().stats().scanGaps == 0);
+}
+
 int main(int argc, char** argv) {
     struct T { const char* name; void (*fn)(); };
     const T tests[] = {{"adcBits", adcBits}, {"hysteresisRejectsNoise", hysteresisRejectsNoise},
@@ -1824,6 +1994,7 @@ int main(int argc, char** argv) {
         {"rareEventInNormal", rareEventInNormal}, {"filesSpareTheRoll", filesSpareTheRoll}, {"fileKeepsItsVolts", fileKeepsItsVolts},
         {"savedOverTheList", savedOverTheList}, {"settingsDoNotBreakWaiting", settingsDoNotBreakWaiting},
         {"fileList", fileList}, {"unsavedRecordIsAsked", unsavedRecordIsAsked}, {"damagedRecordsAreRefused", damagedRecordsAreRefused},
+        {"curveStyles", curveStyles}, {"dotsFillThePhosphor", dotsFillThePhosphor}, {"curveIsOnlyDrawing", curveIsOnlyDrawing}, {"curveKeepsThePhosphor", curveKeepsThePhosphor},
         {"randomKeysAreSafe", randomKeysAreSafe}};
     for (const T& t : tests) {
         if (argc > 1 && !std::strstr(argv[1], t.name)) continue;   // можно назвать нужные тесты

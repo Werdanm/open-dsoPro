@@ -20,10 +20,15 @@ struct Vertical {                           // код АЦП -> строка п�
     }
 };
 
-struct Horizontal { uint64_t sppQ16 = 65536; int trigX = kWaveW / 2; };
+// Чем заполнить промежутки, когда точек записи меньше, чем пикселей. Dots: ничем, видны только сами выборки.
+// На медленных развёртках точек больше, чем столбцов, и вид линии ничего не меняет.
+enum class Curve : uint8_t { Splines, Lines, Dots };
+
+struct Horizontal { uint64_t sppQ16 = 65536; int trigX = kWaveW / 2; Curve curve = Curve::Splines; };
 
 // Плавная кривая через соседние точки, позиция Q16, результат код × 16.
 int curveAt(const Record& r, int64_t posQ16);
+int lineAt(const Record& r, int64_t posQ16);              // то же по прямой между соседними точками
 
 // С какой плотности точек (на пиксель, Q16) хватает одной записи.
 constexpr uint64_t kDwellFrom = 8 << 16;

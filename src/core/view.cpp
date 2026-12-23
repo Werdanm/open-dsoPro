@@ -18,6 +18,18 @@ bool joined(const View& v, int x, Column& c) {
     return true;
 }
 constexpr int kPen = 13;                                  // половина толщины луча, 1/16 пикселя
+constexpr uint64_t kBigDot = 65536 / 4;                   // от четырёх пикселей между выборками точка 3×3
+
+// Вертикальный штрих; края сглажены по доле пикселя.
+void stroke(uint16_t* buf, const Vertical& v, Column c, int pen, uint16_t color) {
+    const int top = v.rowQ4(c.hi) - pen + 8, bottom = v.rowQ4(c.lo) + pen + 8;
+    if (bottom <= 0 || top >= kWaveH * 16) return;
+    const int r0 = std::clamp(top >> 4, 0, kWaveH - 1), r1 = std::clamp((bottom - 1) >> 4, 0, kWaveH - 1);
+    for (int r = r0; r <= r1; ++r) {
+        const int cover = std::min(bottom, r * 16 + 16) - std::max(top, r * 16);
+        buf[r] = blend(buf[r], color, std::clamp(cover, 0, 16) * 2);
+    }
+}
 }  // namespace
 
 uint32_t isqrt(uint64_t v) {
@@ -29,13 +41,22 @@ uint32_t isqrt(uint64_t v) {
     return uint32_t(r);
 }
 
-void View::build(const Record& r, uint64_t sppQ16, int trigX, Acquisition* feed) {
+void View::build(const Record& r, const Horizontal& h, Acquisition* feed) {
+    const uint64_t sppQ16 = h.sppQ16;
+    dot = h.curve != Curve::Dots || sppQ16 >= 65536 ? 0 : sppQ16 > kBigDot ? 1 : 2;
     const int64_t last = int64_t(r.length) - 1;
     for (int x = 0; x < kWaveW; ++x) {
         hal::spent(uint32_t(sppQ16 >> 16) * 15 + 70);
         if (feed && x % 32 == 0) feed->poll();
-        const int64_t a = r.trigQ16 + int64_t(x - trigX) * int64_t(sppQ16);
+        const int64_t a = r.trigQ16 + int64_t(x - h.trigX) * int64_t(sppQ16);
         const int64_t b = a + int64_t(sppQ16);
+        if (dot) {                                        // столбец без выборки остаётся пустым
+            const int64_t i = (a + 0xFFFF) >> 16;
+            int lo = 1, hi = 0;
+            if (i >= 0 && i <= last && i << 16 < b) r.span(uint32_t(i), lo, hi);
+            col[x] = {uint16_t(lo), uint16_t(hi)};
+            continue;
+        }
         const int64_t i0 = a >> 16, i1 = (b + 0xFFFF) >> 16;
         if (i0 < 0 || i1 > last) { col[x] = {1, 0}; continue; }
         int lo, hi;
@@ -48,9 +69,15 @@ void View::build(const Record& r, uint64_t sppQ16, int trigX, Acquisition* feed)
                 hi = std::max(hi, q);
             }
         } else {                                          // точек меньше, чем пикселей
-            const int u = curveAt(r, a), v = curveAt(r, b);
+            const bool line = h.curve == Curve::Lines;
+            const int u = line ? lineAt(r, a) : curveAt(r, a), v = line ? lineAt(r, b) : curveAt(r, b);
             lo = std::min(u, v);
             hi = std::max(u, v);
+            if (line && (i0 + 1) << 16 < b) {             // излом внутри столбца: сама выборка не должна потеряться
+                const int mid = r.q4(uint32_t(i0 + 1));
+                lo = std::min(lo, mid);
+                hi = std::max(hi, mid);
+            }
         }
         col[x] = {uint16_t(lo), uint16_t(hi)};
     }
@@ -178,15 +205,13 @@ void drawField(const Scene& s, int from, int to) {
             } else if (s.dwell) {
                 if (dwellColumn(*s.dwell, s.time, s, x, alpha))
                     for (int r = 0; r < kWaveH; ++r) if (alpha[r]) buf[r] = blend(buf[r], t.trace, alpha[r]);
+            } else if (s.view && s.view->dot) {
+                const int side = s.view->dot - 1;         // крупная точка заходит в соседние столбцы
+                for (int i = std::max(x - side, 0); i <= std::min(x + side, kWaveW - 1); ++i)
+                    if (c = s.view->col[i]; c.lo <= c.hi)
+                        stroke(buf, s, c, !side ? 16 : i == x ? 24 : 14, s.dimmed ? t.traceDim : t.trace);
             } else if (s.view && joined(*s.view, x, c)) {
-                const uint16_t color = s.dimmed ? t.traceDim : t.trace;
-                const int top = s.rowQ4(c.hi) - kPen + 8, bottom = s.rowQ4(c.lo) + kPen + 8;
-                const int r0 = std::clamp(top >> 4, 0, kWaveH - 1), r1 = std::clamp((bottom - 1) >> 4, 0, kWaveH - 1);
-                if (bottom > 0 && top < kWaveH * 16)
-                    for (int r = r0; r <= r1; ++r) {      // края луча сглажены по доле пикселя
-                        const int cover = std::min(bottom, r * 16 + 16) - std::max(top, r * 16);
-                        buf[r] = blend(buf[r], color, std::clamp(cover, 0, 16) * 2);
-                    }
+                stroke(buf, s, c, kPen, s.dimmed ? t.traceDim : t.trace);
             }
             if (s.cursors) {
                 for (int k = 0; k < 2; ++k) {

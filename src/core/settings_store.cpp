@@ -15,7 +15,7 @@ void encode(const Saved& s, uint8_t* d) {
     std::memset(d, 0, kSlot);
     std::memcpy(d, kMagic, 4);
     const Settings& t = s.set;
-    const uint8_t flags = uint8_t(t.light | t.phosphor << 1 | t.fast20 << 2 | s.ac << 3 | s.x10 << 4);
+    const uint8_t flags = uint8_t(t.light | t.phosphor << 1 | t.fast20 << 2 | s.ac << 3 | s.x10 << 4 | int(t.curve) << 5);
     const uint8_t body[] = {
         uint8_t(t.measures), uint8_t(t.measures >> 8), uint8_t(t.type), uint8_t(t.cond), t.width, t.noise, t.holdoff,
         t.persist, uint8_t(t.acquire), uint8_t(t.grid), flags, uint8_t(s.tb), uint8_t(s.range), uint8_t(s.mode),
@@ -48,7 +48,8 @@ bool decode(const uint8_t* d, Saved& out) {
     t.type = TrigType(p[2]); t.cond = WidthCond(p[3]); t.width = p[4]; t.noise = p[5]; t.holdoff = p[6];
     t.persist = p[7]; t.acquire = Acquire(p[8]); t.grid = Grid(p[9]);
     t.light = p[10] & 1; t.phosphor = p[10] & 2; t.fast20 = p[10] & 4; s.ac = p[10] & 8; s.x10 = p[10] & 16;
-    if (p[13] > 2) return false;
+    if (p[13] > 2 || p[10] >> 5 > 2) return false;
+    t.curve = Curve(p[10] >> 5);
     s.tb = p[11]; s.range = p[12]; s.mode = TrigMode(p[13]);
     s.groundPx = int8_t(p[14]);
     s.trigX = p[15] | p[16] << 8;

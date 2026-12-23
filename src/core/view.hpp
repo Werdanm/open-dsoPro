@@ -14,9 +14,10 @@ struct Column { uint16_t lo, hi; };         // коды АЦП × 16; lo > hi = 
 
 struct View {
     Column col[kWaveW];
+    int dot = 0;                            // 0: столбцы соединены; иначе отдельные точки, 2 = крупные
     void clear() { for (auto& c : col) c = {1, 0}; }
     // feed: лента продолжает писаться во время расчёта, её надо успевать разбирать.
-    void build(const Record& r, uint64_t sppQ16, int trigX, Acquisition* feed = nullptr);
+    void build(const Record& r, const Horizontal& h, Acquisition* feed = nullptr);
 };
 
 struct Measurement {
