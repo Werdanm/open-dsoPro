@@ -120,6 +120,8 @@ Measurement measure(const Record& r, int64_t from, int64_t to, Acquisition* feed
         const uint64_t cyc = span * r.period;             // Q8
         const uint64_t num = uint64_t(edges - 1) * hal::kCpuHz * 256;
         m.freqMilliHz = num / cyc * 1000 + num % cyc * 1000 / cyc;
+        static_assert(hal::kCpuHz == 120'000'000);         // 10^12 / 120 МГц / 256 = 3125 / 96
+        m.periodPs = std::max<uint64_t>(1, cyc * 3125 / 96 / (edges - 1));
         m.dutyPermille = uint16_t(std::min<uint64_t>(1000, (uint64_t(highAtLast) * 1000 + span / 2) / span));
     }
     return m;

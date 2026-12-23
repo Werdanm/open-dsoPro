@@ -186,6 +186,18 @@ void Acquisition::append(const uint16_t* p, uint32_t n) {
     uint32_t head = head_;
     if (cfg_.store == Store::Packed) {
         uint8_t* const out = hal::store();
+        if (cfg_.decim > 1) {                          // медленная лента: одна выборка из середины точки
+            for (uint32_t i = 0; i < n; ++i) {
+                if (cellN_ == cfg_.decim / 2) {
+                    out[head] = decode(p[i]);
+                    if (++head == cap) head = 0;
+                    ++points_;
+                }
+                if (++cellN_ == cfg_.decim) cellN_ = 0;
+            }
+            head_ = head;
+            return;
+        }
         points_ += n;
         while (n) {
             const uint32_t k = std::min(n, cap - head);
@@ -277,16 +289,16 @@ Record Acquisition::stored(uint32_t most) const {
     r.length = uint32_t(std::min<uint64_t>({points_, most, r.capacity}));
     r.first = points_ - r.length;
     r.start = head_ >= r.length ? head_ - r.length : head_ + r.capacity - r.length;
-    r.basePeriod = cfg_.period;
     r.period = cfg_.period * cfg_.decim;
+    r.basePeriod = cfg_.store == Store::Packed ? r.period : cfg_.period;   // пропущенные выборки не в счёт
     r.trigQ16 = int64_t(r.length) << 16;               // лента: «сейчас» у правого края
     return r;
 }
 
 // origin: выборка, с которой начата нулевая точка.
 void Acquisition::finish(bool triggered, Record r, uint64_t origin) {
-    r.basePeriod = cfg_.period;
     r.period = cfg_.period * cfg_.decim;
+    r.basePeriod = cfg_.store == Store::Packed ? r.period : cfg_.period;
     r.triggered = triggered;
     r.lost = hal::samplerLost();
     // Точка из N выборок стоит в их середине.

@@ -10,11 +10,14 @@ namespace dso {
 constexpr int kWaveW = 300, kWaveH = 200;
 constexpr int kDivX = 30, kDivY = 25, kDivsX = 10;
 
-constexpr uint32_t kTimebaseNs[] = {
+constexpr int64_t kTimebaseNs[] = {
     250,        500,        1'000,       2'000,       5'000,       10'000,     20'000,
     50'000,     100'000,    200'000,     500'000,     1'000'000,   2'000'000,  5'000'000,
-    10'000'000, 20'000'000, 50'000'000,  100'000'000, 200'000'000, 500'000'000};
+    10'000'000, 20'000'000, 50'000'000,  100'000'000, 200'000'000, 500'000'000,
+    1'000'000'000, 2'000'000'000, 5'000'000'000, 10'000'000'000, 20'000'000'000, 50'000'000'000};
 constexpr int kTimebases = int(sizeof kTimebaseNs / sizeof kTimebaseNs[0]);
+// Медленнее только лента: в Normal и Single экран оставался бы пустым минутами.
+constexpr int kSlowestTriggered = 19;          // 500 мс/дел
 
 struct RangeInfo {
     int32_t uvPerDiv;

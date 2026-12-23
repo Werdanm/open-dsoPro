@@ -20,6 +20,14 @@ void reset();                       // время, буфер, вход в ис�
 void advance(uint64_t cycles);
 extern double noiseCodes;           // шум, среднеквадратичный, в кодах АЦП
 extern double offsetCodes;          // сдвиг нуля входа, коды АЦП
+extern double gainOffset[5];        // добавка к нему на каждой ступени
+extern double gainError[5];         // во сколько раз ступень усиливает сильнее расчётного
+extern double dacOffset, dacScale;  // настоящая характеристика ЦАП: код АЦП = (ЦАП - offset) × 1000 / scale
+extern uint8_t calSector[4096];     // сектор калибровки во флеш
+extern uint8_t setSector[4096];     // и настроек
+extern int setErases, setPrograms;
+extern int calWrites;               // сколько раз его писали
+extern bool flashBroken;            // запись не проходит
 extern uint32_t loseEvery;          // терять каждый N-й запрос DMA (0 = не терять)
 
 extern uint32_t offScreen;          // сколько раз рисовали мимо экрана

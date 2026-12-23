@@ -44,6 +44,8 @@ with tempfile.TemporaryDirectory() as d:
     assert r.returncode == 0 and 'state = WAIT' in r.stdout and 'watch = 100' in r.stdout, r.stdout + r.stderr
     r = session(port + 3, 'sine', f('truth.png'), 'tb=100ms', 'wait500', f'shot={f("s.png")}', 'info')
     assert r.returncode == 0 and 'scan_gaps = 0' in r.stdout, 'снимок испортил медленную запись: ' + r.stdout + r.stderr
+    r = session(port + 4, 'slow', f('truth.png'), 'tb=2s', 'wait3000', f'shot={f("r.png")}', 'info')
+    assert r.returncode == 0 and 'tb_ns = 2000000000' in r.stdout and 'state = ROLL' in r.stdout, r.stdout + r.stderr
     r = session(port + 2, 'sine', f('truth.png'), 'record=' + f('no.csv'))
     assert r.returncode != 0 and 'STOP' in r.stderr, 'запись на ходу должна быть отклонена'
 print('ok   scope.py')

@@ -11,11 +11,13 @@
 #include "sim/sim.hpp"
 
 namespace {
-uint64_t clk = 0;
+uint64_t clk = 0, flashDone = 0;
 bool running = false, burstMode = false, coupledAc = false;
 uint32_t per = 120, lost = 0, size = hal::kRingSize;
 uint64_t startClk = 0, asked = 0, written = 0;
-int gain = 0, ground = 128;
+int gain = 0;
+double ground = 128;
+uint32_t zeroOffset = 1310, zeroScale = 5000;
 double acMean = 0;
 uint32_t rng = 1;
 std::function<double(double)> input = [](double) { return 0.0; };
@@ -36,7 +38,7 @@ void pump() {                          // «DMA»: дописать всё, чт
         const double t = double(startClk + asked * per) / hal::kCpuHz;
         double v = input(t);
         if (coupledAc) v -= acMean;
-        double c = ground + sim::offsetCodes + v * 1e6 / dso::kUvPerCode[gain];
+        double c = ground + sim::offsetCodes + sim::gainOffset[gain] + v * 1e6 * sim::gainError[gain] / dso::kUvPerCode[gain];
         if (sim::noiseCodes > 0) c += gauss() * sim::noiseCodes;
         ++asked;
         if (sim::loseEvery && asked % sim::loseEvery == 0) { ++lost; continue; }
@@ -54,7 +56,34 @@ uint64_t now() { clk += 20; return clk; }
 void spent(uint32_t c) { sim::advance(c); }
 void idle() { sim::advance(kCpuHz / 1000); if (sim::onIdle) sim::onIdle(); }
 uint32_t flashId() { return 0xEF4010; }                      // 64 КБ с узнаваемым узором
-void flashRead(uint32_t a, uint8_t* to, uint32_t n) { for (uint32_t i = 0; i < n; ++i) to[i] = uint8_t((a + i) * 7 + ((a + i) >> 8)); }
+void flashRead(uint32_t a, uint8_t* to, uint32_t n) {
+    for (uint32_t i = 0; i < n; ++i) {
+        const uint32_t k = a + i - kCalibrationAt;
+        const uint32_t m = a + i - kSettingsAt;
+        to[i] = k < kCalibrationSize ? sim::calSector[k] : m < kSettingsSize ? sim::setSector[m] : uint8_t((a + i) * 7 + ((a + i) >> 8));
+    }
+}
+bool flashBusy() { return clk < flashDone; }
+void eraseSettings() {
+    if (flashBusy()) return;                                 // настоящая микросхема такую команду тоже не примет
+    ++sim::setErases;
+    flashDone = clk + kCpuHz / 16;
+    std::fill(std::begin(sim::setSector), std::end(sim::setSector), uint8_t(0xFF));
+}
+void programSettings(uint32_t at, const uint8_t* d, uint32_t n) {
+    if (flashBusy() || at % 256 + n > 256) return;
+    ++sim::setPrograms;
+    sim::advance(5000);
+    flashDone = clk + kCpuHz / 1000;
+    if (!sim::flashBroken) for (uint32_t i = 0; i < n; ++i) sim::setSector[at + i] &= d[i];   // запись умеет только сбрасывать биты
+}
+bool writeCalibration(const uint8_t* d, uint32_t n) {
+    sim::advance(kCpuHz / 16);                               // стирание
+    ++sim::calWrites;
+    std::fill(std::begin(sim::calSector), std::end(sim::calSector), uint8_t(0xFF));
+    if (!sim::flashBroken) std::copy(d, d + n, sim::calSector);
+    return true;
+}
 void samplerStart(uint32_t period, bool burst, uint32_t n) {
     pump();
     size = n;
@@ -70,7 +99,9 @@ uint64_t samplerWritten() { sim::advance(60); return written; }
 uint32_t samplerLost() { return lost; }
 
 void setGain(int g) { pump(); gain = g; }
-void setGroundCode(int c) { pump(); ground = c; }
+void setZeroLine(uint16_t offset, uint32_t scale) { zeroOffset = offset; zeroScale = scale; }
+void setZeroDac(int dac) { pump(); ground = (dac - sim::dacOffset) * 1000 / sim::dacScale; }
+void setGroundCode(int c) { setZeroDac(int(zeroOffset + zeroScale * uint32_t(c) / 1000)); }
 void setAcCoupling(bool ac) {
     pump();
     coupledAc = ac;
@@ -107,7 +138,11 @@ void selfTest() {                                            // на ПК про
 namespace sim {
 uint16_t screen[kW * kH];
 uint16_t keysDown = 0;
-double noiseCodes = 0.7, offsetCodes = 0;
+double noiseCodes = 0.7, offsetCodes = 0, gainOffset[5] = {}, gainError[5] = {1, 1, 1, 1, 1}, dacOffset = 1310, dacScale = 5000;
+uint8_t calSector[4096], setSector[4096];
+int setErases = 0, setPrograms = 0;
+int calWrites = 0;
+bool flashBroken = false;
 uint32_t loseEvery = 0, offScreen = 0;
 std::function<void()> onIdle;
 
@@ -116,6 +151,15 @@ void advance(uint64_t c) { clk += c; pump(); }
 void reset() {
     clk = 0; running = false; lost = 0; asked = written = 0;
     gain = 0; ground = 128; coupledAc = false; keysDown = 0; loseEvery = 0; noiseCodes = 0.7; offsetCodes = 0; rng = 1;
+    zeroOffset = 1310; zeroScale = 5000; dacOffset = 1310; dacScale = 5000; calWrites = 0; flashBroken = false;
+    for (int i = 0; i < 5; ++i) { gainOffset[i] = 0; gainError[i] = 1; }
+    std::fill(std::begin(calSector), std::end(calSector), uint8_t(0xFF));
+    const uint8_t stock[10] = {0x05, 0x1E, 0, 0, 0x13, 0x88, 0x20, 0x00, 0x14, 0xAC};   // 1310, 5000 и мусор, как пишет сток
+    std::copy(stock, stock + 10, calSector);
+    flashDone = 0; setErases = setPrograms = 0;
+    std::fill(std::begin(setSector), std::end(setSector), uint8_t(0xFF));
+    const uint8_t menu[5] = {0, 0xFF, 0, 2, 0};
+    std::copy(menu, menu + 5, setSector);
     std::fill(std::begin(hal::ring), std::end(hal::ring), uint16_t(0));
 }
 void setSignal(std::function<double(double)> f) { pump(); input = std::move(f); }

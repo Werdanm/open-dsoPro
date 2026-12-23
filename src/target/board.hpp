@@ -5,7 +5,6 @@
 namespace board {
 void init();                                   // всё, кроме тактов
 bool clockOk();                                // кварц запустился, 120 МГц
-bool calibrationFound();                       // калибровка стока прочитана из SPI-флеш
 void delayUs(uint32_t us);
 // Прогнать 4 буфера на заданной скорости и вернуть число потерянных отсчётов.
 constexpr uint32_t kDmaDead = 99999;           // DMA вообще не работает

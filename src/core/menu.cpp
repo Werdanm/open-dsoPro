@@ -9,7 +9,7 @@ constexpr I kRoot[] = {I::OpenMeasure, I::OpenTrigger, I::OpenDisplay, I::OpenSy
 constexpr I kMeasure[] = {I::Freq, I::Period, I::Duty, I::Vpp, I::Rms, I::Avg, I::Max, I::Min, I::Rate};
 constexpr I kTrigger[] = {I::Mode, I::Fast20, I::Type, I::Condition, I::Width, I::Noise, I::Holdoff};
 constexpr I kDisplay[] = {I::Trace, I::Persist, I::Theme, I::Grid};
-constexpr I kSystem[] = {I::Zero, I::SelfTest, I::Version};
+constexpr I kSystem[] = {I::Zero, I::Volts, I::Defaults, I::SelfTest, I::Version};
 
 std::span<const I> items(MenuPage p) {
     switch (p) {
@@ -46,7 +46,7 @@ const char* Menu::label(MenuItem i) {
         "Acquire",
         "Mode", "20MSa/s", "Type", "Pulse", "Width", "Noise rej.", "Holdoff",
         "Trace", "Persistence", "Theme", "Grid",
-        "Zero adjust", "Self-test", "Version"};
+        "Zero adjust", "Volts", "Defaults", "Self-test", "Version"};
     static_assert(sizeof names / sizeof names[0] == size_t(MenuItem::Version) + 1);
     return names[int(i)];
 }

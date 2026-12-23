@@ -18,7 +18,7 @@ enum class TrigMode : uint8_t { Auto, Normal, Single };
 struct CaptureConfig {
     uint32_t period = 120;        // тактов CPU на выборку АЦП
     Store store = Store::Raw;
-    uint32_t decim = 1;           // выборок на точку (Peak и HD)
+    uint32_t decim = 1;           // выборок на точку: Peak и HD сворачивают их, Packed берёт одну
     uint32_t ring = hal::kRingSize;   // размер кольца для Raw
     bool live = false;            // Raw без пауз на поиск
     uint32_t pre = 1000;          // точек до триггера

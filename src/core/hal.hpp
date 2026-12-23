@@ -37,7 +37,10 @@ uint32_t samplerLost();                    // после остановки: з�
 
 // --- Аналоговая часть
 void setGain(int gain);                    // 0..4, от грубого к чувствительному
+// Ноль вольт сдвигает ЦАП. Сначала его калибровка: код ЦАП = offset + scale × код АЦП / 1000.
+void setZeroLine(uint16_t offset, uint32_t scale);
 void setGroundCode(int code);              // какой код АЦП соответствует нулю вольт
+void setZeroDac(int dac);                  // то же напрямую кодом ЦАП 0..4095, для калибровки
 void setAcCoupling(bool ac);
 
 // --- Экран 320×240, RGB565
@@ -50,9 +53,18 @@ void selfTest();                           // экран проверки жел
 
 uint16_t keys();                           // бит (код-1) = 1, пока кнопка нажата
 
-// Внешняя SPI-флеш, только чтение: код микросхемы (JEDEC) и содержимое.
+// Внешняя SPI-флеш: код микросхемы (JEDEC) и содержимое.
 uint32_t flashId();
 void flashRead(uint32_t addr, uint8_t* to, uint32_t n);
+// Прошивка пишет только в два сектора: калибровки и настроек. Их адреса заданы здесь и не передаются,
+// чтобы никакая ошибка выше не могла испортить остальные данные стока.
+constexpr uint32_t kCalibrationAt = 0x13B000, kCalibrationSize = 4096;
+bool writeCalibration(const uint8_t* data, uint32_t n);   // стирает сектор и пишет до 256 байт
+// Настройки: команды только запускают работу, конец показывает flashBusy().
+constexpr uint32_t kSettingsAt = 0x136000, kSettingsSize = 4096;
+bool flashBusy();
+void eraseSettings();
+void programSettings(uint32_t offset, const uint8_t* data, uint32_t n);   // не дальше одной страницы 256 байт
 
 // Учёт времени расчётов. На плате время идёт само, симулятор прибавляет такты.
 #ifdef __arm__

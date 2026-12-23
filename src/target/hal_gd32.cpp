@@ -36,7 +36,7 @@ bool byCpu = false;                            // последний захва�
 uint32_t cpuDone = 0, cpuCycles = 0, cpuPhase = 0, cpuX100 = 0;
 uint32_t lastCycles = 0;
 uint64_t cycles64 = 0;
-struct { uint16_t offset; uint32_t scale; bool valid; } cal{1310, 5000, false};
+uint32_t zeroOffset = 1310, zeroScale = 5000;  // перевод кода АЦП в код ЦАП
 
 DmaChannel& channel() { return DMA1->ch[direct ? 0 : 2]; }
 uint32_t tcFlag() { return direct ? 1u << 1 : 1u << 9; }
@@ -109,23 +109,64 @@ void lcdInit() {
     command(0x29);
 }
 
-// --- SPI-флеш: только чтение. Стоковые данные прошивка никогда не изменяет.
+// --- SPI-флеш. Пишем только секторы калибровки и настроек, остальные данные стока не изменяем.
 uint8_t spi(uint8_t v) {
     while (!(SPI1->SR & 2)) {}
     SPI1->DR = v;
     while (!(SPI1->SR & 1)) {}
     return uint8_t(SPI1->DR);
 }
-void readCalibration() {
-    GPIOC->BRR = 1u << 4;
-    for (uint8_t b : {0x03, 0x13, 0xB0, 0x00}) spi(b);
-    uint8_t d[6];
-    for (uint8_t& b : d) b = spi(0xFF);
+inline void flashSelect() { GPIOC->BRR = 1u << 4; }
+// Микросхеме нужна пауза между командами: у W25Q до 50 нс после стирания и записи.
+// Без неё CS поднимался бы на два такта, 17 нс, и следующая команда могла потеряться.
+void flashRelease() {
+    while (SPI1->SR & (1u << 7)) {}            // последний такт SPI ещё не кончился
     GPIOC->BSRR = 1u << 4;
-    const uint16_t offset = uint16_t(d[0] << 8 | d[1]);
-    const uint32_t scale = uint32_t(d[2]) << 24 | uint32_t(d[3]) << 16 | uint32_t(d[4]) << 8 | d[5];
-    // Пределы следуют из диапазонов перебора DAC в стоковой калибровке.
-    if (offset >= 200 && offset <= 2500 && scale >= 1000 && scale <= 15000) cal = {offset, scale, true};
+    dsb();
+    for (int i = 0; i < 4; ++i) __asm volatile("nop\nnop\nnop\nnop");   // не меньше 16 тактов, 133 нс
+}
+void flashCommand(uint8_t c) {                 // команда из одного байта
+    flashSelect();
+    spi(c);
+    flashRelease();
+}
+uint8_t flashStatus() {
+    flashSelect();
+    spi(0x05);
+    const uint8_t s = spi(0xFF);
+    flashRelease();
+    return s;
+}
+bool flashReady(uint32_t ms) {                 // ждёт конца стирания или записи
+    for (uint32_t i = 0; i < ms * 10; ++i) {
+        const uint8_t s = flashStatus();
+        if (!(s & 1)) return true;
+        if (s == 0xFF) return false;           // микросхема не отвечает
+        board::delayUs(100);
+        hal::now();                            // счётчик тактов не должен обернуться незамеченным
+    }
+    return false;
+}
+void flashAddress(uint8_t cmd, uint32_t addr) {
+    flashSelect();
+    for (uint32_t b : {uint32_t(cmd), addr >> 16, addr >> 8, addr}) spi(uint8_t(b));
+}
+// Меньше 2 МБ (0x15) или нет ответа: адрес завернулся бы на чужие данные.
+bool flashFits() {
+    static uint32_t id = 0;
+    if (!id) id = hal::flashId();
+    return id != 0xFFFFFF && (id & 0xFF) >= 0x15 && (id & 0xFF) <= 0x18;
+}
+void flashErase(uint32_t addr) {               // 4 КБ; только запускает
+    flashCommand(0x06);
+    flashAddress(0x20, addr);
+    flashRelease();
+}
+void flashProgram(uint32_t addr, const uint8_t* data, uint32_t n) {   // то же
+    flashCommand(0x06);
+    flashAddress(0x02, addr);
+    while (n--) spi(*data++);
+    flashRelease();
 }
 
 // Захват процессором. Возвращает false, если темп сбился заметно. Допуск 16 тактов покрывает команды
@@ -301,10 +342,12 @@ void setGain(int gain) {
     }
     board::delayUs(5000);
 }
-void setGroundCode(int code) {
-    DAC->DHR12R1 = std::min<uint32_t>(4095, cal.offset + cal.scale * uint32_t(code) / 1000);
+void setZeroLine(uint16_t offset, uint32_t scale) { zeroOffset = offset; zeroScale = scale; }
+void setZeroDac(int dac) {
+    DAC->DHR12R1 = uint32_t(std::clamp(dac, 0, 4095));
     board::delayUs(5000);
 }
+void setGroundCode(int code) { setZeroDac(int(zeroOffset + zeroScale * uint32_t(code) / 1000)); }
 void setAcCoupling(bool ac) {                  // в стоке при подписи DC на PA3 единица
     if (ac) GPIOA->BRR = 1u << 3; else GPIOA->BSRR = 1u << 3;
 }
@@ -342,18 +385,34 @@ uint16_t keys() {
 }
 
 uint32_t flashId() {
-    GPIOC->BRR = 1u << 4;
+    flashReady(1000);
+    flashSelect();
     spi(0x9F);
     uint32_t id = 0;
     for (int i = 0; i < 3; ++i) id = id << 8 | spi(0xFF);
-    GPIOC->BSRR = 1u << 4;
+    flashRelease();
     return id;
 }
 void flashRead(uint32_t addr, uint8_t* to, uint32_t n) {
-    GPIOC->BRR = 1u << 4;
-    for (uint32_t b : {uint32_t(0x03), addr >> 16, addr >> 8, addr}) spi(uint8_t(b));
+    flashReady(1000);                          // занятая записью микросхема отдала бы мусор
+    flashAddress(0x03, addr);
     while (n--) *to++ = spi(0xFF);
-    GPIOC->BSRR = 1u << 4;
+    flashRelease();
+}
+bool writeCalibration(const uint8_t* data, uint32_t n) {
+    if (n > 256 || !flashFits() || !flashReady(1000)) return false;
+    flashErase(kCalibrationAt);
+    if (!flashReady(1000)) return false;
+    flashProgram(kCalibrationAt, data, n);
+    return flashReady(100);
+}
+bool flashBusy() {
+    const uint8_t s = flashStatus();
+    return (s & 1) && s != 0xFF;               // 0xFF: микросхемы нет, ждать нечего
+}
+void eraseSettings() { if (flashFits()) flashErase(kSettingsAt); }
+void programSettings(uint32_t offset, const uint8_t* data, uint32_t n) {
+    if (flashFits() && offset < kSettingsSize && offset % 256 + n <= 256) flashProgram(kSettingsAt + offset, data, n);
 }
 }  // namespace hal
 
@@ -363,7 +422,6 @@ void delayUs(uint32_t us) {
     while (DWT_CYCCNT - from < n) {}
 }
 bool clockOk() { return RCC->CFGR & (1u << 16); }
-bool calibrationFound() { return cal.valid; }
 
 void init() {
     SCB_DEMCR |= 1u << 24;
@@ -394,7 +452,6 @@ void init() {
 
     DAC->CR = 1;
     SPI1->CR1 = (1u << 9) | (1u << 8) | (1u << 6) | (2u << 3) | (1u << 2);   // ведущий, 15 МГц
-    readCalibration();
     NVIC_ISER0 = (1u << 11) | (1u << 13);
     lcdInit();
 }

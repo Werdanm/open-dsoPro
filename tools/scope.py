@@ -4,7 +4,7 @@
   python tools/scope.py info shot=a.png
   python tools/scope.py tb=10us trig*2 wait1000 shot=wait.png record=a.csv
   python tools/scope.py sweep=out            все развёртки подряд: снимок каждой и таблица
-  python tools/scope.py flash=spi.bin        копия внешней SPI-флеш (прошивка её только читает)
+  python tools/scope.py flash=spi.bin        копия внешней SPI-флеш (прошивка пишет в неё калибровку и настройки)
   python tools/scope.py --under-reset dump=stock.bin    копия внутренней flash, прошивка любая
 
 Действия выполняются по порядку. Кнопки: acdc up menu run left ok right auto probe down trig half;
@@ -316,7 +316,7 @@ def main():
                 with open(value, 'wb') as f:
                     f.write(first)
                 print(f'{value}: {len(first)} байт, CRC32 {zlib.crc32(first):08x}, прочитано дважды')
-            elif name == 'tb' and (t := re.fullmatch(r'(\d+)(ns|us|ms)', value)):
+            elif name == 'tb' and (t := re.fullmatch(r'(\d+)(ns|us|ms|s)', value)):
                 scope.timebase(int(t[1]) * UNITS[t[2]])
             elif w := re.fullmatch(r'wait(\d+)', act):
                 scope.wait(int(w[1]))

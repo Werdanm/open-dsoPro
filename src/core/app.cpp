@@ -14,6 +14,7 @@ constexpr uint64_t kFrame = 40 * kMs;       // люминофор: копим з
 constexpr uint64_t kFinestZoom = 2048;      // после STOP не меньше 1/32 отсчёта на пиксель
 constexpr int kMenuX = 172, kMenuW = 320 - kMenuX, kRowH = 20;
 constexpr int kTopH = 17, kBottomY = 222, kBottomH = 18;
+constexpr int kZeroCode[2] = {32, 224};     // между ними меряем ход ЦАП: края шкалы АЦП не трогаем
 constexpr int kMemX = 130, kMemW = 74;
 
 constexpr bool isPad(Key k) { return k == KeyUp || k == KeyDown || k == KeyLeft || k == KeyRight; }
@@ -31,11 +32,32 @@ void App::begin(uint32_t minPeriod, uint32_t scanCost, uint32_t drawSafe, bool c
     packFrom_ = 48;                         // пятая часть времени остаётся на экран и кнопки
     while (scanCost * 5 / 4 >= packFrom_) packFrom_ += 12;
     acq_.setScanCost(scanCost);
+    cal_ = loadCalibration();
+    Saved s;
+    if (store_.load(s)) restore(s);
+    store_.begin(toSave());
+    if (store_.disabled()) toast("Not saved: use Defaults");
+    recUv_ = uvPerCode(recGain_);
     view_.clear();
     applyFrontEnd();
     redrawAll();
     startDrawing();
     startAfterDraw_ = true;
+}
+
+Saved App::toSave() const {
+    return {set_, tb_, range_, mode_, ac_, x10_, groundPx_, runTrigX_, int32_t(levelUv_)};
+}
+void App::restore(const Saved& s) {
+    set_ = s.set;
+    tb_ = s.tb;
+    range_ = s.range;
+    mode_ = s.mode;
+    ac_ = s.ac;
+    x10_ = s.x10;
+    groundPx_ = s.groundPx;
+    trigX_ = runTrigX_ = s.trigX;
+    levelUv_ = s.levelUv;
 }
 
 int App::groundCode() const {
@@ -63,10 +85,12 @@ void App::toggleProbe() {
     recUv_ = uvPerCode(recGain_);
     if (running_) applyFrontEnd();                        // нуль стоит на экране, а код у него другой
     dirty_ |= PProbe | PVolt | PTrigger;
+    redrawVolts();                                        // у щупа своя поправка
     settingChanged(false);
 }
 
 void App::applyFrontEnd() {
+    hal::setZeroLine(cal_.offset, cal_.scale);
     hal::setGain(kRanges[range_].gain);
     hal::setGroundCode(groundCode());
     hal::setAcCoupling(ac_);
@@ -108,7 +132,8 @@ void App::restart() {
     mapOn_ = plan.map;
     if (!mapOn_) mapShown_ = false;
     acq_.start(c);
-    showCapture(plan.period, uint64_t(plan.store == Store::Raw ? c.ring : storeCapacity(plan.store)) * plan.period * plan.decim);
+    showCapture(plan.store == Store::Packed ? plan.period * plan.decim : plan.period,
+                uint64_t(plan.store == Store::Raw ? c.ring : storeCapacity(plan.store)) * plan.period * plan.decim);
     fast_ = plan.period < drawSafe_;
     pending_ = startAfterDraw_ = false;
     recLive_ = false;                       // DMA уже пишет поверх прошлой записи
@@ -164,6 +189,14 @@ void App::held() {
     dirty_ |= PState | PMemory;
 }
 
+void App::measured() {
+    textDirty_ = true;
+    redrawVolts();                                        // там среднее
+}
+void App::redrawVolts() {
+    if (menu_.item(menu_.row) == MenuItem::Volts) dirty_ |= PMenu0 << (menu_.row + 1);
+}
+
 // Картинка и измерения из записи, пока она цела в буфере.
 bool App::measureDue() const {
     return !running_ || stopping_ || auto_ != Auto::Off || textDirty_ || remeasure_ || hal::now() - lastRead_ > 250 * kMs;
@@ -181,10 +214,11 @@ void App::rebuild() {
             const Measurement all = measure(last_, 0, last_.length);
             meas_.periodic = all.periodic;
             meas_.freqMilliHz = all.freqMilliHz;
+            meas_.periodPs = all.periodPs;
             meas_.dutyPermille = all.dutyPermille;
         }
         remeasure_ = false;
-        textDirty_ = true;
+        measured();
     }
     dirty_ |= PMemory;
     fieldDirty_ = true;
@@ -281,21 +315,56 @@ void App::autosetStep() {
     restart();
 }
 
-// Подстройка нуля: вход замкнут или отключён, на каждой ступени смотрим, куда попал ноль.
+// Подстройка нуля: вход замкнут или отключён. Сначала, как сток, меряем характеристику ЦАП,
+// который сдвигает ноль: какой его код даёт АЦП 32, какой 224. Потом на каждой ступени
+// смотрим, куда попал ноль на самом деле.
+void App::zeroProbe() {
+    hal::setGain(zeroAt_ < 2 ? 0 : zeroAt_ - 2);
+    if (zeroAt_ < 2) hal::setZeroDac((dacLo_ + dacHi_) / 2);
+    else hal::setGroundCode(128);
+}
+
 void App::zeroStep() {
     const int off = int((meas_.meanQ8 + 128) >> 8) - 128;
-    const bool bad = !meas_.valid || last_.lost || meas_.max - meas_.min > 12 || std::abs(off) > 25;
-    if (!bad) newTrim_[zeroGain_++] = int8_t(off);
-    if (bad || zeroGain_ == 5) {
-        if (!bad) std::copy(newTrim_, newTrim_ + 5, trim_);
-        toast(bad ? "Remove the signal first" : "Zero adjusted");
+    bool bad = !meas_.valid || last_.lost || meas_.max - meas_.min > 12;
+    if (!bad && zeroAt_ < 2) {                            // деление пополам: код АЦП растёт вместе с кодом ЦАП
+        const int mid = (dacLo_ + dacHi_) / 2;
+        if (int(meas_.meanQ8) >= kZeroCode[zeroAt_] * 256) dacHi_ = mid; else dacLo_ = mid;
+        if (dacHi_ - dacLo_ <= 1) {
+            dacFound_[zeroAt_++] = dacHi_;
+            dacHi_ = 4095;
+        }
+        if (zeroAt_ == 2) {
+            constexpr int kSpan = kZeroCode[1] - kZeroCode[0];
+            const int scale = ((dacFound_[1] - dacFound_[0]) * 1000 + kSpan / 2) / kSpan;
+            const int offset = dacFound_[0] - (scale * kZeroCode[0] + 500) / 1000;
+            bad = offset < 0 || scale < 0 || !plausible(uint32_t(offset), uint32_t(scale));
+            newCal_.offset = uint16_t(offset);
+            newCal_.scale = uint32_t(scale);
+            newCal_.line = true;
+            if (!bad) hal::setZeroLine(newCal_.offset, newCal_.scale);
+        }
+    } else if (!bad) {
+        bad = std::abs(off) > 25;
+        newCal_.trim[zeroAt_++ - 2] = int8_t(off);
+    }
+    if (bad || zeroAt_ == 7) {
         auto_ = Auto::Off;
+        if (bad) toast("Remove the signal first");
+        else { cal_ = newCal_; saveCal("Zero adjusted", calForce_); }
+        recUv_ = uvPerCode(recGain_);
         applyFrontEnd();
     } else {
-        hal::setGain(zeroGain_);
-        hal::setGroundCode(128);
+        zeroProbe();
     }
     restart();
+}
+
+void App::saveCal(const char* done, bool force) {
+    calDirty_ = false;
+    acq_.stop();                                          // запись идёт десятки миллисекунд, поток всё равно порвался бы
+    toast(saveCalibration(cal_, force) ? done : !force && calibrationForeign() ? "NOT SAVED: Zero adjust" : "Set, but NOT SAVED");
+    if (running_) pending_ = true;
 }
 
 // ---------------------------------------------------------------- кнопки
@@ -309,9 +378,22 @@ void App::settingChanged(bool viewMoved) {
     fieldDirty_ = textDirty_ = true;
 }
 
+// Ленте триггер не нужен. Перезапуск стёр бы её, а на медленных развёртках это минуты записи.
+void App::triggerChanged() {
+    if (rolling() && !pending_) fieldDirty_ = textDirty_ = true;
+    else settingChanged(false);
+}
+
 void App::setMode(TrigMode m) {
     mode_ = m;
     dirty_ |= PMode;
+    if (m != TrigMode::Auto && tb_ > kSlowestTriggered) {
+        tb_ = kSlowestTriggered;
+        dirty_ |= PTime;
+        view_.clear();                                    // лента снята в другом масштабе времени
+        meas_ = {};
+        toast("500ms/div at most");
+    }
     if (m == TrigMode::Single || !running_) run();
     else settingChanged(false);
 }
@@ -340,7 +422,7 @@ void App::press(Key k, bool repeat) {
         case KeyHalf:
             if (meas_.valid) levelUv_ = toUv((meas_.min + meas_.max) * 128);
             dirty_ |= PTrigger;
-            settingChanged(false);
+            triggerChanged();
             break;
         case KeyAuto:
             menu_.go(MenuPage::Closed);
@@ -365,6 +447,7 @@ void App::press(Key k, bool repeat) {
 
 void App::longPress(Key k) {
     if (menu_.open() && k == KeyOk) { press(k); return; }
+    if (auto_ == Auto::Zero) { auto_ = Auto::Off; applyFrontEnd(); settingChanged(false); }
     textDirty_ = fieldDirty_ = true;
     switch (k) {
         case KeyOk:
@@ -413,7 +496,7 @@ void App::steer(Key k, bool repeat) {
                 settingChanged(false);
             } else {
                 const int old = tb_;
-                tb_ = std::clamp(tb_ + dir, 0, kTimebases - 1);
+                tb_ = std::clamp(tb_ + dir, 0, mode_ == TrigMode::Auto ? kTimebases - 1 : kSlowestTriggered);
                 if (tb_ == old) break;
                 if (!running_) {                          // середина экрана остаётся на месте
                     if (!recLive_) { tb_ = old; break; }  // листать нечего
@@ -438,7 +521,7 @@ void App::steer(Key k, bool repeat) {
             } else if (running_) {
                 runTrigX_ = std::clamp(runTrigX_ + dir * (repeat ? 10 : 2), 0, kWaveW - 1);
                 dirty_ |= PMemory;
-                settingChanged(true);
+                if (rolling()) triggerChanged(); else settingChanged(true);
             } else if (recLive_) {
                 trigX_ = clampPan(int64_t(trigX_) + dir * (repeat ? 20 : 2));
                 mapShown_ = false;
@@ -455,7 +538,7 @@ void App::steer(Key k, bool repeat) {
                 set_.type = step(set_.type, dir, 5);
             }
             dirty_ |= PTrigger;
-            settingChanged(false);
+            triggerChanged();
             break;
         case Focus::Cursor: {
             const int d = repeat ? 6 : 1, i = cursor_ % 2;
@@ -517,6 +600,8 @@ void App::pollKeys() {
 void App::menuKey(Key k) {
     const MenuPage was = menu_.page;
     const int row = menu_.row;
+    sure_ = confirm_;
+    confirm_ = MenuItem::None;                            // любая другая кнопка отменяет вопрос
     if (k == KeyUp || k == KeyDown) {
         menu_.move(k == KeyUp ? -1 : 1);
         dirty_ |= PMenu0 << (row + 1) | PMenu0 << (menu_.row + 1);
@@ -530,6 +615,13 @@ void App::menuKey(Key k) {
     }
     dirty_ |= menu_.page == was ? PMenu0 << (row + 1) : menu_.open() ? uint32_t(PMenuAll) : 0u;
     fieldDirty_ = true;
+}
+
+bool App::confirmErase(MenuItem item) {
+    if (sure_ == item) return true;
+    confirm_ = item;
+    toast("OK again: erase sector");
+    return false;
 }
 
 void App::menuAction(MenuItem item, int dir) {
@@ -561,18 +653,47 @@ void App::menuAction(MenuItem item, int dir) {
         case I::Acquire: set_.acquire = step(set_.acquire, d, 3); settingChanged(false); return;
         case I::Zero:
             if (dir) return;
+            calForce_ = calibrationForeign();
+            if (calForce_ && !confirmErase(item)) return;
             menu_.go(MenuPage::Closed);
             run();
             auto_ = Auto::Zero;
-            zeroGain_ = 0;
-            hal::setGain(0);
-            hal::setGroundCode(128);
+            zeroAt_ = 0;
+            dacLo_ = 0;
+            dacHi_ = 4095;
+            newCal_ = cal_;
+            hal::setAcCoupling(false);
+            zeroProbe();
+            return;
+        case I::Volts: {                                  // со щупом X10 подстраиваем щуп, без него ступень
+            if (!dir) return;
+            int16_t& v = x10_ ? cal_.probe : cal_.volts[kRanges[range_].gain];
+            const int next = std::clamp(v + d, -kVoltsLimit, kVoltsLimit);
+            if (next == v) return;
+            v = int16_t(next);
+            calDirty_ = true;
+            recUv_ = uvPerCode(recGain_);
+            if (running_) applyFrontEnd();
+            settingChanged(false);
+            return;
+        }
+        case I::Defaults:                                 // калибровку не трогает
+            if (dir || (store_.disabled() && !confirmErase(item))) return;
+            store_.unlock();
+            menu_.go(MenuPage::Closed);
+            restore({});
+            view_.clear();
+            meas_ = {};
+            run();
+            settingChanged(true);
+            redrawAll();
+            toast("Defaults set");
             return;
         case I::SelfTest: if (!dir) selfTest(); return;
         default: return;
     }
     dirty_ |= PTrigger;
-    settingChanged(false);
+    triggerChanged();
 }
 
 void App::menuValue(MenuItem item, char* out) const {
@@ -597,7 +718,15 @@ void App::menuValue(MenuItem item, char* out) const {
         case I::Trace: put(out, set_.phosphor ? "Phosphor" : "Line"); break;
         case I::Persist: put(out, set_.persist == 0 ? "Short" : set_.persist == 1 ? "Long" : "Hold"); break;
         case I::Acquire: put(out, set_.acquire == Acquire::Normal ? "Normal" : set_.acquire == Acquire::Peak ? "Peak" : "HD"); break;
-        case I::Zero: case I::SelfTest: put(out, "\x06"); break;
+        case I::Volts: {
+            const int v = x10_ ? cal_.probe : cal_.volts[kRanges[range_].gain];
+            if (meas_.valid) out = put(si(out, toUv(int(meas_.meanQ8)), -6, "V", true), " ");
+            *out++ = v < 0 ? '-' : '+';
+            out = put(si(out, std::abs(v) / 10, 0, ""), ".");
+            put(si(out, std::abs(v) % 10, 0, ""), "%");
+            break;
+        }
+        case I::Zero: case I::Defaults: case I::SelfTest: put(out, "\x06"); break;
         case I::Version: put(out, "0.2"); break;
         default: break;
     }
@@ -641,7 +770,10 @@ void App::tick() {
     uint16_t color;
     if (const char* l = stateLabel(color); l != label_) { label_ = l; dirty_ |= PState; }
     updateWatch(t);
+    // Пишем один раз, когда с пункта ушли, а не на каждое нажатие.
+    if (calDirty_ && menu_.item(menu_.row) != MenuItem::Volts) saveCal("Volts saved");
     if (shotAt_ && shotDue(t)) sendShot();
+    if (auto_ == Auto::Off && t - offered_ > 100 * kMs) { offered_ = t; store_.offer(toSave()); }
 
     if (pending_ && running_) {
         pending_ = false;
@@ -663,7 +795,7 @@ void App::tick() {
             markRecord();
             dimmed_ = false;
             view_.build(last_, spp(), kWaveW, &acq_);
-            if (measureDue()) { meas_ = measure(last_, 0, last_.length, &acq_); remeasure_ = false; textDirty_ = true; }
+            if (measureDue()) { meas_ = measure(last_, 0, last_.length, &acq_); remeasure_ = false; measured(); }
             startDrawing();
         } else if (stopping_ && t > stopAt_) {
             stop();
@@ -675,10 +807,12 @@ void App::tick() {
     const bool busy = running_ && !startAfterDraw_ && fast_ &&
                       (st == Acquisition::State::Search || st == Acquisition::State::Tail);
     if (busy) {
-        if (st == Acquisition::State::Tail || auto_ != Auto::Off || !(dirty_ || fieldDirty_)) return;
+        if (st == Acquisition::State::Tail || auto_ != Auto::Off || !(dirty_ || fieldDirty_ || store_.due())) return;
         acq_.stop();
         startAfterDraw_ = true;
     }
+    store_.step();
+    if (store_.takeFailure()) toast("Settings NOT SAVED");
     if (!drawStep() && startAfterDraw_ && running_) restart();
 }
 
@@ -699,7 +833,12 @@ const char* App::stateLabel(uint16_t& color) const {
 int App::fieldEnd() const { return menu_.open() ? kMenuX : 320; }
 
 void App::redrawAll() {
-    hal::fill(0, 0, 320, 240, theme().bar);
+    // Лента пишется и во время заливки: в Peak и HD кольцо проходит за 1,6 мс, поэтому красим полосами.
+    const int rows = rolling() ? 8 : 240;
+    for (int y = 0; y < 240; y += rows) {
+        hal::fill(0, y, 320, rows, theme().bar);
+        if (rolling()) acq_.poll();
+    }
     dirty_ = PBars | (menu_.open() ? uint32_t(PMenuAll) : 0u);
     fieldDirty_ = textDirty_ = true;
 }
@@ -715,15 +854,16 @@ bool App::shotDue(uint64_t t) const {
 void App::sendShot() {
     shotAt_ = 0;
     // Передача идёт секунды. За медленной выборкой успеваем следить, быструю проще начать заново.
-    const bool feed = running_ && !startAfterDraw_ && plan().period >= 1200;
+    // Ленту не бросаем никогда: в ней могут быть минуты записи.
+    const bool feed = running_ && !startAfterDraw_ && (rolling() || plan().period >= 1200);
     if (running_ && !feed) {
         acq_.stop();
         startAfterDraw_ = true;
         acq_.resetWatch();
     }
     remote::mirroring = true;
-    redrawAll();
     remote::feed = feed ? &acq_ : nullptr;
+    redrawAll();
     while (drawStep()) if (feed) acq_.poll();
     remote::feed = nullptr;
     remote::mirroring = false;
@@ -756,6 +896,10 @@ void App::report(remote::Text& t) const {
     t.add("rec_trig_q16", last_.trigQ16);
     t.add("rec_uv_code", recUv_);
     t.add("rec_ground", recGround_);
+    t.add("cal_offset", cal_.offset);
+    t.add("cal_scale", cal_.scale);
+    t.add("cal_volts", cal_.volts[recGain_]);
+    t.add("cal_probe", cal_.probe);
     t.add("valid", meas_.valid);
     t.add("freq_mhz", meas_.periodic ? int64_t(meas_.freqMilliHz) : 0);   // миллигерцы
     t.add("duty_permille", meas_.dutyPermille);
@@ -935,7 +1079,7 @@ void App::drawMenuRow(int row) {
     }
     const MenuItem item = menu_.item(row - 1);
     const bool active = item != MenuItem::None && menu_.row == row - 1;
-    char v[16];
+    char v[24];
     menuValue(item, v);
     if (active) { p.fill = p.border = t.focus; p.color = t.focusText; }
     drawPlaque(p, Menu::label(item), v, active ? t.focusText : t.volt);
@@ -967,8 +1111,8 @@ void App::layoutText() {
         if (!meas_.valid || (cyclic && !meas_.periodic)) { put(v, "--"); continue; }
         const int g = recGround_;
         switch (1 << i) {
-            case MFreq: si(v, int64_t(meas_.freqMilliHz), -3, "Hz", true); break;
-            case MPeriod: si(v, int64_t(1'000'000'000'000'000ull / std::max<uint64_t>(1, meas_.freqMilliHz)), -12, "s", true); break;
+            case MFreq: si(v, int64_t(1'000'000'000'000'000'000ull / meas_.periodPs), -6, "Hz", true); break;
+            case MPeriod: si(v, int64_t(meas_.periodPs), -12, "s", true); break;
             case MDuty: si(v, meas_.dutyPermille, -1, "%", true); break;
             case MVpp: si(v, int64_t(meas_.maxQ4 - meas_.minQ4) * recUv_ / 16, -6, "V", true); break;
             case MRms: {
@@ -988,7 +1132,7 @@ void App::layoutText() {
         const int64_t uv = int64_t(std::abs(curY_[0] - curY_[1])) * uvPerDiv() / kDivY;
         si(put(add(kFieldX + 6, low - 15, t.cursor), "\x05t "), ps, -12, "s", true);
         si(put(add(kFieldX + 6, low, t.cursor), "\x05V "), uv, -6, "V", true);
-        if (ps && !narrow) si(put(add(kFieldX + 90, low - 15, t.cursor), "1/\x05t "), 1'000'000'000'000'000 / ps, -3, "Hz", true);
+        if (ps && !narrow) si(put(add(kFieldX + 90, low - 15, t.cursor), "1/\x05t "), 1'000'000'000'000'000'000 / ps, -6, "Hz", true);
     }
     if (last_.lost) put(add(narrow ? kFieldX + 90 : 248, low, t.bad), "DATA LOST");
     else if (meas_.valid && (meas_.min == 0 || meas_.max == 255)) put(add(narrow ? kFieldX + 118 : 276, low, t.bad), "CLIP");
@@ -1011,7 +1155,7 @@ void App::layoutText() {
     }
     if (toast_) {
         const int w = textW(toast_, Font::Small);
-        put(add(std::max(kFieldX + 2, (fieldEnd() - w) / 2), kFieldY + 140, t.focus), toast_);
+        put(add(std::max(kFieldX + 2, (fieldEnd() - w) / 2), kFieldY + 130, t.focus), toast_);
     }
     scene_.text = items_;
     scene_.texts = n;

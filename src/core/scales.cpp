@@ -41,6 +41,9 @@ SamplePlan planTimebase(int tb, const PlanLimits& lim) {
             p.store = t >= lim.packFrom ? Store::Packed : Store::Raw;
             break;
         }
+        // Реже 4 тыс/с железо не настраиваем: на самой медленной ленте берём каждую N-ю выборку.
+        const uint64_t most = uint64_t(p.period) * kPackedWindow;
+        if (window > most) p.decim = uint32_t((window + most - 1) / most);
     }
     // Если поиск успевает и на выбранной скорости, паузы не нужны, даже когда точек на экране мало.
     p.live = lim.catchAll && lim.livePeriod && p.store == Store::Raw && p.period != hal::kCpuPeriod &&

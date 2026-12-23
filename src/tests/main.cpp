@@ -225,7 +225,7 @@ static void timebases() {
                     for (int i = 0; i < kTimebases; ++i) {
                         const SamplePlan f = planTimebase(i, {minP, pack, acq, ph, true});
                         const bool cpu = f.period == hal::kCpuPeriod;
-                        CHECK(cpu == (kTimebaseNs[i] <= (ph ? 10'000u : 20'000u)));
+                        CHECK(cpu == (kTimebaseNs[i] <= (ph ? 10'000 : 20'000)));
                         if (cpu) {
                             const uint32_t need = uint32_t(f.sppQ16 * kWaveW >> 16) + 8;
                             CHECK(f.store == Store::Raw && f.map == ph);
@@ -253,7 +253,7 @@ static void timebases() {
                         const double ns = double(p.sppQ16) / 65536 * p.period * p.decim / 0.12 * kDivX;
                         CHECK(std::fabs(ns / kTimebaseNs[i] - 1) < 0.001);
                         const bool slow = windowCycles(i) > uint64_t(pack) * 20'000;
-                        CHECK((p.decim > 1) == (acq != Acquire::Normal && slow));
+                        CHECK((p.decim > 1) == (acq != Acquire::Normal ? slow : i > kSlowestTriggered));
                     }
 }
 static void numbers() {
@@ -303,7 +303,7 @@ static void autosetFindsSignals() {
         const uint64_t end = hal::now() + 120'000ull * 3000;
         while (hal::now() < end) app.tick();
         const Measurement& m = app.measurement();
-        std::printf("  %s: tb %u ns, %d uV/div, f %.1f Hz\n", k.name, kTimebaseNs[app.timebase()],
+        std::printf("  %s: tb %lld ns, %d uV/div, f %.1f Hz\n", k.name, (long long)kTimebaseNs[app.timebase()],
                     kRanges[app.range()].uvPerDiv, double(m.freqMilliHz) / 1000);
         CHECK(m.periodic && std::fabs(double(m.freqMilliHz) / 1000 / k.freq - 1) < 0.02);
         CHECK(m.max < 255 && m.min > 0);
@@ -491,8 +491,8 @@ static void singleOdds(const Odds& o, double& caught, double& shown) {
     }
     caught = 100.0 * got / o.shots;
     shown = double(sum) / o.shots;
-    std::printf("  %s %s, %u us/div, 20M %d, live %u: caught %.0f%%, shown %.0f%%\n", o.normal ? "normal" : "single",
-                o.fast ? "20M on" : "20M off", kTimebaseNs[o.tb] / 1000, int(o.cpu20), o.live, caught, shown);
+    std::printf("  %s %s, %d us/div, 20M %d, live %u: caught %.0f%%, shown %.0f%%\n", o.normal ? "normal" : "single",
+                o.fast ? "20M on" : "20M off", int(kTimebaseNs[o.tb] / 1000), int(o.cpu20), o.live, caught, shown);
 }
 static void missesAreHonest() {
     for (const Odds& o : {Odds{3, true, 12, true, 150}, Odds{6, true, 12, true, 150}, Odds{3, true, 0, false, 150}}) {
@@ -546,19 +546,219 @@ static void zeroAdjust() {
         app.press(KeyMenu);
         for (int i = 0; i < 3; ++i) app.press(KeyDown);
         app.press(KeyOk); app.press(KeyOk);
-        runFor(app, 1500);
+        runFor(app, 4000);
     };
+    const double extra[5] = {0, -4, 3, 7, -9};
     App& app = freshApp(nullptr);
     sim::setSignal([](double) { return 0.0; });
+    sim::dacOffset = 1180; sim::dacScale = 5600;          // сток мерил другой прибор
     sim::offsetCodes = 6;
+    std::copy(extra, extra + 5, sim::gainOffset);
     start(app);
-    for (int g = 0; g < 5; ++g) CHECK(app.zeroTrim(g) == 6);
-    CHECK(std::llabs(app.toUv(int(app.measurement().meanQ8))) < 10'000);
-    CHECK(app.levelUv() == 0 && app.running());
-    App& bad = freshApp("sine");                           // сигнал на входе: отказ
+    const Calibration done = app.calibration();
+    // Сдвиг входа поглощает характеристика ЦАП: 6 кодов это 34 его шага.
+    CHECK(std::abs(int(done.scale) - 5600) < 40 && std::abs(int(done.offset) - (1180 - 34)) < 8);
+    for (int g = 0; g < 5; ++g) CHECK(std::fabs(done.trim[g] - extra[g]) <= 1);
+    CHECK(std::llabs(app.toUv(int(app.measurement().meanQ8))) < 30'000);
+    CHECK(app.levelUv() == 0 && app.running() && sim::calWrites == 1);
+    app = App();                                          // выключили и включили
+    app.begin(12, 18, 48);
+    const Calibration back = app.calibration();
+    CHECK(back.line && back.offset == done.offset && back.scale == done.scale);
+    CHECK(std::equal(done.trim, done.trim + 5, back.trim));
+    CHECK(back.stockOffset == 1310 && back.stockScale == 5000);
+    App& bad = freshApp("sine");                           // сигнал на входе: отказ, во флеш ничего
     sim::offsetCodes = 6;
     start(bad);
     for (int g = 0; g < 5; ++g) CHECK(bad.zeroTrim(g) == 0);
+    CHECK(sim::calWrites == 0 && bad.calibration().offset == 1310);
+    App& dc = freshApp("dc");                              // постоянное напряжение за ноль не принимаем
+    start(dc);
+    CHECK(sim::calWrites == 0 && dc.calibration().offset == 1310);
+    App& late = freshApp(nullptr);                         // долгое нажатие тоже прерывает
+    sim::setSignal([](double) { return 0.0; });
+    late.press(KeyMenu);
+    for (int i = 0; i < 3; ++i) late.press(KeyDown);
+    late.press(KeyOk); late.press(KeyOk);
+    runFor(late, 300);
+    late.longPress(KeyMenu);
+    runFor(late, 3000);
+    CHECK(sim::calWrites == 0 && late.calibration().scale == 5000);
+    App& off = freshApp(nullptr);                          // прервали кнопкой: всё по-старому
+    sim::setSignal([](double) { return 0.0; });
+    off.press(KeyMenu);
+    for (int i = 0; i < 3; ++i) off.press(KeyDown);
+    off.press(KeyOk); off.press(KeyOk);
+    runFor(off, 300);
+    off.press(KeyTrig); off.press(KeyTrig); off.press(KeyTrig);
+    runFor(off, 500);
+    CHECK(sim::calWrites == 0 && std::llabs(off.toUv(int(off.measurement().meanQ8))) < 30'000);
+}
+static void setItem(App& app, MenuPage page, MenuItem item, int times);
+static void toTimebase(App& app, int tb);
+static void voltsAdjust() {
+    // Ступень усиливает на 4% сильнее расчётного: подстраиваем, пока среднее не станет 1 В.
+    App& app = freshApp("dc");
+    const int g = kRanges[app.range()].gain;
+    sim::gainError[g] = 1.04;
+    auto mean = [&] { runFor(app, 700); return double(app.toUv(int(app.measurement().meanQ8))) / 1e6; };
+    CHECK(mean() > 1.02);
+    app.press(KeyMenu); app.press(KeyUp); app.press(KeyUp); app.press(KeyOk); app.press(KeyDown);
+    CHECK(app.menu().item(app.menu().row) == MenuItem::Volts);
+    for (int i = 0; i < 38; ++i) app.press(KeyLeft);
+    runFor(app, 300);
+    CHECK(sim::calWrites == 0);                            // пока подстраиваем, флеш не трогаем
+    app.press(KeyMenu); app.press(KeyMenu);
+    CHECK(std::fabs(mean() - 1) < 0.02);
+    CHECK(sim::calWrites == 1 && app.running());
+    app = App();
+    app.begin(12, 18, 48);
+    CHECK(app.calibration().volts[g] == -38 && std::fabs(mean() - 1) < 0.02);
+    CHECK(app.calibration().offset == 1310 && app.calibration().scale == 5000);
+}
+// Выключить и включить, данные во флеш остаются.
+static App& reboot(App& app) {
+    app = App();
+    app.begin(12, 18, 48, false, 12);
+    return app;
+}
+static void settingsSurvive() {
+    App& app = freshApp("square", false, 12);
+    runFor(app, 5000);
+    CHECK(sim::setPrograms == 0);                          // ничего не меняли, ничего и не пишем
+    toTimebase(app, 6);
+    app.press(KeyUp); app.press(KeyProbe); app.press(KeyCoupling);
+    app.press(KeyOk); app.press(KeyUp); app.press(KeyLeft); app.press(KeyOk); app.press(KeyDown);
+    setItem(app, MenuPage::Display, MenuItem::Theme, 1);
+    setItem(app, MenuPage::Trigger, MenuItem::Width, 2);
+    app.press(KeyTrig);                                    // Normal на 10 млн/с: пишем посреди ожидания
+    const int64_t level = app.levelUv();
+    runFor(app, 1500);
+    const int range = app.range(), trigX = app.trigX();
+    CHECK(sim::setPrograms == 0);                          // ждём, пока перестанут нажимать
+    runFor(app, 1500);
+    CHECK(sim::setPrograms == 1 && sim::setErases == 0);
+    CHECK(app.acquisition().stats().scanGaps == 0);
+    runFor(app, 3000);
+    CHECK(sim::setPrograms == 1);
+    const uint8_t stock[5] = {0, 0xFF, 0, 2, 0};
+    CHECK(std::equal(stock, stock + 5, sim::setSector));
+    reboot(app);
+    CHECK(app.timebase() == 6 && app.range() == range && app.mode() == TrigMode::Normal && app.levelUv() == level && level != 0);
+    CHECK(app.settings().light && app.settings().width == 7 && app.trigX() == trigX && trigX != kWaveW / 2);
+    runFor(app, 3000);
+    CHECK(sim::setPrograms == 1);                          // восстановленное заново не пишем
+    app.press(KeyMenu); app.press(KeyUp); app.press(KeyUp); app.press(KeyOk);
+    app.press(KeyDown); app.press(KeyDown); app.press(KeyOk);      // System, Defaults
+    CHECK(app.timebase() == 11 && app.mode() == TrigMode::Auto && !app.settings().light && app.running());
+    runFor(app, 3000);
+    reboot(app);
+    CHECK(app.timebase() == 11 && app.levelUv() == 0 && !app.settings().light);
+}
+static void settingsWhileWaiting() {
+    // Событие не пришло и не придёт, рисовать нечего: настройки всё равно должны записаться.
+    for (int tb : {4, 8, 19}) {
+        App& app = freshApp("dc", false, 12);
+        toTimebase(app, tb);
+        app.press(KeyTrig); app.press(KeyTrig);
+        runFor(app, 4000);
+        CHECK(sim::setPrograms == 1);
+        CHECK(app.watchShown() == 100 && app.acquisition().stats().scanGaps == 0);
+        reboot(app);
+        CHECK(app.timebase() == tb && app.mode() == TrigMode::Single);
+    }
+    App& app = freshApp("slow");                           // ленту запись не рвёт
+    toTimebase(app, kSlowestTriggered + 1);
+    runFor(app, 6000);
+    CHECK(sim::setPrograms == 1 && app.shown().length > 11'500 && app.acquisition().stats().scanGaps == 0);
+}
+static void settingsStorage() {
+    sim::reset();
+    auto wait = [](SettingsStore& s, double seconds) {
+        for (double t = 0; t < seconds; t += 0.01) { sim::advance(hal::kCpuHz / 100); s.step(); }
+    };
+    Saved v, r;
+    SettingsStore s;
+    CHECK(!s.load(r));
+    s.begin(v);
+    for (int i = 0; i < 200; ++i) {                        // сектор переполняется трижды
+        v.levelUv = i * 1000 - 100'000;
+        v.tb = i % kTimebases;
+        s.offer(v);
+        wait(s, 3);
+        SettingsStore other;
+        if (!other.load(r) || r.levelUv != v.levelUv || r.tb != v.tb) { CHECK(false); return; }
+    }
+    CHECK(sim::setPrograms == 200 && sim::setErases == 3);
+    const uint8_t stock[5] = {0, 0xFF, 0, 2, 0};
+    CHECK(std::equal(stock, stock + 5, sim::setSector));
+    // Последняя запись оборвалась: действует предыдущая, а место под новую найдётся.
+    uint32_t last = 0;
+    for (uint32_t i = 1; i < SettingsStore::kSlots; ++i) if (sim::setSector[i * 64] != 0xFF) last = i;
+    for (uint32_t i = 20; i < 64; ++i) sim::setSector[last * 64 + i] = 0xFF;
+    SettingsStore again;
+    CHECK(again.load(r) && r.levelUv == v.levelUv - 1000);
+    again.begin(r);
+    r.range = 1;
+    again.offer(r);
+    wait(again, 3);
+    Saved b;
+    CHECK(SettingsStore().load(b) && b.range == 1);
+    r.range = 2;                                           // передумали за две секунды: писать нечего
+    const int before = sim::setPrograms;
+    again.offer(r); r.range = 1; again.offer(r);
+    wait(again, 3);
+    CHECK(sim::setPrograms == before);
+    sim::flashBroken = true;                               // не пишется: три попытки, не бесконечно
+    r.range = 4;
+    again.offer(r);
+    wait(again, 10);
+    CHECK(sim::setPrograms == before + 3);
+    sim::reset();                                          // незнакомые данные не стираем и не портим
+    sim::setSector[2000] = 0x55;
+    SettingsStore alien;
+    CHECK(!alien.load(r));
+    alien.begin(Saved{});
+    alien.offer(v);
+    wait(alien, 5);
+    CHECK(sim::setPrograms == 0 && sim::setErases == 0);
+}
+static void calibrationStorage() {
+    sim::reset();
+    Calibration c = loadCalibration();                     // данные стока с мусором в хвосте
+    CHECK(c.line && c.offset == 1310 && c.scale == 5000 && c.stockOffset == 0 && c.volts[0] == 0);
+    c.offset = 1400; c.scale = 4800;
+    c.trim[4] = -7; c.volts[2] = -55; c.probe = 120;
+    CHECK(saveCalibration(c));
+    // Первые шесть байт прочитает сток: порядок и смысл его.
+    const uint8_t want[6] = {0x05, 0x78, 0, 0, 0x12, 0xC0};
+    CHECK(std::equal(want, want + 6, sim::calSector));
+    c.offset = 1450;
+    CHECK(saveCalibration(c));                             // вторая запись числа стока не теряет
+    Calibration r = loadCalibration();
+    CHECK(r.offset == 1450 && r.trim[4] == -7 && r.volts[2] == -55 && r.probe == 120 && r.stockOffset == 1310 && r.stockScale == 5000);
+    for (int i = 0; i < 52; ++i) {                         // любая порча: поправкам не верим
+        if (i >= 6 && i < 16) continue;
+        sim::calSector[i] ^= 0x10;
+        r = loadCalibration();
+        CHECK(r.trim[4] == 0 && r.volts[2] == 0 && r.probe == 0);
+        sim::calSector[i] ^= 0x10;
+    }
+    sim::calSector[3000] = 1;                              // чужие данные в секторе: не стираем
+    const int before = sim::calWrites;
+    CHECK(!saveCalibration(c) && sim::calWrites == before && sim::calSector[3000] == 1);
+    sim::calSector[3000] = 0xFF;
+    sim::flashBroken = true;
+    CHECK(!saveCalibration(c));
+    sim::flashBroken = false;                              // питание пропало после стирания
+    r = loadCalibration();
+    CHECK(!r.line && r.offset == 1310 && r.volts[2] == 0);
+    CHECK(saveCalibration(c) && loadCalibration().line);
+    Calibration none;                                      // нуль не меряли: средние числа за измеренные не выдаём
+    none.volts[1] = 5;
+    CHECK(saveCalibration(none));
+    r = loadCalibration();
+    CHECK(!r.line && r.volts[1] == 5);
 }
 static void rmsAndMean() {
     App& app = freshApp("sine");                           // 2 В амплитуды
@@ -613,6 +813,54 @@ static void screenNeverDelaysCapture(int acquire, bool phosphor) {
 static void screenNormal() { screenNeverDelaysCapture(0, false); screenNeverDelaysCapture(0, true); }
 static void screenPeak() { screenNeverDelaysCapture(1, false); screenNeverDelaysCapture(1, true); }
 static void screenHd() { screenNeverDelaysCapture(2, true); }
+
+static void slowRoll() {
+    // 50 с/дел: синус с периодом 100 с, полная запись идёт больше 10 минут.
+    auto pass = [](App& app, double seconds) {             // время крупными шагами, иначе прогон долгий
+        for (double t = 0; t < seconds; t += 0.05) { sim::advance(uint64_t(0.05 * hal::kCpuHz)); app.tick(); }
+        runFor(app, 100);
+    };
+    App& app = freshApp(nullptr);
+    sim::setSignal([](double t) { return 1.5 * std::sin(6.283185307 * t / 100); });
+    toTimebase(app, kTimebases - 1);
+    runFor(app, 50);
+    pass(app, 250);
+    const uint32_t half = app.shown().length;
+    CHECK(half > 9'500 && half < 10'500);                  // 40 точек в секунду
+    CHECK(filled(app) > 145 && filled(app) < 156);
+    app.press(KeyHalf);                                    // уровень, тип и пауза ленту не стирают
+    app.press(KeyOk); app.press(KeyOk);
+    app.press(KeyUp); app.press(KeyRight);
+    setItem(app, MenuPage::Trigger, MenuItem::Noise, 1);
+    pass(app, 1);
+    CHECK(app.shown().length > half);
+    pass(app, 400);
+    CHECK(filled(app) >= 299 && app.shown().length > 20'000 && app.shown().length < 20'020);
+    CHECK(app.measurement().periodic && std::llabs(int64_t(app.measurement().freqMilliHz) - 10) <= 1);
+    const auto& s = app.acquisition().stats();
+    CHECK(s.scanGaps == 0 && s.lostRecords == 0);
+    app.press(KeyRun);
+    CHECK(!app.running() && app.shown().length == hal::kStoreBytes);
+    app.press(KeyOk);                                      // от уровня снова к масштабу
+    toTimebase(app, kTimebases - 3);                       // растянуть остановленную запись
+    CHECK(filled(app) > 0);
+    app.press(KeyTrig);                                    // Normal: ждать минутами не заставляем
+    CHECK(app.timebase() == kSlowestTriggered && filled(app) == 0);
+    app.press(KeyRight);
+    CHECK(app.timebase() == kSlowestTriggered);
+}
+static void rollKeepsPulses() {
+    // Импульс 1 мкс раз в секунду на 1 с/дел: на ленте его видно только в Peak.
+    for (int peak : {0, 1}) {
+        App& app = freshApp(nullptr);
+        sim::setSignal([](double t) { return std::fmod(t + 0.4999, 1.0) < 1e-6 ? 3.0 : 0.0; });
+        if (peak) setItem(app, MenuPage::Root, MenuItem::Acquire, 1);
+        toTimebase(app, kSlowestTriggered + 1);
+        runFor(app, 2200);
+        CHECK((app.measurement().max > 160) == (peak == 1));
+        CHECK(app.acquisition().stats().scanGaps == 0);
+    }
+}
 
 static void longRecord() {
     App& app = freshApp("sine");                           // 1 мс/дел
@@ -821,6 +1069,169 @@ static void selfTestDoesNotSpoilPhosphor() {
         else CHECK(app.scene().map != nullptr && litAbove(app.phosphor(), kWaveH) < before * 2);
     }
 }
+// Стирание прервали: в секторе случайная каша. Сами её не стираем, но выход у пользователя есть.
+static void scramble(uint8_t* sector) {
+    uint32_t x = 99;
+    for (int i = 0; i < 4096; ++i) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; sector[i] |= uint8_t(x); }
+}
+static bool onScreen(const App& app, const char* s) {
+    for (int i = 0; i < app.scene().texts; ++i) if (std::strstr(app.scene().text[i].text, s)) return true;
+    return false;
+}
+static void toSystem(App& app, MenuItem item) {
+    app.press(KeyMenu); app.press(KeyUp); app.press(KeyUp); app.press(KeyOk);
+    while (app.menu().item(app.menu().row) != item) app.press(KeyDown);
+}
+static void interruptedEraseOfSettings() {
+    App& app = freshApp("sine", false, 12);
+    toTimebase(app, 8);
+    runFor(app, 3000);
+    CHECK(sim::setPrograms == 1);
+    scramble(sim::setSector);
+    reboot(app);
+    runFor(app, 300);
+    CHECK(onScreen(app, "Not saved"));
+    toTimebase(app, 9);
+    runFor(app, 4000);
+    toSystem(app, MenuItem::Defaults);
+    app.press(KeyOk);                                      // первый раз только вопрос
+    runFor(app, 100);
+    CHECK(app.menu().open() && app.timebase() == 9 && onScreen(app, "erase sector"));
+    app.press(KeyDown); app.press(KeyUp);                  // другая кнопка его отменяет
+    app.press(KeyOk);
+    runFor(app, 4000);
+    CHECK(sim::setPrograms == 1 && sim::setErases == 0 && app.timebase() == 9);
+    app.press(KeyOk);
+    CHECK(!app.menu().open() && app.timebase() == 11);
+    runFor(app, 4000);
+    CHECK(sim::setPrograms == 2 && sim::setErases == 1);
+    for (int i = 0; i < 64; ++i) CHECK(sim::setSector[i] == 0xFF);   // сток увидит чистое начало и поставит своё
+    toTimebase(app, 5);
+    runFor(app, 4000);
+    reboot(app);
+    runFor(app, 300);
+    CHECK(app.timebase() == 5 && !onScreen(app, "Not saved"));
+    sim::flashBroken = true;                               // микросхема не пишет: не молчим
+    toTimebase(app, 6);
+    bool said = false;
+    for (int i = 0; i < 50; ++i) { runFor(app, 100); said |= onScreen(app, "Settings NOT SAVED"); }
+    CHECK(said);
+}
+static void interruptedEraseOfCalibration() {
+    App& app = freshApp(nullptr);
+    sim::setSignal([](double) { return 0.0; });
+    Calibration c = loadCalibration();
+    CHECK(saveCalibration(c));
+    scramble(sim::calSector);
+    CHECK(calibrationForeign() && !saveCalibration(c));
+    const int before = sim::calWrites;
+    reboot(app);
+    toSystem(app, MenuItem::Volts);
+    app.press(KeyRight); app.press(KeyDown);               // ушли с пункта: сохранить нельзя, подсказываем выход
+    runFor(app, 200);
+    CHECK(onScreen(app, "NOT SAVED: Zero adjust") && sim::calWrites == before);
+    while (app.menu().item(app.menu().row) != MenuItem::Zero) app.press(KeyDown);
+    app.press(KeyOk);
+    runFor(app, 4000);
+    CHECK(app.menu().open() && sim::calWrites == before);
+    app.press(KeyOk);
+    runFor(app, 4000);
+    CHECK(sim::calWrites == before + 1 && !calibrationForeign());
+    CHECK(loadCalibration().line && loadCalibration().volts[kRanges[app.range()].gain] == 1);
+}
+static void failedWriteKeepsStockNumbers() {
+    sim::reset();
+    Calibration c = loadCalibration();
+    sim::flashBroken = true;
+    CHECK(!saveCalibration(c));
+    sim::flashBroken = false;
+    CHECK(saveCalibration(c));
+    CHECK(loadCalibration().stockOffset == 1310 && loadCalibration().stockScale == 5000);
+}
+static double shownValue(const App& app, const char* name) {      // число и приставка рядом с подписью
+    const Scene& s = app.scene();
+    for (int i = 0; i < s.texts; ++i) {
+        const char* t = s.text[i].text;
+        if (i + 1 < s.texts && !std::strcmp(t, name)) t = s.text[i + 1].text;
+        else if (!std::strncmp(t, name, std::strlen(name))) t += std::strlen(name);
+        else continue;
+        char* e;
+        const double v = std::strtod(t, &e);
+        return *e == 'm' ? v / 1000 : v;
+    }
+    return -1;
+}
+static void slowPeriodIsPrecise() {
+    static double period;
+    for (double p : {93.0, 130.0, 180.0}) {
+        period = p;
+        App& app = freshApp(nullptr);
+        sim::setSignal([](double t) { return 1.5 * std::sin(6.283185307 * t / period); });
+        setItem(app, MenuPage::Measure, MenuItem::Period, 1);
+        toTimebase(app, kTimebases - 1);
+        for (double t = 0; t < 480; t += 0.05) { sim::advance(uint64_t(0.05 * hal::kCpuHz)); app.tick(); }
+        runFor(app, 400);
+        CHECK(std::fabs(shownValue(app, "Per") / p - 1) < 0.01);
+        CHECK(std::fabs(shownValue(app, "Freq") * p - 1) < 0.01);
+    }
+    App& app = freshApp("dc");                             // и курсоры
+    toTimebase(app, kTimebases - 1);
+    app.longPress(KeyOk);
+    for (int i = 0; i < 46; ++i) app.press(KeyRight);
+    runFor(app, 400);
+    const double dt = std::abs(app.scene().cursorX[1] - app.scene().cursorX[0]) * 50.0 / kDivX;
+    CHECK(dt > 100 && std::fabs(shownValue(app, "1/\x05t ") * dt - 1) < 0.01);
+}
+static void shotKeepsTheRoll() {
+    for (int acquire : {0, 1, 2}) {
+        App& app = freshApp("slow");
+        if (acquire) setItem(app, MenuPage::Root, MenuItem::Acquire, acquire);
+        toTimebase(app, kSlowestTriggered + 1);
+        runFor(app, 3000);
+        const uint32_t before = app.shown().length;
+        remoteBox.arg = 0;
+        remoteBox.cmd = uint32_t(remote::Cmd::Shot);
+        static uint32_t parts;
+        parts = 0;
+        sim::onIdle = [] { if (remoteBox.full) { ++parts; remoteBox.full = 0; } };   // ПК забирает куски с задержкой
+        const uint64_t end = hal::now() + uint64_t(hal::kCpuHz) * 4;
+        while (hal::now() < end) { app.tick(); remote::service(app, [](remote::Text&) {}); if (remoteBox.full) hal::idle(); }
+        sim::onIdle = nullptr;
+        CHECK(parts > 300 && !remote::mirroring);
+        setItem(app, MenuPage::Display, MenuItem::Theme, 1);      // полная перерисовка тоже
+        runFor(app, 300);
+        CHECK(app.shown().length > before && app.acquisition().stats().scanGaps == 0);
+    }
+}
+static void voltsRowFollowsProbe() {
+    App& app = freshApp("dc");
+    runFor(app, 500);
+    app.press(KeyRun);
+    runFor(app, 500);
+    toSystem(app, MenuItem::Volts);
+    for (int i = 0; i < 9; ++i) app.press(KeyRight);
+    runFor(app, 200);
+    auto row = [] {
+        uint32_t h = 0;
+        for (int y = kPlotY + 40; y < kPlotY + 60; ++y) for (int x = 172; x < 320; ++x) h = h * 31 + sim::screen[y * sim::kW + x];
+        return h;
+    };
+    const uint32_t x1 = row();
+    CHECK(!app.running());
+    app.press(KeyProbe);
+    runFor(app, 200);
+    CHECK(row() != x1);
+    app.press(KeyProbe);
+    runFor(app, 200);
+    CHECK(row() == x1);
+}
+static void reportFits() {                                 // отчёт длиннее ящика обрезался бы молча
+    App& app = freshApp("sine1m", true, 12);
+    runFor(app, 300);
+    remote::Text t;
+    app.report(t);
+    CHECK(t.size() < sizeof(remote::Box::data));
+}
 static void stopBeforeFirstRecord() {
     App& app = freshApp("dc");
     app.press(KeyTrig);                                    // Normal: записи ещё не было
@@ -864,7 +1275,7 @@ int main(int argc, char** argv) {
         {"timebases", timebases}, {"numbers", numbers}, {"frequency", frequency},
         {"autosetFindsSignals", autosetFindsSignals},
         {"screenNormal", screenNormal}, {"screenPeak", screenPeak}, {"screenHd", screenHd},
-        {"longRecord", longRecord}, {"peakCatchesShortPulses", peakCatchesShortPulses},
+        {"longRecord", longRecord}, {"slowRoll", slowRoll}, {"rollKeepsPulses", rollKeepsPulses}, {"peakCatchesShortPulses", peakCatchesShortPulses},
         {"hdReducesNoise", hdReducesNoise}, {"triggerPointInAllStores", triggerPointInAllStores},
         {"dwellBrightness", dwellBrightness}, {"phosphorKeepsRareEvents", phosphorKeepsRareEvents},
         {"untriggeredDoesNotSmear", untriggeredDoesNotSmear}, {"lostPcDoesNotHang", lostPcDoesNotHang},
@@ -873,9 +1284,13 @@ int main(int argc, char** argv) {
         {"stopNeverHangs", stopNeverHangs}, {"singleKeepsTheEvent", singleKeepsTheEvent},
         {"missesAreHonest", missesAreHonest}, {"singleCatchesAll", singleCatchesAll},
         {"fallbacksCatchAll", fallbacksCatchAll}, {"slowSearchIsAdmitted", slowSearchIsAdmitted}, {"cpuCaptureMeasures", cpuCaptureMeasures},
-        {"voltsAreRight", voltsAreRight}, {"probeKeepsTrigger", probeKeepsTrigger}, {"zeroAdjust", zeroAdjust}, {"rmsAndMean", rmsAndMean},
+        {"voltsAreRight", voltsAreRight}, {"probeKeepsTrigger", probeKeepsTrigger}, {"zeroAdjust", zeroAdjust}, {"voltsAdjust", voltsAdjust}, {"calibrationStorage", calibrationStorage},
+        {"settingsSurvive", settingsSurvive}, {"settingsWhileWaiting", settingsWhileWaiting}, {"settingsStorage", settingsStorage}, {"rmsAndMean", rmsAndMean},
         {"atMostSixMeasures", atMostSixMeasures}, {"stopBeforeFirstRecord", stopBeforeFirstRecord},
         {"impossibleWidthIsAdmitted", impossibleWidthIsAdmitted}, {"selfTestDoesNotSpoilPhosphor", selfTestDoesNotSpoilPhosphor},
+        {"interruptedEraseOfSettings", interruptedEraseOfSettings}, {"interruptedEraseOfCalibration", interruptedEraseOfCalibration}, {"failedWriteKeepsStockNumbers", failedWriteKeepsStockNumbers},
+        {"slowPeriodIsPrecise", slowPeriodIsPrecise}, {"shotKeepsTheRoll", shotKeepsTheRoll}, {"voltsRowFollowsProbe", voltsRowFollowsProbe},
+        {"reportFits", reportFits},
         {"randomKeysAreSafe", randomKeysAreSafe}};
     for (const T& t : tests) {
         if (argc > 1 && !std::strstr(argv[1], t.name)) continue;   // можно назвать нужные тесты

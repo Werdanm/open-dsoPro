@@ -27,6 +27,7 @@ struct Measurement {
     uint64_t meanSqQ8 = 0;                  // среднее квадратов кодов
     bool periodic = false;
     uint64_t freqMilliHz = 0;
+    uint64_t periodPs = 0;                  // для показа: на медленной ленте целых миллигерц мало
     uint16_t dutyPermille = 0;
 };
 Measurement measure(const Record& r, int64_t from, int64_t to, Acquisition* feed = nullptr,

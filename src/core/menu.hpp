@@ -42,7 +42,7 @@ enum class MenuItem : uint8_t {
     Acquire,
     Mode, Fast20, Type, Condition, Width, Noise, Holdoff,
     Trace, Persist, Theme, Grid,
-    Zero, SelfTest, Version
+    Zero, Volts, Defaults, SelfTest, Version
 };
 
 struct Menu {

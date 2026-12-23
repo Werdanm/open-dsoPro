@@ -1,6 +1,7 @@
 #include <initializer_list>
 
 #include "core/app.hpp"
+#include "core/calibration.hpp"
 #include "core/hal.hpp"
 #include "core/remote.hpp"
 #include "core/scales.hpp"
@@ -27,7 +28,7 @@ bool tested = false;
 void boardReport(remote::Text& t) {
     t.add("board", "gd32");
     t.add("clock_ok", board::clockOk());
-    t.add("calibration", board::calibrationFound());
+    t.add("calibration", loadCalibration().line);
     t.add("flash_id", hal::flashId());
     t.add("dma_period", chosen);
     t.add("draw_safe", drawSafe);
@@ -55,8 +56,9 @@ void waitRelease() {
 void runSelfTest() {
     char b[48];
     hal::fill(0, 0, 320, 240, 0);
+    const bool calibrated = loadCalibration().line;
     drawText(4, 2, 312, board::clockOk() ? "CLOCK 120 MHZ OK" : "CRYSTAL FAILED, TIME IS WRONG", board::clockOk() ? kGood : kBad, 0);
-    drawText(4, 18, 312, board::calibrationFound() ? "STOCK CALIBRATION FOUND" : "NO STOCK CALIBRATION, DEFAULTS", board::calibrationFound() ? kGood : kBad, 0);
+    drawText(4, 18, 312, calibrated ? "ZERO LINE CALIBRATED" : "NO CALIBRATION, RUN ZERO ADJUST", calibrated ? kGood : kBad, 0);
     drawText(4, 38, 312, "SAMPLES LOST BY DMA:  IDLE    DRAWING", kWhite, 0);
     int y = 54;
     for (int i = 0; i < 8; ++i) {

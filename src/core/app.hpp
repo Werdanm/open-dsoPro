@@ -3,8 +3,10 @@
 #include <cstdint>
 
 #include "core/acquisition.hpp"
+#include "core/calibration.hpp"
 #include "core/menu.hpp"
 #include "core/remote.hpp"
+#include "core/settings_store.hpp"
 #include "core/view.hpp"
 
 namespace dso {
@@ -46,7 +48,8 @@ public:
     int timebase() const { return tb_; }
     int range() const { return range_; }
     int trigX() const { return trigX_; }
-    int zeroTrim(int gain) const { return trim_[gain]; }
+    int zeroTrim(int gain) const { return cal_.trim[gain]; }
+    const Calibration& calibration() const { return cal_; }
     int64_t toUv(int codeQ8) const {        // напряжение на щупе
         return (int64_t(codeQ8) - recGround_ * 256) * recUv_ / 256;
     }
@@ -75,6 +78,13 @@ private:
     bool measureDue() const;
     void autosetStep();
     void zeroStep();
+    void zeroProbe();                       // выставить ЦАП или ступень для следующего замера
+    void measured();                        // цифры обновились
+    void saveCal(const char* done, bool force = false);
+    bool confirmErase(MenuItem item);       // true со второго нажатия подряд
+    void redrawVolts();
+    Saved toSave() const;
+    void restore(const Saved& s);
     void rebuild();
     void settingChanged(bool viewMoved);
     void setMode(TrigMode m);
@@ -104,11 +114,15 @@ private:
     void menuValue(MenuItem item, char* out) const;
 
     uint64_t spp() const { return last_.period ? (windowCycles(tb_) << 16) / kWaveW / last_.period : 65536; }
+    void triggerChanged();
     bool rolling() const { return acq_.state() == Acquisition::State::Roll; }
     int groundCode() const;
-    int zeroCode() const { return groundCode() + trim_[kRanges[range_].gain]; }
+    int zeroCode() const { return groundCode() + cal_.trim[kRanges[range_].gain]; }
     int levelCode() const;
-    int32_t uvPerCode(int gain) const { return (x10_ ? kUvPerCodeX10 : kUvPerCode)[gain]; }
+    int32_t uvPerCode(int gain) const {
+        const int64_t v = int64_t((x10_ ? kUvPerCodeX10 : kUvPerCode)[gain]) * (1000 + cal_.volts[gain]) / 1000;
+        return int32_t(x10_ ? v * (1000 + cal_.probe) / 1000 : v);
+    }
     int32_t uvPerCode() const { return uvPerCode(kRanges[range_].gain); }
     int32_t uvPerDiv(int range) const { return x10_ ? kRanges[range].uvPerDivX10 : kRanges[range].uvPerDiv; }
     int32_t uvPerDiv() const { return uvPerDiv(range_); }
@@ -133,7 +147,12 @@ private:
     int trigX_ = kWaveW / 2, runTrigX_ = kWaveW / 2;
     TrigMode mode_ = TrigMode::Auto;
     bool ac_ = false, x10_ = false;
-    int8_t trim_[5] = {};                   // поправка нуля по ступеням, коды АЦП
+    SettingsStore store_;
+    uint64_t offered_ = 0;
+    Calibration cal_;
+    bool calDirty_ = false;                 // вольты подстроены, но ещё не записаны
+    bool calForce_ = false;                 // пользователь разрешил стереть незнакомый сектор
+    MenuItem confirm_ = MenuItem::None, sure_ = MenuItem::None;   // ждём второго нажатия; оно пришло
 
     // Масштаб, с которым снята показанная запись.
     int32_t recUv_ = kUvPerCode[2];
@@ -172,8 +191,9 @@ private:
     Auto auto_ = Auto::Off;
     int64_t autoPpUv_ = 0;
     int autoLo_ = 0, autoHi_ = 0;
-    int zeroGain_ = 0;
-    int8_t newTrim_[5] = {};
+    // Подстройка нуля: шаги 0 и 1 ищут код ЦАП для двух кодов АЦП, шаги 2..6 меряют ноль ступеней.
+    int zeroAt_ = 0, dacLo_ = 0, dacHi_ = 0, dacFound_[2] = {};
+    Calibration newCal_;
 
     Scene scene_;
     static constexpr int kTexts = 20;
