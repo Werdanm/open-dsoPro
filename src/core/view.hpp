@@ -55,6 +55,7 @@ struct Scene : Vertical {
     Vertical refScale;
     int64_t refStep = 65536;
     Grid grid = Grid::Full;
+    int seenTop = 0, seenBottom = kWaveH;   // строки, до которых достаёт АЦП; остальные затемнены
     int levelY = kWaveH / 2;
     int trigX = kWaveW / 2;
     bool dimmed = false;                    // в записи потеряны отсчёты

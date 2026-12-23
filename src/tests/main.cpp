@@ -2474,6 +2474,66 @@ static void referenceIsOnlyDrawing() {
     }
 }
 
+static void blindPartIsShaded() {
+    // Затемнено ровно то, чего АЦП не видит: только на самом грубом пределе, X1 и X10.
+    for (int probe : {0, 1}) for (int range = 0; range < kRangeCount; ++range) {
+        App& app = freshApp(nullptr, true, 12);
+        sim::noiseCodes = 0;
+        sim::setSignal([](double t) { return std::fmod(t, 1e-3) < 0.5e-3 ? 100.0 : -100.0; });   // в оба упора
+        if (probe) app.press(KeyProbe);
+        while (app.range() < range) app.press(KeyUp);
+        while (app.range() > range) app.press(KeyDown);
+        settle(app);
+        const Scene& s = app.scene();
+        const RangeInfo& r = kRanges[range];
+        const double px = 256.0 * (probe ? kUvPerCodeX10 : kUvPerCode)[r.gain] * kDivY / (probe ? r.uvPerDivX10 : r.uvPerDiv);
+        CHECK(std::fabs(s.seenBottom - s.seenTop - std::min<double>(px, kWaveH)) < 2.5);
+        CHECK((range == 0) == (s.seenTop > 0) && (range == 0) == (s.seenBottom < kWaveH));
+        if (range) continue;
+        CHECK(std::abs(s.rowQ4(app.measurement().maxQ4) / 16 - s.seenTop) <= 1 && std::abs(s.rowQ4(app.measurement().minQ4) / 16 - s.seenBottom) <= 1);
+        // Пустое место без сетки: другой цвет только за границей.
+        auto at = [&](int row) { return sim::screen[(kFieldY + row) * 320 + kFieldX + 41]; };
+        CHECK(at(s.seenTop - 2) != kDark.bg && at(s.seenBottom + 2) != kDark.bg && at(s.seenTop + 4) == kDark.bg);
+        app.press(KeyOk);                                  // сдвиг нуля двигает сигнал, а не окно АЦП
+        for (int i = 0; i < 20; ++i) app.press(KeyUp);
+        const int top = s.seenTop;
+        settle(app);
+        CHECK(std::abs(app.scene().seenTop - top) <= 1);
+    }
+    // STOP, когда записи ещё не было: границы от нынешнего предела, а не от того, что стоит при включении.
+    for (int range : {0, 3, 7}) {
+        App& none = freshApp(nullptr, true, 12);
+        sim::setSignal([](double) { return 0.0; });
+        none.press(KeyTrig);
+        while (none.range() > range) none.press(KeyDown);
+        while (none.range() < range) none.press(KeyUp);
+        settle(none);
+        const int top = none.scene().seenTop, bottom = none.scene().seenBottom;
+        none.press(KeyRun);
+        settle(none);
+        CHECK(!none.running() && !none.shown().length && none.scene().seenTop == top && none.scene().seenBottom == bottom);
+        CHECK((range == 0) == (top > 0));
+    }
+    // В Normal без событий затемнение относится к новому пределу, хотя запись снята на прежнем.
+    App& app = freshApp("sine", true, 12);
+    runFor(app, 500);
+    sim::select("dc");
+    app.press(KeyTrig);
+    while (app.range() > 0) app.press(KeyDown);
+    settle(app);
+    CHECK(app.scene().seenTop > 30 && app.scene().seenTop < 50);
+    while (app.range() < 7) app.press(KeyUp);
+    settle(app);
+    CHECK(app.scene().seenTop == 0 && app.scene().seenBottom == kWaveH);
+    app.press(KeyTrig); app.press(KeyTrig);                // Auto: снять запись и отдалить её после STOP
+    settle(app);
+    app.press(KeyRun);
+    settle(app);
+    app.press(KeyDown); app.press(KeyDown); app.press(KeyDown);
+    settle(app);
+    CHECK(!app.running() && app.scene().seenTop > 0);
+}
+
 int main(int argc, char** argv) {
     struct T { const char* name; void (*fn)(); };
     const T tests[] = {{"adcBits", adcBits}, {"hysteresisRejectsNoise", hysteresisRejectsNoise},
@@ -2508,6 +2568,7 @@ int main(int argc, char** argv) {
         {"russianText", russianText}, {"menuRowsFit", menuRowsFit}, {"russianKeysAreSafe", russianKeysAreSafe},
         {"screenAverage", screenAverage}, {"averageCutsNoise", averageCutsNoise}, {"averageKeepsFastSignals", averageKeepsFastSignals}, {"averageKeepsItsPlace", averageKeepsItsPlace}, {"averageSkipsStrayFrames", averageSkipsStrayFrames},
         {"referenceStaysPut", referenceStaysPut}, {"referenceIsOnlyDrawing", referenceIsOnlyDrawing},
+        {"blindPartIsShaded", blindPartIsShaded},
         {"batteryScale", batteryScale}, {"batteryOnScreen", batteryOnScreen}, {"batteryIsNeverStale", batteryIsNeverStale}, {"batterySparesTheCapture", batterySparesTheCapture},
         {"curveStyles", curveStyles}, {"dotsFillThePhosphor", dotsFillThePhosphor}, {"curveIsOnlyDrawing", curveIsOnlyDrawing}, {"curveKeepsThePhosphor", curveKeepsThePhosphor},
         {"randomKeysAreSafe", randomKeysAreSafe}};

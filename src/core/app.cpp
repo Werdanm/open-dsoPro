@@ -1333,6 +1333,14 @@ void App::startDrawing() {
         s.refStep = ref_.step(tb_);
         s.refScale = {int32_t(int64_t(ref_.uv) * kDivY * 4096 / uvPerDiv()), ref_.ground, s.groundY};
     }
+    // На ходу и пока записи нет показываем, что увидит АЦП на нынешнем пределе, после STOP что он видел в этой записи.
+    Vertical adc = s;
+    if (running_ || !last_.length) {
+        adc.pxPerCodeQ12 = int32_t(int64_t(uvPerCode()) * kDivY * 4096 / uvPerDiv());
+        adc.ground = zeroCode();
+    }
+    s.seenTop = std::clamp(adc.rowQ4(255 * 16) >> 4, 0, kWaveH);
+    s.seenBottom = std::clamp((adc.rowQ4(0) >> 4) + 1, 0, kWaveH);
     s.levelY = levelY();
     s.trigX = running_ ? (rolling() ? -100 : runTrigX_) : std::clamp(trigX_, -100, kWaveW + 100);
     s.dimmed = dimmed_;

@@ -171,8 +171,9 @@ void drawField(const Scene& s, int from, int to) {
     uint16_t plot[kPlotH];
     uint8_t alpha[kWaveH], levels[16];
     if (s.map) s.map->alphas(levels);
+    const uint16_t veil = blend(t.bg, t.muted, 7);        // чего АЦП не видит
     for (int sx = from; sx < to; ++sx) {
-        hal::spent(3000);
+        hal::spent(3000 + 20 * uint32_t(s.seenTop + kWaveH - s.seenBottom));
         const int x = sx - kFieldX;
         uint16_t* buf = plot + 1;                         // строка 0 поля
         if (x < 0 || x >= kWaveW) {
@@ -202,6 +203,8 @@ void drawField(const Scene& s, int from, int to) {
                 buf[kWaveH / 2] = t.axis;
                 if (x % 6 == 0) for (int d = -2; d <= 2; ++d) buf[kWaveH / 2 + d] = t.axis;
             }
+            for (int r = 0; r < s.seenTop; ++r) buf[r] = blend(buf[r], veil, 24);
+            for (int r = s.seenBottom; r < kWaveH; ++r) buf[r] = blend(buf[r], veil, 24);
             if (s.levelY >= 0 && s.levelY < kWaveH && x % 6 < 3)
                 buf[s.levelY] = blend(buf[s.levelY], t.trigger, s.levelActive ? kOpaque : 18);
             if (s.trigX >= 0 && s.trigX < kWaveW) {
