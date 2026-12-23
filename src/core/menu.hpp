@@ -19,7 +19,7 @@ struct Settings {
     uint8_t width = 5;                      // номер в kWidths
     uint8_t noise = 1;                      // номер в kNoise
     uint8_t holdoff = 0;                    // номер в kHoldoffUs
-    bool light = false, phosphor = false;
+    bool light = false, phosphor = false, russian = false;
     bool fast20 = false;                    // 20 млн выборок и в Normal с Single, ценой пропусков
     uint8_t persist = 1;                    // номер в kFadeMs
     Acquire acquire = Acquire::Normal;
@@ -43,7 +43,7 @@ enum class MenuItem : uint8_t {
     Acquire,
     Mode, Fast20, Type, Condition, Width, Noise, Holdoff,
     Curve, Trace, Persist, Theme, Grid,
-    Zero, Volts, Defaults, SelfTest, Version,
+    Language, Zero, Volts, Defaults, SelfTest, Version,
     AFile, NoFiles, OpenFile, DeleteFile,
     SavePng, SaveRaw, SaveBoth, Cancel
 };

@@ -546,11 +546,11 @@ static void cpuCaptureMeasures() {
     CHECK(app.measurement().periodic && std::fabs(double(app.measurement().freqMilliHz) / 1e9 - 1) < 0.01);
     CHECK(app.watchShown() == -1);                              // в Auto надписи нет
 }
+static void toSystem(App& app, MenuItem item);
 static void zeroAdjust() {
     auto start = [](App& app) {
-        app.press(KeyMenu);
-        for (int i = 0; i < 3; ++i) app.press(KeyDown);
-        app.press(KeyOk); app.press(KeyOk);
+        toSystem(app, MenuItem::Zero);
+        app.press(KeyOk);
         runFor(app, 4000);
     };
     const double extra[5] = {0, -4, 3, 7, -9};
@@ -601,7 +601,6 @@ static void zeroAdjust() {
 }
 static void setItem(App& app, MenuPage page, MenuItem item, int times);
 static void toTimebase(App& app, int tb);
-static void toSystem(App& app, MenuItem item);
 static void voltsAdjust() {
     // Ступень усиливает на 4% сильнее расчётного: подстраиваем, пока среднее не станет 1 В.
     App& app = freshApp("dc");
@@ -1221,7 +1220,7 @@ static void voltsRowFollowsProbe() {
     runFor(app, 200);
     auto row = [] {
         uint32_t h = 0;
-        for (int y = kPlotY + 40; y < kPlotY + 60; ++y) for (int x = 172; x < 320; ++x) h = h * 31 + sim::screen[y * sim::kW + x];
+        for (int y = kPlotY + 60; y < kPlotY + 80; ++y) for (int x = 172; x < 320; ++x) h = h * 31 + sim::screen[y * sim::kW + x];
         return h;
     };
     const uint32_t x1 = row();
@@ -1251,6 +1250,18 @@ static void stopBeforeFirstRecord() {
         app.press(KeyOk);
     }
 }
+// Надписи не вылезают из поля: ни за рамку, ни под открытое меню.
+static bool textsFit(const App& app) {
+    const Scene& s = app.scene();
+    const int right = app.menu().open() ? 172 : 312;
+    for (int i = 0; i < s.texts; ++i) {
+        const TextItem& t = s.text[i];
+        if (t.x >= 10 && t.x + textW(t.text, t.font) <= right) continue;
+        std::printf("  does not fit: x %d, %d letters, menu %d, russian %d: %s\n", t.x, int(std::strlen(t.text)), int(app.menu().page), gRussian, t.text);
+        return false;
+    }
+    return true;
+}
 static void randomKeysAreSafe() {
     // Случайные нажатия на разных сигналах: прибор не падает, не рисует мимо экрана и оживает.
     uint32_t x = 12345;
@@ -1258,7 +1269,9 @@ static void randomKeysAreSafe() {
     sim::offScreen = 0;
     for (const char* s : {"sine", "square", "glitch", "slow", "sine1m"}) {
         App& app = freshApp(s);
+        bool fits = true;
         for (int i = 0; i < 1500; ++i) {
+            if (fits && !app.drawing()) CHECK(fits = textsFit(app));
             const Key k = Key(1 + rnd() % 12);
             const uint32_t how = rnd() % 8;
             if (how == 0) app.longPress(k); else app.press(k, how == 1);
@@ -1549,7 +1562,7 @@ static void saveQuestion() {
     CHECK(files::list(~0u, true, std::vector<FileInfo>(1).data(), 1) == 0);
     wait.longPress(KeyProbe);
     choose(wait, 2);
-    CHECK(wait.running() && wait.message() && std::strstr(wait.message(), "PNG, no record"));
+    CHECK(wait.running() && wait.message() && std::strstr(wait.message(), "PNG, no Raw"));
 
     std::fill(std::begin(sim::fileArea), std::end(sim::fileArea), uint8_t(1));     // всё занято стоком
     wait.longPress(KeyProbe);
@@ -1963,6 +1976,93 @@ static void curveIsOnlyDrawing() {
     CHECK(tape.shown().length > before && tape.acquisition().stats().scanGaps == 0);
 }
 
+// ---------------------------------------------------------------- языки
+
+static void russianText() {
+    CHECK(!std::strcmp("АЯаяЁё Raw 1"_ru, "\x80\x9F\xA0\xBF\xC0\xC1 Raw 1"));
+    App& app = freshApp("sine", true, 12);
+    CHECK(!gRussian && !std::strcmp(Menu::label(MenuItem::Language), "Language"));
+    toSystem(app, MenuItem::Language);
+    app.press(KeyRight);
+    CHECK(gRussian && !std::strcmp(Menu::label(MenuItem::Language), "Language"));   // пункт узнаётся на любом языке
+    CHECK(!std::strcmp(app.menu().title(), "Система"_ru));
+    while (app.menu().open()) app.press(KeyMenu);
+    runFor(app, 5000);
+    gRussian = false;
+    reboot(app);
+    CHECK(gRussian && app.settings().russian);
+    toSystem(app, MenuItem::Defaults);
+    app.press(KeyOk);
+    CHECK(gRussian && app.message() && !std::strcmp(app.message(), "Настройки сброшены"_ru));
+    freshApp("sine");
+    CHECK(!gRussian);
+}
+static void menuRowsFit() {
+    // Каждое значение каждого пункта на обоих языках: в строке 19 знаков, между словами хотя бы один пробел.
+    for (int russian : {0, 1}) {
+        App& app = freshApp("sine", true, 12);
+        if (russian) { toSystem(app, MenuItem::Language); app.press(KeyRight); while (app.menu().open()) app.press(KeyMenu); }
+        runFor(app, 500);
+        int rows = 0;
+        auto check = [&](MenuItem it) {
+            char v[24];
+            app.menuValue(it, v);
+            const size_t n = std::strlen(Menu::label(it)) + std::strlen(v);
+            if (n > 18) std::printf("  row too long, russian %d: %s|%s\n", russian, Menu::label(it), v);
+            CHECK(n <= 18);
+            ++rows;
+        };
+        for (MenuPage page : {MenuPage::Root, MenuPage::Measure, MenuPage::Trigger, MenuPage::Display, MenuPage::System, MenuPage::File, MenuPage::Save}) {
+            Menu m;
+            m.go(page);
+            CHECK(std::strlen(m.title()) <= 10);           // крупный шрифт, и справа ещё место на флеш или номер файла
+            for (int i = 0; i < m.count(); ++i) check(m.item(i));
+        }
+        for (MenuPage page : {MenuPage::Trigger, MenuPage::Display})
+            for (int i = 0; i < 8; ++i) {
+                Menu m;
+                m.go(page);
+                if (i >= m.count()) break;
+                for (int k = 0; k < 16; ++k) { setItem(app, page, m.item(i), 1); check(m.item(i)); }
+            }
+        for (int k = 0; k < 3; ++k) { setItem(app, MenuPage::Root, MenuItem::Acquire, 1); check(MenuItem::Acquire); }
+        // Вольты: самые длинные числа, поправка на пределе в обе стороны, все пределы и щупы.
+        for (const char* signal : {"dc", "sine"}) for (int probe = 0; probe < 2; ++probe) for (int range = 0; range < kRangeCount; ++range) {
+            sim::select(signal);
+            if (range == 0) app.press(KeyProbe);          // X1 и X10 чередуются
+            while (app.range() < range) app.press(KeyUp);
+            while (app.range() > range) app.press(KeyDown);
+            runFor(app, 400);
+            toSystem(app, MenuItem::Volts);
+            for (Key k : {KeyLeft, KeyRight}) for (int i = 0; i < 260; ++i) {
+                app.press(k, true);
+                if (i % 20 == 19) check(MenuItem::Volts);
+            }
+            while (app.menu().open()) app.press(KeyMenu);
+        }
+        CHECK(rows > 200);
+    }
+}
+static void russianKeysAreSafe() {
+    // То же, что randomKeysAreSafe, но на русском: другие длины строк, коды букв больше 127.
+    uint32_t x = 777;
+    auto rnd = [&] { x ^= x << 13; x ^= x >> 17; x ^= x << 5; return x; };
+    sim::offScreen = 0;
+    for (const char* s : {"sine", "square", "slow", "dc"}) {
+        App& app = freshApp(s);
+        toSystem(app, MenuItem::Language);
+        app.press(KeyRight);
+        bool fits = true;
+        for (int i = 0; i < 1500; ++i) {
+            const Key k = Key(1 + rnd() % 12);
+            if (rnd() % 8 == 0) app.longPress(k); else app.press(k);
+            if (rnd() % 4 == 0) runFor(app, 1 + rnd() % 12);
+            if (fits && !app.drawing()) CHECK(fits = textsFit(app));
+        }
+    }
+    CHECK(sim::offScreen == 0);
+}
+
 int main(int argc, char** argv) {
     struct T { const char* name; void (*fn)(); };
     const T tests[] = {{"adcBits", adcBits}, {"hysteresisRejectsNoise", hysteresisRejectsNoise},
@@ -1994,6 +2094,7 @@ int main(int argc, char** argv) {
         {"rareEventInNormal", rareEventInNormal}, {"filesSpareTheRoll", filesSpareTheRoll}, {"fileKeepsItsVolts", fileKeepsItsVolts},
         {"savedOverTheList", savedOverTheList}, {"settingsDoNotBreakWaiting", settingsDoNotBreakWaiting},
         {"fileList", fileList}, {"unsavedRecordIsAsked", unsavedRecordIsAsked}, {"damagedRecordsAreRefused", damagedRecordsAreRefused},
+        {"russianText", russianText}, {"menuRowsFit", menuRowsFit}, {"russianKeysAreSafe", russianKeysAreSafe},
         {"curveStyles", curveStyles}, {"dotsFillThePhosphor", dotsFillThePhosphor}, {"curveIsOnlyDrawing", curveIsOnlyDrawing}, {"curveKeepsThePhosphor", curveKeepsThePhosphor},
         {"randomKeysAreSafe", randomKeysAreSafe}};
     for (const T& t : tests) {

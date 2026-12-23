@@ -21,7 +21,7 @@ constexpr int kMemX = 130, kMemW = 74;
 constexpr bool isPad(Key k) { return k == KeyUp || k == KeyDown || k == KeyLeft || k == KeyRight; }
 constexpr bool hasLong(Key k) { return k == KeyOk || k == KeyTrig || k == KeyHalf || k == KeyMenu || k == KeyProbe; }
 template <class T> T step(T v, int dir, int count) { return T((int(v) + (dir < 0 ? count - 1 : 1)) % count); }
-constexpr const char* kErase = "OK again: erase sector";
+const char* eraseQuestion() { return tr("OK again: erase sector", "OK ещё раз: стереть"_ru); }
 char* fileName(char* out, const FileInfo& f) {
     return put(si(out, f.number(), 0, ""), f.kind() == FileKind::Png ? " PNG" : " Raw");
 }
@@ -40,8 +40,9 @@ void App::begin(uint32_t minPeriod, uint32_t scanCost, uint32_t drawSafe, bool c
     cal_ = loadCalibration();
     Saved s;
     if (store_.load(s)) restore(s);
+    gRussian = set_.russian;
     store_.begin(toSave());
-    if (store_.disabled()) toast("Not saved: use Defaults");
+    if (store_.disabled()) toast(tr("Not saved: use Defaults", "Не сохраняю: нужен сброс"_ru));
     recUv_ = uvPerCode(recGain_);
     view_.clear();
     applyFrontEnd();
@@ -385,8 +386,8 @@ void App::zeroStep() {
     }
     if (bad || zeroAt_ == 7) {
         auto_ = Auto::Off;
-        if (bad) toast("Remove the signal first");
-        else { cal_ = newCal_; saveCal("Zero adjusted", calForce_); }
+        if (bad) toast(tr("Remove the signal first", "Сначала снимите сигнал"_ru));
+        else { cal_ = newCal_; saveCal(tr("Zero adjusted", "Ноль подстроен"_ru), calForce_); }
         recUv_ = uvPerCode(recGain_);
         applyFrontEnd();
     } else {
@@ -398,7 +399,7 @@ void App::zeroStep() {
 void App::saveCal(const char* done, bool force) {
     calDirty_ = false;
     acq_.stop();                                          // запись идёт десятки миллисекунд, поток всё равно порвался бы
-    toast(saveCalibration(cal_, force) ? done : !force && calibrationForeign() ? "NOT SAVED: Zero adjust" : "Set, but NOT SAVED");
+    toast(saveCalibration(cal_, force) ? done : !force && calibrationForeign() ? tr("NOT SAVED: Zero adjust", "Сперва Подстройка нуля"_ru) : tr("Set, but NOT SAVED", "Задано, НЕ ЗАПИСАНО"_ru));
     if (running_) pending_ = true;
 }
 
@@ -428,7 +429,7 @@ void App::setMode(TrigMode m) {
         dirty_ |= PTime;
         view_.clear();                                    // лента снята в другом масштабе времени
         meas_ = {};
-        toast("500ms/div at most");
+        toast(tr("500ms/div at most", "Не больше 500ms/div"_ru));
     }
     if (m == TrigMode::Single || !running_) run();
     else settingChanged(false);
@@ -684,19 +685,20 @@ void App::menuAction(MenuItem item, int dir) {
     }
     if (item >= I::Freq && item <= I::Rate) {
         const uint16_t bit = uint16_t(1u << (int(item) - int(I::Freq)));
-        if (!(set_.measures & bit) && std::popcount(set_.measures) >= kMeasureShown) toast("6 values at most");
+        if (!(set_.measures & bit) && std::popcount(set_.measures) >= kMeasureShown) toast(tr("6 values at most", "Не больше 6 значений"_ru));
         else set_.measures ^= bit;
         return;
     }
     switch (item) {
         case I::Mode: setMode(step(mode_, d, 3)); return;
-        case I::Fast20: if (cpu20_) set_.fast20 = !set_.fast20; else toast("Not on this board"); break;
+        case I::Fast20: if (cpu20_) set_.fast20 = !set_.fast20; else toast(tr("Not on this board", "Нет на этой плате"_ru)); break;
         case I::Type: set_.type = step(set_.type, d, 5); break;
         case I::Condition: set_.cond = step(set_.cond, d, 2); break;
         case I::Width: set_.width = uint8_t(std::clamp(set_.width + d, 0, kWidthCount - 1)); break;
         case I::Noise: set_.noise = step(set_.noise, d, 3); break;
         case I::Holdoff: set_.holdoff = uint8_t(std::clamp(set_.holdoff + d, 0, kHoldoffCount - 1)); break;
         case I::Theme: set_.light = !set_.light; redrawAll(); return;
+        case I::Language: set_.russian = gRussian = !set_.russian; redrawAll(); return;
         case I::Grid: set_.grid = step(set_.grid, d, 3); return;
         case I::Curve:                                    // это только рисование: захват, лента и ожидание идут дальше
             set_.curve = step(set_.curve, d, 3);
@@ -709,7 +711,7 @@ void App::menuAction(MenuItem item, int dir) {
         case I::Zero:
             if (dir) return;
             calForce_ = calibrationForeign();
-            if (calForce_ && !confirm(item, kErase)) return;
+            if (calForce_ && !confirm(item, eraseQuestion())) return;
             menu_.go(MenuPage::Closed);
             run();
             auto_ = Auto::Zero;
@@ -722,7 +724,7 @@ void App::menuAction(MenuItem item, int dir) {
             return;
         case I::Volts: {                                  // со щупом X10 подстраиваем щуп, без него ступень
             if (!dir) return;
-            if (viewing_) { toast("Press RUN first"); return; }   // на экране файл, а не вход прибора
+            if (viewing_) { toast(tr("Press RUN first", "Сначала нажмите RUN"_ru)); return; }   // на экране файл, а не вход прибора
             int16_t& v = x10_ ? cal_.probe : cal_.volts[kRanges[range_].gain];
             const int next = std::clamp(v + d, -kVoltsLimit, kVoltsLimit);
             if (next == v) return;
@@ -734,27 +736,31 @@ void App::menuAction(MenuItem item, int dir) {
             return;
         }
         case I::Defaults:                                 // калибровку не трогает
-            if (dir || (store_.disabled() && !confirm(item, kErase))) return;
+            if (dir || (store_.disabled() && !confirm(item, eraseQuestion()))) return;
             store_.unlock();
             leaveFile();
             menu_.go(MenuPage::Closed);
-            restore({});
+            {
+                Saved factory;
+                factory.set.russian = set_.russian;       // язык сброс не трогает
+                restore(factory);
+            }
             view_.clear();
             meas_ = {};
             run();
             settingChanged(true);
             redrawAll();
-            toast("Defaults set");
+            toast(tr("Defaults set", "Настройки сброшены"_ru));
             return;
         case I::SelfTest: if (!dir) selfTest(); return;
         case I::OpenFile: if (!dir) openFile(file_.key); return;
         case I::DeleteFile:
             if (dir) return;
             // Сектор стирается от 45 мс до 400, выборки за это время некому забирать.
-            if (rolling()) { toast("Press STOP first"); return; }
-            if (!confirm(item, "OK again: delete")) return;
+            if (rolling()) { toast(tr("Press STOP first", "Сначала нажмите STOP"_ru)); return; }
+            if (!confirm(item, tr("OK again: delete", "OK ещё раз: удалить"_ru))) return;
             if (running_) { acq_.stop(); startAfterDraw_ = true; acq_.resetWatch(); }
-            toast(files::erase(file_.key) ? "Deleted" : "NOT DELETED: flash error");
+            toast(files::erase(file_.key) ? tr("Deleted", "Удалено"_ru) : tr("NOT DELETED: bad flash", "НЕ УДАЛЕНО: сбой флеш"_ru));
             openFiles(file_.key);
             return;
         case I::SavePng: case I::SaveRaw: case I::SaveBoth:
@@ -771,7 +777,9 @@ void App::menuAction(MenuItem item, int dir) {
 
 void App::menuValue(MenuItem item, char* out) const {
     using I = MenuItem;
-    static constexpr const char* kType[] = {"Rise", "Fall", "Both", "Pulse high", "Pulse low"};
+    const char* const off = tr("Off", "Выкл"_ru);
+    const char* const type[] = {tr("Rise", "Фронт"_ru), tr("Fall", "Спад"_ru), tr("Both", "Оба"_ru),
+                                tr("Pulse high", "Импульс +"_ru), tr("Pulse low", "Импульс -"_ru)};
     *out = 0;
     if (item >= I::OpenMeasure && item <= I::OpenSave) { put(out, "\x06"); return; }
     if (item >= I::Freq && item <= I::Rate) {
@@ -780,28 +788,29 @@ void App::menuValue(MenuItem item, char* out) const {
     }
     switch (item) {
         case I::Mode: put(out, mode_ == TrigMode::Auto ? "Auto" : mode_ == TrigMode::Normal ? "Normal" : "Single"); break;
-        case I::Fast20: put(out, !cpu20_ ? "N/A" : set_.fast20 ? "On" : "Off"); break;
-        case I::Type: put(out, kType[int(set_.type)]); break;
-        case I::Condition: put(out, set_.cond == WidthCond::Shorter ? "Shorter" : "Longer"); break;
+        case I::Fast20: put(out, !cpu20_ ? tr("N/A", "Нет"_ru) : set_.fast20 ? tr("On", "Вкл"_ru) : off); break;
+        case I::Type: put(out, type[int(set_.type)]); break;
+        case I::Condition: put(out, set_.cond == WidthCond::Shorter ? tr("Shorter", "Короче"_ru) : tr("Longer", "Длиннее"_ru)); break;
         case I::Width: si(out, kWidths[set_.width], -9, "s"); break;
-        case I::Noise: put(out, set_.noise == 0 ? "Low" : set_.noise == 1 ? "Medium" : "High"); break;
-        case I::Holdoff: if (set_.holdoff) si(out, kHoldoffUs[set_.holdoff], -6, "s"); else put(out, "Off"); break;
-        case I::Theme: put(out, set_.light ? "Light" : "Dark"); break;
-        case I::Grid: put(out, set_.grid == Grid::Full ? "Full" : set_.grid == Grid::Axes ? "Axes" : "Off"); break;
-        case I::Curve: put(out, set_.curve == Curve::Splines ? "Splines" : set_.curve == Curve::Lines ? "Lines" : "Dots"); break;
-        case I::Trace: put(out, set_.phosphor ? "Phosphor" : "Normal"); break;
-        case I::Persist: put(out, set_.persist == 0 ? "Short" : set_.persist == 1 ? "Long" : "Hold"); break;
-        case I::Acquire: put(out, set_.acquire == Acquire::Normal ? "Normal" : set_.acquire == Acquire::Peak ? "Peak" : "HD"); break;
+        case I::Noise: put(out, set_.noise == 0 ? tr("Low", "Слабый"_ru) : set_.noise == 1 ? tr("Medium", "Средний"_ru) : tr("High", "Сильный"_ru)); break;
+        case I::Holdoff: if (set_.holdoff) si(out, kHoldoffUs[set_.holdoff], -6, "s"); else put(out, off); break;
+        case I::Theme: put(out, set_.light ? tr("Light", "Светлая"_ru) : tr("Dark", "Тёмная"_ru)); break;
+        case I::Grid: put(out, set_.grid == Grid::Full ? tr("Full", "Полная"_ru) : set_.grid == Grid::Axes ? tr("Axes", "Оси"_ru) : off); break;
+        case I::Curve: put(out, set_.curve == Curve::Splines ? tr("Splines", "Сплайн"_ru) : set_.curve == Curve::Lines ? tr("Lines", "Прямые"_ru) : tr("Dots", "Точки"_ru)); break;
+        case I::Trace: put(out, set_.phosphor ? tr("Phosphor", "Люминофор"_ru) : tr("Normal", "Обычный"_ru)); break;
+        case I::Persist: put(out, set_.persist == 0 ? tr("Short", "Быстрое"_ru) : set_.persist == 1 ? tr("Long", "Долгое"_ru) : tr("Hold", "Нет"_ru)); break;
+        case I::Acquire: put(out, set_.acquire == Acquire::Normal ? tr("Normal", "Обычная"_ru) : set_.acquire == Acquire::Peak ? "Peak" : "HD"); break;
         case I::Volts: {
             const int v = x10_ ? cal_.probe : cal_.volts[kRanges[range_].gain];
             if (meas_.valid) out = put(si(out, toUv(int(meas_.meanQ8)), -6, "V", true), " ");
             *out++ = v < 0 ? '-' : '+';
             out = put(si(out, std::abs(v) / 10, 0, ""), ".");
-            put(si(out, std::abs(v) % 10, 0, ""), "%");
+            put(si(out, std::abs(v) % 10, 0, ""), std::abs(v) < 100 ? "%" : "");   // от 10% на знак нет места
             break;
         }
+        case I::Language: put(out, tr("English", "Русский"_ru)); break;
         case I::Zero: case I::Defaults: case I::SelfTest: case I::OpenFile: case I::DeleteFile: put(out, "\x06"); break;
-        case I::SaveRaw: case I::SaveBoth: if (!running_ && !haveRecord()) put(out, "no record"); break;
+        case I::SaveRaw: case I::SaveBoth: if (!running_ && !haveRecord()) put(out, tr("no record", "нет записи"_ru)); break;
         case I::Version: put(out, "0.2"); break;
         default: break;
     }
@@ -866,7 +875,7 @@ void App::save() {
     toast_ = nullptr;
     const Theme& t = theme();
     drawPlaque({.x = 100, .y = 108, .w = 120, .h = 24, .outside = t.bg, .fill = t.focus, .color = t.focusText, .border = t.focus},
-               "Saving...");
+               tr("Saving...", "Сохраняю..."_ru));
     const uint32_t number = files::nextNumber();
     using Error = FileWriter::Error;
     Error e = number ? Error::None : Error::Full;
@@ -876,11 +885,11 @@ void App::save() {
     if (e == Error::None && (what & 2) && record) { e = saveRaw(number); raw = e == Error::None; }
     if (e == Error::None && (what & 1)) { textDirty_ = true; e = savePng(number); png = e == Error::None; }
     if (raw) recSaved_ = true;
-    const char* const why = e == Error::Full ? "no space" : "flash error";
-    if (e != Error::None && raw) note("", number, e == Error::Full ? " Raw only: no space" : " Raw only: flash error");
-    else if (e != Error::None) { put(put(note_, "NOT SAVED: "), why); toast(note_); }
+    const char* const why = e == Error::Full ? tr("no space", "нет места"_ru) : tr("flash error", "сбой флеш"_ru);
+    if (e != Error::None && raw) note("", number, e == Error::Full ? tr(" Raw only: no space", " Raw, PNG: нет места"_ru) : tr(" Raw only: flash error", " Raw, PNG: сбой флеш"_ru));
+    else if (e != Error::None) { put(put(note_, tr("NOT SAVED: ", "НЕ ЗАПИСАН: "_ru)), why); toast(note_); }
     else if (!raw && !png) toast(noRecord());
-    else note("Saved ", number, raw && png ? " PNG+Raw" : png ? (what & 2 ? " PNG, no record" : " PNG") : " Raw");
+    else note(tr("Saved ", "Записан "_ru), number, raw && png ? " PNG+Raw" : png ? (what & 2 ? tr(" PNG, no Raw", " PNG без Raw"_ru) : " PNG") : " Raw");
     keys_ = hal::keys();                                  // нажатое за это время не считается
     longDone_ = true;
     if (menu_.page == MenuPage::Files) openFiles(~0u);    // вопрос задали поверх списка: в нём новый файл
@@ -996,15 +1005,15 @@ void App::openFile(uint32_t key) {
     const bool good = in.open(key) && in.intact();
     if (good && FileKind(key & 3) == FileKind::Png) {
         picture_ = showPicture(in);
-        if (!picture_) { redrawAll(); toast("Not our PNG"); }
+        if (!picture_) { redrawAll(); toast(tr("Not our PNG", "PNG не с прибора"_ru)); }
         files::feed = nullptr;
         return;
     }
     files::feed = nullptr;
-    if (!good) { toast("File is damaged"); return; }
+    if (!good) { toast(tr("File is damaged", "Файл повреждён"_ru)); return; }
     // Идущая лента такая же запись: в ней могут быть минуты.
     const bool unsaved = running_ ? rolling() : recLive_ && !recSaved_ && !viewing_;
-    if (unsaved && !confirm(MenuItem::OpenFile, "OK again: lose record")) return;
+    if (unsaved && !confirm(MenuItem::OpenFile, tr("OK again: lose record", "OK: запись пропадёт"_ru))) return;
     const bool wasRunning = running_;
     if (running_) { held(); recLive_ = false; }
     CaptureInfo c;
@@ -1019,7 +1028,7 @@ void App::openFile(uint32_t key) {
             fieldDirty_ = true;
         }
         if (wasRunning) run();
-        toast("File is damaged");
+        toast(tr("File is damaged", "Файл повреждён"_ru));
         return;
     }
     before_ = own;
@@ -1080,7 +1089,7 @@ void App::tick() {
     if (const char* l = stateLabel(color); l != label_) { label_ = l; dirty_ |= PState; }
     updateWatch(t);
     // Пишем один раз, когда с пункта ушли, а не на каждое нажатие.
-    if (calDirty_ && menu_.item(menu_.row) != MenuItem::Volts) saveCal("Volts saved");
+    if (calDirty_ && menu_.item(menu_.row) != MenuItem::Volts) saveCal(tr("Volts saved", "Вольты записаны"_ru));
     if (shotAt_ && shotDue(t)) sendShot();
     if (menu_.page == MenuPage::Save && !running_ && !askTold_) {
         askTold_ = true;
@@ -1126,7 +1135,7 @@ void App::tick() {
         startAfterDraw_ = true;
     }
     store_.step();
-    if (store_.takeFailure()) toast("Settings NOT SAVED");
+    if (store_.takeFailure()) toast(tr("Settings NOT SAVED", "Настройки НЕ ЗАПИСАНЫ"_ru));
     if (!drawStep() && startAfterDraw_ && running_ && settingsWritten(t)) restart();
 }
 
@@ -1419,7 +1428,8 @@ void App::layoutText() {
         pool_[n][0] = 0;
         return pool_[n++];
     };
-    static constexpr const char* kName[kMeasureCount] = {"Freq", "Per", "Duty", "Vpp", "Rms", "Avg", "Max", "Min", "Rate"};
+    const char* const name[kMeasureCount] = {tr("Freq", "Част"_ru), tr("Per", "Пер"_ru), tr("Duty", "Зап"_ru), "Vpp", "Rms",
+                                             tr("Avg", "Сред"_ru), tr("Max", "Макс"_ru), tr("Min", "Мин"_ru), tr("Rate", "Выб"_ru)};
     const bool narrow = menu_.open();
     int shown = 0;
     for (int i = 0; i < kMeasureCount; ++i) {
@@ -1427,7 +1437,7 @@ void App::layoutText() {
         const int x = narrow || shown % 2 == 0 ? kFieldX + 6 : 212;
         const int y = kFieldY + 5 + (narrow ? shown : shown / 2) * 15;
         ++shown;
-        put(add(x, y, t.muted), kName[i]);
+        put(add(x, y, t.muted), name[i]);
         char* v = add(x + 35, y, t.text);
         const bool cyclic = i <= 2;
         // В Peak от выборок остались только крайние значения, среднее по ним приблизительное.
@@ -1458,28 +1468,32 @@ void App::layoutText() {
         si(put(add(kFieldX + 6, low, t.cursor), "\x05V "), uv, -6, "V", true);
         if (ps && !narrow) si(put(add(kFieldX + 90, low - 15, t.cursor), "1/\x05t "), 1'000'000'000'000'000'000 / ps, -6, "Hz", true);
     }
-    if (last_.lost) put(add(narrow ? kFieldX + 90 : 248, low, t.bad), "DATA LOST");
-    else if (meas_.valid && (meas_.min == 0 || meas_.max == 255)) put(add(narrow ? kFieldX + 118 : 276, low, t.bad), "CLIP");
+    if (last_.lost) put(add(narrow ? kFieldX + 90 : 248, low, t.bad), tr("DATA LOST", "ПОТЕРИ"_ru));
+    else if (meas_.valid && (meas_.min == 0 || meas_.max == 255)) {
+        const char* const clip = tr("CLIP", "ЗАШКАЛ"_ru);
+        put(add((narrow ? kFieldX + 146 : 304) - textW(clip, Font::Small), low, t.bad), clip);
+    }
     else if (last_.length && last_.decim() > 1) {
         char* p = put(add(narrow ? kFieldX + 90 : 206, low, t.muted), last_.store == Store::Peak ? "Peak " : "HD ");
         si(p, hal::kCpuHz / last_.basePeriod, 0, "Sa/s");
     }
     if (watchShown_ == kBlind && minWidthNs_) {
         char* const s = add(0, kFieldY + 148, t.bad, Font::Big);
-        si(put(s, narrow ? "MIN WIDTH " : "WIDTH TOO LOW! MIN "), minWidthNs_, -9, "s");
+        si(put(s, narrow ? tr("MIN WIDTH ", "МИН. ШИРИНА "_ru) : tr("WIDTH TOO LOW! MIN ", "ШИРИНА МАЛА! МИН. "_ru)), minWidthNs_, -9, "s");
         items_[n - 1].x = int16_t(std::max(kFieldX + 2, kFieldX + (fieldEnd() - kFieldX - textW(s, Font::Big)) / 2));
     }
     if (watchShown_ >= 0) {
         const bool all = watchShown_ == 100;
         char* const s = add(0, kFieldY + 148, all ? t.run : t.bad, Font::Big);
-        put(si(put(s, all ? "WATCHING " : narrow ? "MISS! SEES " : "CAN MISS! WATCHING "), watchShown_, 0, ""), "%");
+        char* const e = put(si(put(s, all ? tr("WATCHING ", "ВИЖУ "_ru) : narrow ? tr("MISS! SEES ", "ПРОПУСКИ! ВИЖУ "_ru) : tr("CAN MISS! WATCHING ", "ПРОПУСКИ! ВИЖУ "_ru)), watchShown_, 0, ""), "%");
         // Цена непрерывного поиска: частота выборки может быть ниже обычной для этой развёртки.
-        if (all && !narrow) si(put(s + 13, ", "), hal::kCpuHz / plan().period, 0, "Sa/s");
+        if (all && !narrow) si(put(e, ", "), hal::kCpuHz / plan().period, 0, "Sa/s");
         items_[n - 1].x = int16_t(std::max(kFieldX + 2, kFieldX + (fieldEnd() - kFieldX - textW(s, Font::Big)) / 2));
     }
     if (toast_) {
         const int w = textW(toast_, Font::Small);
-        put(add(std::max(kFieldX + 2, (fieldEnd() - w) / 2), kFieldY + 130, t.focus), toast_);
+        add(std::max(kFieldX + 2, (fieldEnd() - w) / 2), kFieldY + 130, t.focus);
+        items_[n - 1].text = toast_;                      // без копии: сообщение длиннее обычной надписи
     }
     scene_.text = items_;
     scene_.texts = n;

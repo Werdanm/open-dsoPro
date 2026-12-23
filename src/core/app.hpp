@@ -6,6 +6,7 @@
 #include "core/calibration.hpp"
 #include "core/capture_file.hpp"
 #include "core/files.hpp"
+#include "core/lang.hpp"
 #include "core/menu.hpp"
 #include "core/remote.hpp"
 #include "core/settings_store.hpp"
@@ -96,7 +97,7 @@ private:
     // Файлы. Просмотр подменяет масштаб экрана, свой возвращается при RUN.
     void askSave();
     bool haveRecord() const { return recLive_ && last_.length; }
-    const char* noRecord() const { return mode_ == TrigMode::Normal ? "No record: use Single" : "No record yet"; }
+    const char* noRecord() const { return mode_ == TrigMode::Normal ? tr("No record: use Single", "Нет записи: Single"_ru) : tr("No record yet", "Записи ещё нет"_ru); }
     void endSave(bool cancel);
     void save();
     FileWriter::Error saveRaw(uint32_t number);
@@ -185,7 +186,7 @@ private:
     int32_t fileUv_ = 0;                    // цена кода и щуп, как они записаны в файле
     bool fileX10_ = false;
     Saved before_;                          // настройки до её открытия
-    char note_[26] = {};
+    char note_[40] = {};
     SettingsStore store_;
     uint64_t offered_ = 0;
     bool touched_ = false;                  // нажимали кнопки: настройки могли измениться

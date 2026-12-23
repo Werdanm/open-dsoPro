@@ -5,6 +5,9 @@ import sys
 from PIL import Image, ImageDraw, ImageFont
 
 EXTRA = {5: "Δ", 6: "›", 7: "✓", 127: "µ"}      # 1..4 рисуем сами
+RUS = 128                                        # дальше кириллица, тот же порядок в core/lang.hpp
+EXTRA |= {RUS + i: c for i, c in enumerate([chr(0x410 + i) for i in range(64)] + ['Ё', 'ё'])}
+COUNT = RUS + 66
 S = 8                                            # запас разрешения для значков
 
 
@@ -26,7 +29,7 @@ def icon(code, w, h):
 def build(path, size, w, h, base):
     font = ImageFont.truetype(path, size)
     out = []
-    for c in range(128):
+    for c in range(COUNT):
         if 1 <= c <= 4:
             im = icon(c, w, h)
         else:
@@ -48,14 +51,14 @@ def build(path, size, w, h, base):
 FONTS = [("Small", 1, 11, 7, 14, 11), ("Big", 2, 13, 8, 16, 12)]
 lines = ["// Создано tools/make_font.py из JetBrains Mono. Лицензия: OFL.txt рядом.",
          "#pragma once", "#include <cstdint>", "", "namespace dso {", ""]
-sheet = Image.new("L", (128 * 8 // 4, 2 * 4 * 18), 0)
+sheet = Image.new("L", (256, 2 * 7 * 18), 0)
 for n, (name, arg, size, w, h, base) in enumerate(FONTS):
     glyphs = build(sys.argv[arg], size, w, h, base)
-    lines.append(f"inline constexpr uint8_t kFont{name}[128][{w * h // 2}] = {{")
+    lines.append(f"inline constexpr uint8_t kFont{name}[{COUNT}][{w * h // 2}] = {{")
     lines += ["    {" + ",".join(map(str, g)) + "}," for g, _ in glyphs]
     lines += ["};", ""]
     for i, (_, im) in enumerate(glyphs):
-        sheet.paste(im, (i % 32 * 8, (n * 4 + i // 32) * 18))
+        sheet.paste(im, (i % 32 * 8, (n * 7 + i // 32) * 18))
 lines += ["}  // namespace dso", ""]
 open("src/core/font/font_data.hpp", "w", encoding="utf-8", newline="\n").write("\n".join(lines))
 if len(sys.argv) > 3:

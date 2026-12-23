@@ -1,5 +1,7 @@
 #include "core/paint.hpp"
 
+#include <algorithm>
+
 #include "core/font/font_data.hpp"
 #include "core/hal.hpp"
 
@@ -34,7 +36,7 @@ void textColumn(uint16_t* buf, int y0, int h, int x, const TextItem& t) {
     const int w = fontW(t.font), gh = fontH(t.font);
     const int cell = (x - t.x) / w, col = (x - t.x) % w;
     for (int i = 0; i <= cell; ++i) if (!t.text[i]) return;
-    const int c = t.text[cell] & 127;
+    const int c = std::min<int>(uint8_t(t.text[cell]), int(sizeof kFontSmall / sizeof kFontSmall[0]) - 1);
     const uint8_t* g = (t.font == Font::Small ? kFontSmall[c] : kFontBig[c]) + col * (gh / 2);
     for (int r = 0; r < gh; ++r) {
         const int a = r & 1 ? g[r / 2] >> 4 : g[r / 2] & 15;
