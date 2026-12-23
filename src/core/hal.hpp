@@ -47,6 +47,9 @@ void setAcCoupling(bool ac);
 void blit(int x, int y, int w, int h, const uint16_t* px);
 void fill(int x, int y, int w, int h, uint16_t color);
 
+// Если задан, получает всё рисуемое раньше экрана: точки px или заливку color. true = на экран не выводить.
+extern bool (*tap)(int x, int y, int w, int h, const uint16_t* px, uint16_t color);
+
 int batteryLevel();                        // 0..4 деления; -1 = пока не измеряется
 bool charging();
 void selfTest();                           // экран проверки железа, возврат по OK
@@ -56,7 +59,7 @@ uint16_t keys();                           // бит (код-1) = 1, пока к
 // Внешняя SPI-флеш: код микросхемы (JEDEC) и содержимое.
 uint32_t flashId();
 void flashRead(uint32_t addr, uint8_t* to, uint32_t n);
-// Прошивка пишет только в два сектора: калибровки и настроек. Их адреса заданы здесь и не передаются,
+// Прошивка пишет только в секторы калибровки и настроек и в область файлов. Адреса заданы здесь и не передаются,
 // чтобы никакая ошибка выше не могла испортить остальные данные стока.
 constexpr uint32_t kCalibrationAt = 0x13B000, kCalibrationSize = 4096;
 bool writeCalibration(const uint8_t* data, uint32_t n);   // стирает сектор и пишет до 256 байт
@@ -65,6 +68,10 @@ constexpr uint32_t kSettingsAt = 0x136000, kSettingsSize = 4096;
 bool flashBusy();
 void eraseSettings();
 void programSettings(uint32_t offset, const uint8_t* data, uint32_t n);   // не дальше одной страницы 256 байт
+// Файлы: бывшая область осциллограмм стока. at считается от её начала, за её край записать нельзя.
+constexpr uint32_t kFilesAt = 0, kFileSectors = 300, kSector = 4096;
+bool eraseFileSector(uint32_t sector);     // оба ждут конца: стирание обычно 45 мс, до 400
+bool programFile(uint32_t at, const uint8_t* data, uint32_t n);   // в пределах страницы 256 байт
 
 // Учёт времени расчётов. На плате время идёт само, симулятор прибавляет такты.
 #ifdef __arm__

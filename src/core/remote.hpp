@@ -8,8 +8,10 @@ namespace dso { class App; class Acquisition; }
 
 namespace remote {
 
-enum class Cmd : uint32_t { None, Info, Shot, Record, Flash };      // Info: arg 0 = прибор, 1 = плата
-enum class Kind : uint32_t { Text = 1, Pixels, Fill, Samples, Bytes, End };
+enum class Cmd : uint32_t { None, Info, Shot, Record, Flash, Files, Get, Put };
+// Info: arg 0 = прибор, 1 = плата. Get: arg = ключ файла. Put: arg = размер записи, которую пришлёт ПК.
+enum class Kind : uint32_t { Text = 1, Pixels, Fill, Samples, Bytes, End, Need };
+// Need: прибор просит байты [x, x + w). ПК кладёт их в data и обнуляет full.
 
 // Порядок полей повторён в tools/scope.py. full лежит раньше данных: отладчик читает по возрастанию
 // адресов, и если увидел full, остальное уже на месте.

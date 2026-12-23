@@ -5,6 +5,7 @@
 #include <cstdlib>
 
 #include "core/hal.hpp"
+#include "core/screenshot.hpp"
 
 namespace dso {
 namespace {
@@ -18,8 +19,12 @@ constexpr int kZeroCode[2] = {32, 224};     // между ними меряем 
 constexpr int kMemX = 130, kMemW = 74;
 
 constexpr bool isPad(Key k) { return k == KeyUp || k == KeyDown || k == KeyLeft || k == KeyRight; }
-constexpr bool hasLong(Key k) { return k == KeyOk || k == KeyTrig || k == KeyHalf || k == KeyMenu; }
+constexpr bool hasLong(Key k) { return k == KeyOk || k == KeyTrig || k == KeyHalf || k == KeyMenu || k == KeyProbe; }
 template <class T> T step(T v, int dir, int count) { return T((int(v) + (dir < 0 ? count - 1 : 1)) % count); }
+constexpr const char* kErase = "OK again: erase sector";
+char* fileName(char* out, const FileInfo& f) {
+    return put(si(out, f.number(), 0, ""), f.kind() == FileKind::Png ? " PNG" : " Raw");
+}
 }  // namespace
 
 // ---------------------------------------------------------------- захват
@@ -46,7 +51,12 @@ void App::begin(uint32_t minPeriod, uint32_t scanCost, uint32_t drawSafe, bool c
 }
 
 Saved App::toSave() const {
-    return {set_, tb_, range_, mode_, ac_, x10_, groundPx_, runTrigX_, int32_t(levelUv_)};
+    if (!viewing_) return {set_, tb_, range_, mode_, ac_, x10_, groundPx_, runTrigX_, int32_t(levelUv_)};
+    Saved s = before_;                                    // масштаб открытого файла не наш
+    s.set = set_;
+    s.mode = mode_;
+    s.trigX = runTrigX_;
+    return s;
 }
 void App::restore(const Saved& s) {
     set_ = s.set;
@@ -58,6 +68,21 @@ void App::restore(const Saved& s) {
     groundPx_ = s.groundPx;
     trigX_ = runTrigX_ = s.trigX;
     levelUv_ = s.levelUv;
+}
+
+// Запись во флеш прерывает быстрый захват. Поэтому перед ожиданием события настройки пишем
+// сразу: через две секунды это был бы разрыв, о котором надпись WATCHING 100% не знает.
+bool App::settingsWritten(uint64_t t) {
+    if (!touched_ || mode_ == TrigMode::Auto || auto_ != Auto::Off || plan().period >= drawSafe_) return true;
+    if (!flushFrom_) {
+        store_.offer(toSave());
+        store_.flush();
+        flushFrom_ = t | 1;
+    }
+    if (store_.working() && t - flushFrom_ < 1000 * kMs) return false;   // микросхема молчит: ждать вечно не станем
+    flushFrom_ = 0;
+    touched_ = false;
+    return true;
 }
 
 int App::groundCode() const {
@@ -74,15 +99,21 @@ void App::markRecord() {
     recGain_ = kRanges[range_].gain;
     recUv_ = uvPerCode();
     recGround_ = zeroCode();
+    recSaved_ = false;
 }
 
 // Коды АЦП от щупа не зависят, меняется только их цена в вольтах. Уровень триггера
 // пересчитываем, чтобы он остался на том же месте сигнала.
 void App::toggleProbe() {
-    const int64_t before = uvPerCode();
+    const int64_t before = viewing_ ? recUv_ : uvPerCode();
     x10_ = !x10_;
-    levelUv_ = levelUv_ * uvPerCode() / before;
-    recUv_ = uvPerCode(recGain_);
+    if (viewing_) {                                       // у файла своя калибровка, нынешняя к нему не относится
+        const int64_t uv = x10_ == fileX10_ ? fileUv_ : x10_ ? int64_t(fileUv_) * 10 : std::max<int64_t>(1, fileUv_ / 10);
+        recUv_ = int32_t(std::min<int64_t>(uv, INT32_MAX));
+    } else {
+        recUv_ = uvPerCode(recGain_);
+    }
+    levelUv_ = levelUv_ * (viewing_ ? recUv_ : uvPerCode()) / before;
     if (running_) applyFrontEnd();                        // нуль стоит на экране, а код у него другой
     dirty_ |= PProbe | PVolt | PTrigger;
     redrawVolts();                                        // у щупа своя поправка
@@ -151,6 +182,7 @@ void App::showCapture(uint32_t period, uint64_t cycles) {
 }
 
 void App::run() {
+    leaveFile();
     running_ = true;
     stopping_ = false;
     trigX_ = runTrigX_;
@@ -385,6 +417,7 @@ void App::triggerChanged() {
 }
 
 void App::setMode(TrigMode m) {
+    leaveFile();
     mode_ = m;
     dirty_ |= PMode;
     if (m != TrigMode::Auto && tb_ > kSlowestTriggered) {
@@ -400,6 +433,9 @@ void App::setMode(TrigMode m) {
 
 void App::press(Key k, bool repeat) {
     if (repeat && !isPad(k)) return;
+    touched_ = true;
+    if (picture_) { closePicture(); return; }
+    if (menu_.page == MenuPage::Save && !isPad(k) && k != KeyOk && k != KeyMenu) { menu_.go(MenuPage::Closed); fieldDirty_ = true; }
     if (auto_ != Auto::Off) {
         auto_ = Auto::Off;
         applyFrontEnd();
@@ -425,6 +461,7 @@ void App::press(Key k, bool repeat) {
             triggerChanged();
             break;
         case KeyAuto:
+            leaveFile();
             menu_.go(MenuPage::Closed);
             auto_ = Auto::Fast;
             mode_ = TrigMode::Auto;
@@ -446,6 +483,8 @@ void App::press(Key k, bool repeat) {
 }
 
 void App::longPress(Key k) {
+    touched_ = true;
+    if (picture_) { closePicture(); return; }
     if (menu_.open() && k == KeyOk) { press(k); return; }
     if (auto_ == Auto::Zero) { auto_ = Auto::Off; applyFrontEnd(); settingChanged(false); }
     textDirty_ = fieldDirty_ = true;
@@ -460,17 +499,20 @@ void App::longPress(Key k) {
         case KeyHalf:
             groundPx_ = 0;
             levelUv_ = 0;
-            trigX_ = runTrigX_ = kWaveW / 2;
+            trigX_ = kWaveW / 2;
+            if (!viewing_) runTrigX_ = trigX_;
             dirty_ |= PTrigger | PMemory;
             if (running_) applyFrontEnd(); else rebuild();
             settingChanged(true);
             break;
         case KeyMenu: selfTest(); break;
+        case KeyProbe: askSave(); break;
         default: break;
     }
 }
 
 void App::selfTest() {
+    leaveFile();
     acq_.stop();
     recLive_ = false;
     mapOn_ = mapShown_ = false;             // проверка DMA пишет поверх карты яркости
@@ -602,6 +644,7 @@ void App::menuKey(Key k) {
     const int row = menu_.row;
     sure_ = confirm_;
     confirm_ = MenuItem::None;                            // любая другая кнопка отменяет вопрос
+    if (was == MenuPage::Files) { fileKeys(k); return; }
     if (k == KeyUp || k == KeyDown) {
         menu_.move(k == KeyUp ? -1 : 1);
         dirty_ |= PMenu0 << (row + 1) | PMenu0 << (menu_.row + 1);
@@ -609,6 +652,8 @@ void App::menuKey(Key k) {
     }
     if (k == KeyMenu) {
         if (was == MenuPage::Root) menu_.go(MenuPage::Closed);
+        else if (was == MenuPage::Save) endSave(true);
+        else if (was == MenuPage::File) openFiles(file_.key);
         else menu_.go(MenuPage::Root, int(was) - int(MenuPage::Measure));
     } else {
         menuAction(menu_.item(row), k == KeyOk ? 0 : k == KeyRight ? 1 : -1);
@@ -617,17 +662,19 @@ void App::menuKey(Key k) {
     fieldDirty_ = true;
 }
 
-bool App::confirmErase(MenuItem item) {
+bool App::confirm(MenuItem item, const char* question) {
     if (sure_ == item) return true;
     confirm_ = item;
-    toast("OK again: erase sector");
+    toast(question);
     return false;
 }
 
 void App::menuAction(MenuItem item, int dir) {
     using I = MenuItem;
     const int d = dir ? dir : 1;                          // OK листает вперёд
-    if (item >= I::OpenMeasure && item <= I::OpenSystem) {
+    if (item == I::OpenFiles && dir >= 0) { openFiles(~0u); return; }
+    if (item == I::OpenSave && dir >= 0) { menu_.go(MenuPage::Closed); askSave(); return; }
+    if (item >= I::OpenMeasure && item <= I::OpenSave) {
         if (dir < 0) menu_.go(MenuPage::Closed);
         else menu_.go(MenuPage(int(MenuPage::Measure) + int(item) - int(I::OpenMeasure)));
         return;
@@ -654,7 +701,7 @@ void App::menuAction(MenuItem item, int dir) {
         case I::Zero:
             if (dir) return;
             calForce_ = calibrationForeign();
-            if (calForce_ && !confirmErase(item)) return;
+            if (calForce_ && !confirm(item, kErase)) return;
             menu_.go(MenuPage::Closed);
             run();
             auto_ = Auto::Zero;
@@ -667,6 +714,7 @@ void App::menuAction(MenuItem item, int dir) {
             return;
         case I::Volts: {                                  // со щупом X10 подстраиваем щуп, без него ступень
             if (!dir) return;
+            if (viewing_) { toast("Press RUN first"); return; }   // на экране файл, а не вход прибора
             int16_t& v = x10_ ? cal_.probe : cal_.volts[kRanges[range_].gain];
             const int next = std::clamp(v + d, -kVoltsLimit, kVoltsLimit);
             if (next == v) return;
@@ -678,8 +726,9 @@ void App::menuAction(MenuItem item, int dir) {
             return;
         }
         case I::Defaults:                                 // калибровку не трогает
-            if (dir || (store_.disabled() && !confirmErase(item))) return;
+            if (dir || (store_.disabled() && !confirm(item, kErase))) return;
             store_.unlock();
+            leaveFile();
             menu_.go(MenuPage::Closed);
             restore({});
             view_.clear();
@@ -690,6 +739,22 @@ void App::menuAction(MenuItem item, int dir) {
             toast("Defaults set");
             return;
         case I::SelfTest: if (!dir) selfTest(); return;
+        case I::OpenFile: if (!dir) openFile(file_.key); return;
+        case I::DeleteFile:
+            if (dir) return;
+            // Сектор стирается от 45 мс до 400, выборки за это время некому забирать.
+            if (rolling()) { toast("Press STOP first"); return; }
+            if (!confirm(item, "OK again: delete")) return;
+            if (running_) { acq_.stop(); startAfterDraw_ = true; acq_.resetWatch(); }
+            toast(files::erase(file_.key) ? "Deleted" : "NOT DELETED: flash error");
+            openFiles(file_.key);
+            return;
+        case I::SavePng: case I::SaveRaw: case I::SaveBoth:
+            if (dir) return;
+            saveWhat_ = uint8_t(int(item) - int(I::SavePng) + 1);
+            endSave(false);
+            return;
+        case I::Cancel: if (!dir) endSave(true); return;
         default: return;
     }
     dirty_ |= PTrigger;
@@ -700,7 +765,7 @@ void App::menuValue(MenuItem item, char* out) const {
     using I = MenuItem;
     static constexpr const char* kType[] = {"Rise", "Fall", "Both", "Pulse high", "Pulse low"};
     *out = 0;
-    if (item >= I::OpenMeasure && item <= I::OpenSystem) { put(out, "\x06"); return; }
+    if (item >= I::OpenMeasure && item <= I::OpenSave) { put(out, "\x06"); return; }
     if (item >= I::Freq && item <= I::Rate) {
         if (set_.measures >> (int(item) - int(I::Freq)) & 1) put(out, "\x07");
         return;
@@ -726,7 +791,8 @@ void App::menuValue(MenuItem item, char* out) const {
             put(si(out, std::abs(v) % 10, 0, ""), "%");
             break;
         }
-        case I::Zero: case I::Defaults: case I::SelfTest: put(out, "\x06"); break;
+        case I::Zero: case I::Defaults: case I::SelfTest: case I::OpenFile: case I::DeleteFile: put(out, "\x06"); break;
+        case I::SaveRaw: case I::SaveBoth: if (!running_ && !haveRecord()) put(out, "no record"); break;
         case I::Version: put(out, "0.2"); break;
         default: break;
     }
@@ -756,11 +822,245 @@ void App::updateWatch(uint64_t t) {
     textDirty_ = fieldDirty_ = true;
 }
 
+// ---------------------------------------------------------------- файлы
+
+void App::note(const char* a, uint32_t number, const char* b) {
+    put(si(put(note_, a), number, 0, ""), b);
+    toast(note_);
+}
+
+// Вопрос задаём уже остановленному прибору: пока человек выбирает, нужный кадр не уедет.
+// Кроме Normal: там после события память сразу занята новым ожиданием, и если событие
+// не повторится, останется только картинка. Об этом говорим сразу, а не после выбора.
+void App::askSave() {
+    if (menu_.page == MenuPage::Save || saveWhat_) return;
+    if (auto_ != Auto::Off) { auto_ = Auto::Off; applyFrontEnd(); dirty_ |= PBars; settingChanged(false); }
+    under_ = menu_;
+    resume_ = running_ && !rolling();                     // продолжить ленту нельзя, а новая стёрла бы прежнюю
+    if (running_ && !stopping_) stop();
+    askTold_ = false;
+    menu_.go(MenuPage::Save);
+    dirty_ |= PMenuAll;
+    fieldDirty_ = true;
+}
+
+void App::endSave(bool cancel) {
+    menu_ = under_;
+    if (menu_.open()) dirty_ |= PMenuAll;
+    fieldDirty_ = textDirty_ = true;
+    if (cancel && resume_) run();
+}
+
+void App::save() {
+    const int what = saveWhat_;
+    saveWhat_ = 0;
+    toast_ = nullptr;
+    const Theme& t = theme();
+    drawPlaque({.x = 100, .y = 108, .w = 120, .h = 24, .outside = t.bg, .fill = t.focus, .color = t.focusText, .border = t.focus},
+               "Saving...");
+    const uint32_t number = files::nextNumber();
+    using Error = FileWriter::Error;
+    Error e = number ? Error::None : Error::Full;
+    const bool record = haveRecord();
+    bool raw = false, png = false;
+    // Сначала запись: второй раз её не снять, а картинка получится из неё же.
+    if (e == Error::None && (what & 2) && record) { e = saveRaw(number); raw = e == Error::None; }
+    if (e == Error::None && (what & 1)) { textDirty_ = true; e = savePng(number); png = e == Error::None; }
+    if (raw) recSaved_ = true;
+    const char* const why = e == Error::Full ? "no space" : "flash error";
+    if (e != Error::None && raw) note("", number, e == Error::Full ? " Raw only: no space" : " Raw only: flash error");
+    else if (e != Error::None) { put(put(note_, "NOT SAVED: "), why); toast(note_); }
+    else if (!raw && !png) toast(noRecord());
+    else note("Saved ", number, raw && png ? " PNG+Raw" : png ? (what & 2 ? " PNG, no record" : " PNG") : " Raw");
+    keys_ = hal::keys();                                  // нажатое за это время не считается
+    longDone_ = true;
+    if (menu_.page == MenuPage::Files) openFiles(~0u);    // вопрос задали поверх списка: в нём новый файл
+    redrawAll();
+    if (resume_) run();
+}
+
+__attribute__((noinline)) FileWriter::Error App::saveRaw(uint32_t number) {
+    CaptureInfo c;
+    c.rec = last_;
+    c.uvPerCode = recUv_;
+    c.ground = recGround_;
+    c.gain = recGain_;
+    c.tb = tb_;
+    c.range = range_;
+    c.x10 = x10_;
+    c.ac = ac_;
+    c.groundPx = groundPx_;
+    c.trigX = trigX_;
+    c.levelUv = int32_t(levelUv_);
+    c.type = uint8_t(set_.type);
+    c.cond = uint8_t(set_.cond);
+    c.widthNs = kWidths[set_.width];
+    FileWriter w(fileKey(number, FileKind::Raw));
+    saveCapture(w, c, number);
+    w.commit();
+    return w.error();
+}
+
+// Рабочую память берём там, где нет ни записи, ни карты яркости.
+__attribute__((noinline)) FileWriter::Error App::savePng(uint32_t number) {
+    uint8_t* const arena = reinterpret_cast<uint8_t*>(hal::ring);
+    uint8_t* scratch = arena;
+    uint32_t bytes = hal::kSmallRing * 2;
+    const bool map = mapOn_ && mapShown_ && !phosphor_.empty();
+    if (map) {
+        // Карту надо показать, а запись сберечь. Порт отдаёт 16 бит, из них нужны 8: сжимаем её вдвое на месте.
+        for (uint32_t i = 0; i < hal::kSmallRing; ++i) arena[i] = decode(hal::ring[i]);
+        scratch = arena + hal::kSmallRing;
+        bytes = hal::kSmallRing;
+    } else if (mapOn_) {
+        phosphor_.clear();
+        mapShown_ = false;
+        scratch = hal::store();
+    } else if (last_.store == Store::Raw) {
+        scratch = arena + hal::kRingSize * 2;
+        bytes = hal::kArenaBytes - hal::kRingSize * 2;
+    }
+    FileWriter w(fileKey(number, FileKind::Png));
+    saveScreen(w, scratch, bytes, theme().bar, [](void* a, int y0, int y1) { static_cast<App*>(a)->drawRows(y0, y1); }, this);
+    w.commit();
+    if (map) for (uint32_t i = hal::kSmallRing; i-- > 0;) { const uint8_t c = arena[i]; hal::ring[i] = encodeRaw(c); }
+    if (mapOn_ && !map) phosphor_.clear();
+    return w.error();
+}
+
+// Весь экран без прибора вокруг: только то, что попадает в строки [y0, y1).
+void App::drawRows(int y0, int y1) {
+    uint32_t parts = 0;
+    if (y0 < kTopH) parts |= PState | PTime | PMemory | PVolt | PBattery;
+    if (y1 > kBottomY) parts |= PMode | PProbe | PCoupling | PTrigger;
+    if (y0 < kPlotY + kPlotH && y1 > kPlotY) {
+        if (menu_.open()) parts |= PMenuAll;
+        startDrawing();
+        while (drawX_ < fieldEnd()) drawColumns();
+    }
+    for (; parts; parts &= parts - 1) drawPart(parts & (~parts + 1));
+}
+
+// Список, начиная с файла near или ближайшего старше него.
+void App::openFiles(uint32_t near) {
+    files::feed = keepFeeding();
+    menu_.files = files::list(near == ~0u ? near : near + 1, true, list_, Menu::kRows - 1);
+    if (!menu_.files) menu_.files = files::list(~0u, true, list_, Menu::kRows - 1);
+    freeKb_ = files::freeSectors() * (files::kData / 1000);
+    files::feed = nullptr;
+    menu_.go(MenuPage::Files);
+    dirty_ |= PMenuAll;
+}
+
+void App::fileKeys(Key k) {
+    const int row = menu_.row;
+    if (k == KeyMenu || k == KeyLeft) {
+        menu_.go(MenuPage::Root, int(MenuItem::OpenFiles) - int(MenuItem::OpenMeasure));
+    } else if (!menu_.files) {
+        return;
+    } else if (k == KeyUp || k == KeyDown) {
+        const bool down = k == KeyDown;
+        const int next = row + (down ? 1 : -1);
+        if (next >= 0 && next < menu_.files) {
+            menu_.row = next;
+            dirty_ |= PMenu0 << (row + 1) | PMenu0 << (next + 1);
+            return;
+        }
+        FileInfo one;                                     // край окна: сдвигаем список на строку
+        files::feed = keepFeeding();
+        const int found = files::list(list_[row].key, down, &one, 1);
+        files::feed = nullptr;
+        if (!found) return;
+        if (down) std::copy(list_ + 1, list_ + menu_.files, list_);
+        else std::copy_backward(list_, list_ + menu_.files - 1, list_ + menu_.files);
+        list_[row] = one;
+    } else {
+        file_ = list_[row];
+        menu_.go(MenuPage::File);
+    }
+    dirty_ |= PMenuAll;
+}
+
+void App::openFile(uint32_t key) {
+    FileReader in;
+    files::feed = keepFeeding();
+    const bool good = in.open(key) && in.intact();
+    if (good && FileKind(key & 3) == FileKind::Png) {
+        picture_ = showPicture(in);
+        if (!picture_) { redrawAll(); toast("Not our PNG"); }
+        files::feed = nullptr;
+        return;
+    }
+    files::feed = nullptr;
+    if (!good) { toast("File is damaged"); return; }
+    // Идущая лента такая же запись: в ней могут быть минуты.
+    const bool unsaved = running_ ? rolling() : recLive_ && !recSaved_ && !viewing_;
+    if (unsaved && !confirm(MenuItem::OpenFile, "OK again: lose record")) return;
+    const bool wasRunning = running_;
+    if (running_) { held(); recLive_ = false; }
+    CaptureInfo c;
+    bool spoiled;
+    const Saved own = toSave();
+    if (!loadCapture(in, c, spoiled)) {
+        if (spoiled) {
+            leaveFile();
+            recLive_ = mapOn_ = mapShown_ = false;
+            view_.clear();
+            meas_ = {};
+            fieldDirty_ = true;
+        }
+        if (wasRunning) run();
+        toast("File is damaged");
+        return;
+    }
+    before_ = own;
+    viewing_ = recLive_ = recSaved_ = true;
+    mapOn_ = mapShown_ = false;
+    last_ = c.rec;
+    recUv_ = fileUv_ = c.uvPerCode;
+    recGain_ = c.gain;
+    recGround_ = c.ground;
+    dimmed_ = last_.lost != 0;
+    tb_ = c.tb;
+    range_ = c.range;
+    x10_ = fileX10_ = c.x10;
+    ac_ = c.ac;
+    groundPx_ = c.groundPx;
+    levelUv_ = c.levelUv;
+    trigX_ = clampPan(c.trigX);
+    showCapture(last_.basePeriod, uint64_t(last_.length) * last_.period);
+    menu_.go(MenuPage::Closed);
+    rebuild();
+    redrawAll();
+}
+
+void App::leaveFile() {
+    if (!viewing_) return;
+    const Saved own = toSave();
+    viewing_ = recLive_ = false;
+    restore(own);
+    recUv_ = uvPerCode(recGain_);
+    view_.clear();
+    meas_ = {};
+    dirty_ |= PBars;
+    fieldDirty_ = textDirty_ = true;
+}
+
+void App::closePicture() {
+    picture_ = false;
+    redrawAll();
+}
+
 // ---------------------------------------------------------------- главный цикл
 
 void App::tick() {
     pollKeys();
     const uint64_t t = hal::now();
+    if (picture_) {
+        if (running_ && !startAfterDraw_) acq_.poll();    // лента пишется и пока смотрим картинку
+        if (!shotAt_) return;
+        closePicture();
+    }
     if (t - lastBattery_ > 1000 * kMs || battery_ == -2) {
         lastBattery_ = t;
         const int b = hal::batteryLevel() + (hal::charging() ? 8 : 0);
@@ -773,6 +1073,11 @@ void App::tick() {
     // Пишем один раз, когда с пункта ушли, а не на каждое нажатие.
     if (calDirty_ && menu_.item(menu_.row) != MenuItem::Volts) saveCal("Volts saved");
     if (shotAt_ && shotDue(t)) sendShot();
+    if (menu_.page == MenuPage::Save && !running_ && !askTold_) {
+        askTold_ = true;
+        if (!haveRecord()) { toast(noRecord()); dirty_ |= PMenuAll; }
+    }
+    if (saveWhat_ && !running_ && !drawing()) save();
     if (auto_ == Auto::Off && t - offered_ > 100 * kMs) { offered_ = t; store_.offer(toSave()); }
 
     if (pending_ && running_) {
@@ -813,13 +1118,13 @@ void App::tick() {
     }
     store_.step();
     if (store_.takeFailure()) toast("Settings NOT SAVED");
-    if (!drawStep() && startAfterDraw_ && running_) restart();
+    if (!drawStep() && startAfterDraw_ && running_ && settingsWritten(t)) restart();
 }
 
 const char* App::stateLabel(uint16_t& color) const {
     const Theme& t = theme();
     color = t.run;
-    if (!running_) { color = t.stop; return "STOP"; }
+    if (!running_) { color = t.stop; return viewing_ ? "FILE" : "STOP"; }
     if (auto_ != Auto::Off) { color = t.wait; return auto_ == Auto::Zero ? "ZERO" : "SET"; }
     if (mode_ == TrigMode::Auto && tb_ >= kRollFrom) return "ROLL";
     if (mode_ != TrigMode::Single && lastTrig_ && hal::now() - lastTrig_ < windowCycles(tb_) * 2 + 400 * kMs) return "T'D";
@@ -851,18 +1156,21 @@ bool App::shotDue(uint64_t t) const {
     return t - shotAt_ > 700 * kMs && acq_.state() != Acquisition::State::Tail;
 }
 
+// За медленной выборкой успеваем следить, быструю проще начать заново.
+// Ленту не бросаем никогда: в ней могут быть минуты записи.
+Acquisition* App::keepFeeding() {
+    if (!running_ || (!startAfterDraw_ && (rolling() || plan().period >= 1200))) return running_ ? &acq_ : nullptr;
+    acq_.stop();
+    startAfterDraw_ = true;
+    acq_.resetWatch();
+    return nullptr;
+}
+
 void App::sendShot() {
     shotAt_ = 0;
-    // Передача идёт секунды. За медленной выборкой успеваем следить, быструю проще начать заново.
-    // Ленту не бросаем никогда: в ней могут быть минуты записи.
-    const bool feed = running_ && !startAfterDraw_ && (rolling() || plan().period >= 1200);
-    if (running_ && !feed) {
-        acq_.stop();
-        startAfterDraw_ = true;
-        acq_.resetWatch();
-    }
+    Acquisition* const feed = keepFeeding();              // передача идёт секунды
     remote::mirroring = true;
-    remote::feed = feed ? &acq_ : nullptr;
+    remote::feed = feed;
     redrawAll();
     while (drawStep()) if (feed) acq_.poll();
     remote::feed = nullptr;
@@ -878,6 +1186,7 @@ void App::report(remote::Text& t) const {
     t.add("running", running_);
     t.add("memory", recLive_);
     t.add("menu", menu_.open());
+    t.add("file", viewing_ ? file_.number() : 0);
     t.add("tb_ns", kTimebaseNs[tb_]);
     t.add("uv_div", uvPerDiv());
     t.add("x10", x10_);
@@ -1074,15 +1383,21 @@ void App::drawMenuRow(int row) {
         p.fill = p.border = t.plaque;
         p.color = t.plaqueText;
         p.font = Font::Big;
-        drawPlaque(p, menu_.title());
+        char b[24], *e = put(b, menu_.title()), r[16];
+        r[0] = 0;
+        if (menu_.page == MenuPage::Files) si(r, int64_t(freeKb_) * 1000, 0, "B");
+        if (menu_.page == MenuPage::File) fileName(put(e, " "), file_);
+        drawPlaque(p, b, r, t.plaqueText);
         return;
     }
     const MenuItem item = menu_.item(row - 1);
     const bool active = item != MenuItem::None && menu_.row == row - 1;
     char v[24];
     menuValue(item, v);
+    char name[24];
+    if (item == MenuItem::AFile) { fileName(name, list_[row - 1]); si(v, list_[row - 1].size, 0, "B"); }
     if (active) { p.fill = p.border = t.focus; p.color = t.focusText; }
-    drawPlaque(p, Menu::label(item), v, active ? t.focusText : t.volt);
+    drawPlaque(p, item == MenuItem::AFile ? name : Menu::label(item), v, active ? t.focusText : t.volt);
 }
 
 // Надписи поверх графика.

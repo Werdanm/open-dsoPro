@@ -41,7 +41,7 @@ std::string run(const std::string& c) {
         char* q = const_cast<char*>(p + 1);
         for (; *q && *q != '}'; addr += 4) {
             const uint32_t v = uint32_t(std::strtoul(q, &q, 0));
-            if (addr < kBoxAt || addr + 4 > kBoxAt + offsetof(remote::Box, data)) return "1 out of range";
+            if (addr < kBoxAt || addr + 4 > kBoxAt + sizeof(remote::Box)) return "1 out of range";
             reinterpret_cast<volatile uint32_t*>(&remoteBox)[(addr - kBoxAt) / 4] = v;
             while (*q == ' ') ++q;
         }

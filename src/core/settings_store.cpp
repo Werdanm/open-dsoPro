@@ -101,6 +101,10 @@ void SettingsStore::unlock() {
     changedAt_ = hal::now();
 }
 
+void SettingsStore::flush() {
+    if (pending_) changedAt_ = hal::now() - kSettle - 1;
+}
+
 bool SettingsStore::due() const {
     if (state_ == State::Erasing) return hal::now() - startedAt_ > kEraseTime;
     return state_ == State::Idle && pending_ && !disabled_ && hal::now() - changedAt_ > kSettle;

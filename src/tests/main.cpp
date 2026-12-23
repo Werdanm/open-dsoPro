@@ -1,4 +1,5 @@
 // Тесты ядра. Каждый проверяет обещание, на которое полагается пользователь прибора.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -10,6 +11,10 @@
 #include "core/app.hpp"
 #include "core/remote.hpp"
 #include "core/hal.hpp"
+#include "core/capture_file.hpp"
+#include "core/deflate.hpp"
+#include "core/files.hpp"
+#include "core/screenshot.hpp"
 #include "core/scales.hpp"
 #include "core/view.hpp"
 #include "sim/sim.hpp"
@@ -596,6 +601,7 @@ static void zeroAdjust() {
 }
 static void setItem(App& app, MenuPage page, MenuItem item, int times);
 static void toTimebase(App& app, int tb);
+static void toSystem(App& app, MenuItem item);
 static void voltsAdjust() {
     // Ступень усиливает на 4% сильнее расчётного: подстраиваем, пока среднее не станет 1 В.
     App& app = freshApp("dc");
@@ -603,8 +609,7 @@ static void voltsAdjust() {
     sim::gainError[g] = 1.04;
     auto mean = [&] { runFor(app, 700); return double(app.toUv(int(app.measurement().meanQ8))) / 1e6; };
     CHECK(mean() > 1.02);
-    app.press(KeyMenu); app.press(KeyUp); app.press(KeyUp); app.press(KeyOk); app.press(KeyDown);
-    CHECK(app.menu().item(app.menu().row) == MenuItem::Volts);
+    toSystem(app, MenuItem::Volts);
     for (int i = 0; i < 38; ++i) app.press(KeyLeft);
     runFor(app, 300);
     CHECK(sim::calWrites == 0);                            // пока подстраиваем, флеш не трогаем
@@ -631,11 +636,13 @@ static void settingsSurvive() {
     app.press(KeyOk); app.press(KeyUp); app.press(KeyLeft); app.press(KeyOk); app.press(KeyDown);
     setItem(app, MenuPage::Display, MenuItem::Theme, 1);
     setItem(app, MenuPage::Trigger, MenuItem::Width, 2);
-    app.press(KeyTrig);                                    // Normal на 10 млн/с: пишем посреди ожидания
+    runFor(app, 1500);
+    CHECK(sim::setPrograms == 0);                          // ждём, пока перестанут нажимать
+    app.press(KeyTrig);                                    // Normal на 10 млн/с: пишем сразу, до ожидания
     const int64_t level = app.levelUv();
     runFor(app, 1500);
     const int range = app.range(), trigX = app.trigX();
-    CHECK(sim::setPrograms == 0);                          // ждём, пока перестанут нажимать
+    CHECK(sim::setPrograms == 1);
     runFor(app, 1500);
     CHECK(sim::setPrograms == 1 && sim::setErases == 0);
     CHECK(app.acquisition().stats().scanGaps == 0);
@@ -648,8 +655,7 @@ static void settingsSurvive() {
     CHECK(app.settings().light && app.settings().width == 7 && app.trigX() == trigX && trigX != kWaveW / 2);
     runFor(app, 3000);
     CHECK(sim::setPrograms == 1);                          // восстановленное заново не пишем
-    app.press(KeyMenu); app.press(KeyUp); app.press(KeyUp); app.press(KeyOk);
-    app.press(KeyDown); app.press(KeyDown); app.press(KeyOk);      // System, Defaults
+    toSystem(app, MenuItem::Defaults); app.press(KeyOk);
     CHECK(app.timebase() == 11 && app.mode() == TrigMode::Auto && !app.settings().light && app.running());
     runFor(app, 3000);
     reboot(app);
@@ -1079,7 +1085,9 @@ static bool onScreen(const App& app, const char* s) {
     return false;
 }
 static void toSystem(App& app, MenuItem item) {
-    app.press(KeyMenu); app.press(KeyUp); app.press(KeyUp); app.press(KeyOk);
+    app.press(KeyMenu);
+    while (app.menu().item(app.menu().row) != MenuItem::OpenSystem) app.press(KeyDown);
+    app.press(KeyOk);
     while (app.menu().item(app.menu().row) != item) app.press(KeyDown);
 }
 static void interruptedEraseOfSettings() {
@@ -1265,6 +1273,526 @@ static void randomKeysAreSafe() {
     CHECK(sim::offScreen == 0);
 }
 
+// ---------------------------------------------------------------- файлы
+
+static std::vector<uint8_t> noise(uint32_t n, uint32_t seed) {
+    std::vector<uint8_t> v(n);
+    for (auto& b : v) { seed = seed * 1664525 + 1013904223; b = uint8_t(seed >> 24); }
+    return v;
+}
+static bool store(uint32_t key, const std::vector<uint8_t>& d) {
+    FileWriter w(key);
+    w.put(d.data(), uint32_t(d.size()));
+    return w.commit();
+}
+static std::vector<uint8_t> load(uint32_t key) {
+    FileReader r;
+    if (!r.open(key) || !r.intact()) return {};
+    std::vector<uint8_t> v;
+    for (int b; (b = r.get()) >= 0;) v.push_back(uint8_t(b));
+    return v;
+}
+static void fileStorage() {
+    sim::reset();
+    for (uint32_t s : {0u, 3u, 299u}) sim::fileArea[s * 4096 + 700] = 5;       // чужое, даже если начало сектора чистое
+    sim::fileArea[7 * 4096 + 3] = 9;                                          // осциллограмма стока номер 9
+    CHECK(files::nextNumber() == 1);
+    std::vector<uint32_t> sizes = {1, 223, 224, 225, 4063, 4064, 4065, 8128, 30'000};
+    for (uint32_t i = 0; i < sizes.size(); ++i) {
+        CHECK(files::nextNumber() == i + 1);
+        CHECK(store(fileKey(i + 1, FileKind::Raw), noise(sizes[i], i)));
+    }
+    CHECK(store(fileKey(9, FileKind::Png), noise(500, 77)));
+    for (uint32_t i = 0; i < sizes.size(); ++i) CHECK(load(fileKey(i + 1, FileKind::Raw)) == noise(sizes[i], i));
+    FileInfo f[4];
+    CHECK(files::list(~0u, true, f, 4) == 4 && f[0].key == fileKey(9, FileKind::Raw) && f[1].key == fileKey(9, FileKind::Png) &&
+          f[2].number() == 8 && f[3].number() == 7 && f[0].size == 30'000);
+    CHECK(files::list(f[3].key, true, f, 4) == 4 && f[0].number() == 6 && f[3].number() == 3);
+    CHECK(files::list(f[0].key, false, f, 2) == 2 && f[0].number() == 7 && f[1].number() == 8);
+    CHECK(files::erase(fileKey(5, FileKind::Raw)) && load(fileKey(5, FileKind::Raw)).empty() && !files::erase(fileKey(5, FileKind::Raw)));
+    // Заполняем до отказа: место кончается честно, готовые файлы и чужие секторы целы, обрывков не остаётся.
+    uint32_t n = 100;
+    while (store(fileKey(n, FileKind::Raw), noise(20'000, n))) ++n;
+    CHECK(n - 100 > 50 && files::freeSectors() < 8);
+    for (uint32_t k = 100; k < n; ++k) CHECK(load(fileKey(k, FileKind::Raw)) == noise(20'000, k));
+    CHECK(load(fileKey(9, FileKind::Png)) == noise(500, 77));
+    for (uint32_t s : {0u, 3u, 299u}) CHECK(sim::fileArea[s * 4096 + 700] == 5);
+    CHECK(sim::fileArea[7 * 4096 + 3] == 9);
+    sim::flashBroken = true;
+    CHECK(!store(fileKey(n + 1, FileKind::Raw), noise(100, 1)));
+}
+static void filePowerLoss() {
+    // Питание пропадает на каждой операции по очереди. Прежний файл цел, нового либо нет, либо он весь.
+    const auto old = noise(9000, 1), fresh = noise(9000, 2);
+    int appeared = 0, vanished = 0;
+    for (int64_t k = 0; k < 60; ++k) {
+        sim::reset();
+        CHECK(store(fileKey(1, FileKind::Raw), old));
+        sim::powerFailsAfter = k;
+        const bool said = store(fileKey(2, FileKind::Raw), fresh);
+        sim::powerFailsAfter = -1;
+        const auto got = load(fileKey(2, FileKind::Raw));
+        CHECK(got.empty() ? !said : got == fresh);
+        appeared += !got.empty();
+        CHECK(load(fileKey(1, FileKind::Raw)) == old);
+        sim::powerFailsAfter = k % 4;                      // и на удалении
+        files::erase(fileKey(1, FileKind::Raw));
+        sim::powerFailsAfter = -1;
+        const auto left = load(fileKey(1, FileKind::Raw));
+        CHECK(left.empty() || left == old);
+        vanished += left.empty();
+        CHECK(files::nextNumber() >= 2);
+        // Брошенные секторы возвращаются в дело: помещается столько же, сколько в чистую память.
+        if (k % 20 == 7) {
+            uint32_t n = 100;
+            while (store(fileKey(n, FileKind::Raw), noise(3 * 4000, n))) ++n;
+            CHECK((n - 100) * 3 + (got.empty() ? 0 : 3) + (left.empty() ? 0 : 3) >= 297);
+        }
+    }
+    CHECK(appeared > 5 && appeared < 55 && vanished > 20);
+}
+static bool collect(void* v, uint8_t b) { static_cast<std::vector<uint8_t>*>(v)->push_back(b); return true; }
+static void compression() {
+    sim::reset();
+    std::vector<std::vector<uint8_t>> cases = {std::vector<uint8_t>(5000, 7), noise(5000, 3), {1}, {}};
+    std::vector<uint8_t> skew, fib;
+    for (uint32_t i = 0; i < 9000; ++i) skew.push_back(uint8_t(__builtin_ctz(noise(1, i)[0] | 256) * 3));
+    for (uint32_t k = 0, a = 1, b = 1; k < 18; ++k) { fib.insert(fib.end(), a, uint8_t(k * 2)); b += a; a = b - a; }   // коды длиннее 15 бит
+    for (size_t i = 0; i < fib.size(); ++i) std::swap(fib[i], fib[(i * 7919) % fib.size()]);
+    cases.push_back(skew);
+    cases.push_back(fib);
+    std::vector<uint8_t> rows;                             // строки с повтором сверху
+    for (int y = 0; y < 20; ++y) { auto r = noise(321, uint32_t(y / 4)); rows.insert(rows.end(), r.begin(), r.end()); }
+    cases.push_back(rows);
+    uint32_t key = 0;
+    for (const auto& d : cases) {
+        key = fileKey((key >> 2) + 1, FileKind::Raw);
+        FileWriter w(key);
+        Deflate z(w);
+        const uint32_t n = uint32_t(d.size()), half = n / 2;
+        auto get = [&](uint32_t i) { return d[i]; };
+        z.block(get, 0, 0, half, 321, false);
+        z.block(get, 0, half, n, 321, true);
+        z.finish();
+        CHECK(w.commit());
+        FileReader r;
+        std::vector<uint8_t> back;
+        CHECK(r.open(key) && inflate(r, collect, &back) && back == d);
+    }
+    // Случайные байты вместо сжатых: распаковщик заканчивает сам и ничего не портит.
+    for (uint32_t i = 0; i < 400; ++i) {
+        const uint32_t k = fileKey(100 + i % 8, FileKind::Raw);
+        auto junk = noise(200, i);
+        if (i % 2) junk[0] = uint8_t((junk[0] & ~7) | 5);  // правдоподобный заголовок с таблицами
+        CHECK(store(k, junk));
+        FileReader r;
+        std::vector<uint8_t> back;
+        CHECK(r.open(k));
+        inflate(r, collect, &back);
+        CHECK(back.size() < 60'000);
+        files::erase(k);
+    }
+}
+
+static std::vector<int> points(const Record& r) {
+    std::vector<int> v;
+    for (uint32_t i = 0; i < r.length; ++i) { int lo, hi; r.span(i, lo, hi); v.push_back(lo); v.push_back(hi); }
+    return v;
+}
+static std::vector<uint16_t> picture() { return {sim::screen, sim::screen + sim::kW * sim::kH}; }
+static void settle(App& app) {
+    runFor(app, 2500);                                     // сообщение успело погаснуть
+    for (int i = 0; i < 100'000 && app.drawing(); ++i) app.tick();
+}
+static void choose(App& app, int row) {                    // ответить на вопрос о сохранении
+    CHECK(app.menu().page == MenuPage::Save);
+    for (int i = 0; i < row; ++i) app.press(KeyDown);
+    app.press(KeyOk);
+    runFor(app, 700);
+}
+static void openNewest(App& app, int row = 0) {
+    while (app.menu().open()) app.press(KeyMenu);
+    app.press(KeyMenu);
+    while (app.menu().item(app.menu().row) != MenuItem::OpenFiles) app.press(KeyDown);
+    app.press(KeyOk);
+    for (int i = 0; i < row; ++i) app.press(KeyDown);
+    app.press(KeyOk);
+    CHECK(app.menu().page == MenuPage::File);
+    app.press(KeyOk);
+}
+static void savedRecordComesBack() {
+    struct Case { const char* signal; int tb, acquire; bool phosphor; Store store; };
+    for (const Case c : {Case{"sine1m", 2, 0, false, Store::Raw}, Case{"square", 8, 0, false, Store::Raw}, Case{"sine", 11, 0, false, Store::Packed},
+                         Case{"sine1m", 3, 0, true, Store::Raw}, Case{"sine", 13, 1, false, Store::Peak}, Case{"sine", 13, 2, false, Store::Hd},
+                         Case{"slow", 20, 0, false, Store::Packed}, Case{"slow", 20, 1, false, Store::Peak}}) {
+        App& app = freshApp(c.signal, true, 12);
+        if (c.acquire) setItem(app, MenuPage::Root, MenuItem::Acquire, c.acquire);
+        if (c.phosphor) setItem(app, MenuPage::Display, MenuItem::Trace, 1);
+        toTimebase(app, c.tb);
+        app.press(KeyUp);
+        runFor(app, c.tb == 20 ? 7000 : 800);
+        app.press(KeyRun);
+        runFor(app, 800);
+        CHECK(!app.running() && app.inMemory() && app.shown().store == c.store);
+        // Сдвиг туда и обратно: после STOP частота считается по экрану, а не по всей записи, как на ходу.
+        if (!c.phosphor) { app.press(KeyOk); app.press(KeyLeft); app.press(KeyRight); app.press(KeyOk); app.press(KeyOk); }
+        settle(app);
+        const auto was = points(app.shown());
+        const Record r = app.shown();
+        const Measurement m = app.measurement();
+        const auto screen = picture();
+        app.longPress(KeyProbe);
+        choose(app, 2);                                    // Both
+        CHECK(app.message() && std::strstr(app.message(), "Saved 1 PNG+Raw"));
+        CHECK(points(app.shown()) == was);                 // снимок не испортил запись, хотя работал в той же памяти
+        settle(app);
+        CHECK(picture() == screen);
+        FileInfo f[2];
+        CHECK(files::list(~0u, true, f, 2) == 2 && f[0].kind() == FileKind::Raw && f[0].size < 26'000 && f[1].size < 24'000);
+
+        // Портим всё: другой сигнал, другие настройки, другой режим памяти.
+        sim::select("dc");
+        app.press(KeyRun);
+        const int own = app.timebase() == 5 ? 6 : 5;
+        toTimebase(app, own);
+        app.press(KeyDown); app.press(KeyDown); app.press(KeyDown);
+        const int range = app.range();
+        runFor(app, 3000);
+        openNewest(app);
+        CHECK(app.viewing() && !app.running() && app.timebase() == c.tb);
+        const Record& b = app.shown();
+        CHECK(points(b) == was && b.trigQ16 == r.trigQ16 && b.period == r.period && b.basePeriod == r.basePeriod &&
+              b.triggered == r.triggered && b.store == r.store);
+        // С люминофором цифры на ходу реже кадров и могут относиться к прошлому.
+        CHECK(c.phosphor || (app.measurement().minQ4 == m.minQ4 && app.measurement().maxQ4 == m.maxQ4 && app.measurement().freqMilliHz == m.freqMilliHz));
+        settle(app);
+        // Открытая запись выглядит так же, кроме слова FILE и люминофора: карта яркости в файл не входит.
+        auto seen = picture();
+        int differ = 0;
+        for (int y = 0; y < 240; ++y) for (int x = y < 17 ? 54 : 0; x < 320; ++x) differ += seen[size_t(y * 320 + x)] != screen[size_t(y * 320 + x)];
+        CHECK(c.phosphor ? differ > 0 : differ == 0);
+        app.press(KeyRight); app.press(KeyRight); app.press(KeyOk); app.press(KeyLeft); app.press(KeyOk); app.press(KeyOk);
+        runFor(app, 3000);
+        reboot(app);                                       // масштаб файла не стал настройкой прибора
+        CHECK(app.timebase() == own && app.range() == range);
+        openNewest(app);
+        app.press(KeyRun);
+        runFor(app, 300);
+        CHECK(app.running() && !app.viewing() && app.timebase() == own && app.range() == range);
+    }
+}
+static void pictureIsTheScreen() {
+    // Картинка из файла обязана совпасть с экраном до точки, без окна с вопросом.
+    struct Case { const char* signal; int tb; bool light, phosphor, menu; };
+    for (const Case c : {Case{"sine", 11, false, false, false}, Case{"square", 7, true, false, true}, Case{"uart", 10, false, true, false},
+                         Case{"sine1m", 4, false, true, false}, Case{"sine1m", 4, true, true, true}, Case{"pd", 9, true, true, false}}) {
+        App& app = freshApp(c.signal, true, 12);
+        if (c.light) setItem(app, MenuPage::Display, MenuItem::Theme, 1);
+        if (c.phosphor) setItem(app, MenuPage::Display, MenuItem::Trace, 1);
+        toTimebase(app, c.tb);
+        app.longPress(KeyOk);                              // курсоры: ещё цвета
+        runFor(app, 1500);
+        if (c.menu) { app.press(KeyMenu); app.press(KeyOk); }
+        app.press(KeyRun);
+        settle(app);
+        const auto screen = picture();
+        const uint32_t before = app.phosphor().empty();
+        app.longPress(KeyProbe);
+        runFor(app, 100);
+        CHECK(picture() != screen);
+        choose(app, 0);
+        CHECK(app.message() && std::strstr(app.message(), "PNG"));
+        CHECK(app.phosphor().empty() == bool(before));
+        settle(app);
+        CHECK(picture() == screen);                        // и сам экран вернулся
+        openNewest(app);
+        CHECK(app.picture() && picture() == screen);
+        app.press(KeyDown);
+        CHECK(!app.picture() && app.menu().page == MenuPage::File);
+    }
+}
+static void saveQuestion() {
+    App& app = freshApp("sine", true, 12);
+    runFor(app, 500);
+    app.longPress(KeyProbe);                               // отмена: захват продолжается, файла нет
+    runFor(app, 500);
+    CHECK(!app.running() && app.menu().page == MenuPage::Save);
+    choose(app, 3);
+    CHECK(app.running() && !app.menu().open() && files::nextNumber() == 1);
+    app.longPress(KeyProbe);
+    app.press(KeyMenu);
+    CHECK(app.running() && files::nextNumber() == 1);
+    app.longPress(KeyProbe);
+    choose(app, 1);
+    CHECK(app.running() && app.message() && !std::strcmp(app.message(), "Saved 1 Raw"));
+    runFor(app, 300);
+    CHECK(app.acquisition().stats().records > 5);
+    app.longPress(KeyProbe);                               // RUN/STOP вместо ответа закрывает вопрос
+    runFor(app, 300);
+    app.press(KeyRun);
+    CHECK(app.running() && !app.menu().open());
+
+    App& tape = freshApp("slow");                          // ленту после сохранения не начинаем заново: она бы стёрлась
+    toTimebase(tape, 20);
+    runFor(tape, 4000);
+    tape.longPress(KeyProbe);
+    choose(tape, 1);
+    CHECK(!tape.running() && tape.inMemory() && tape.shown().length > 7000);
+
+    App& wait = freshApp("dc", true, 12);                  // Single ждёт: записи ещё нет, картинка есть
+    toTimebase(wait, 8);
+    wait.press(KeyTrig); wait.press(KeyTrig);
+    runFor(wait, 500);
+    wait.longPress(KeyProbe);
+    choose(wait, 1);
+    CHECK(wait.running() && wait.message() && std::strstr(wait.message(), "No record"));
+    CHECK(files::list(~0u, true, std::vector<FileInfo>(1).data(), 1) == 0);
+    wait.longPress(KeyProbe);
+    choose(wait, 2);
+    CHECK(wait.running() && wait.message() && std::strstr(wait.message(), "PNG, no record"));
+
+    std::fill(std::begin(sim::fileArea), std::end(sim::fileArea), uint8_t(1));     // всё занято стоком
+    wait.longPress(KeyProbe);
+    choose(wait, 0);
+    runFor(wait, 3000);
+    wait.longPress(KeyProbe);
+    choose(wait, 0);
+    CHECK(wait.message() && !std::strcmp(wait.message(), "NOT SAVED: no space"));
+    CHECK(std::count(std::begin(sim::fileArea), std::end(sim::fileArea), uint8_t(1)) == int64_t(sizeof sim::fileArea));
+}
+static void fileList() {
+    App& app = freshApp("sine", true, 12);
+    for (uint32_t i = 1; i <= 25; ++i) CHECK(store(fileKey(i, FileKind::Raw), noise(300, i)));
+    app.press(KeyMenu);
+    while (app.menu().item(app.menu().row) != MenuItem::OpenFiles) app.press(KeyDown);
+    app.press(KeyOk);
+    CHECK(app.menu().page == MenuPage::Files && app.menu().files == 9);
+    for (int i = 0; i < 40; ++i) app.press(KeyDown);       // до самого старого и не дальше
+    CHECK(app.selected() == fileKey(1, FileKind::Raw));
+    for (int i = 0; i < 12; ++i) app.press(KeyUp);
+    CHECK(app.selected() == fileKey(13, FileKind::Raw));
+    app.press(KeyOk); app.press(KeyDown); app.press(KeyOk);
+    CHECK(!load(fileKey(13, FileKind::Raw)).empty());      // только спросил
+    app.press(KeyOk);
+    CHECK(load(fileKey(13, FileKind::Raw)).empty() && app.menu().page == MenuPage::Files);
+    CHECK(app.selected() == fileKey(12, FileKind::Raw));
+    runFor(app, 300);
+    CHECK(app.running() && app.acquisition().stats().records > 3);
+    app.press(KeyOk); app.press(KeyOk);                    // внутри шум, а не запись
+    CHECK(!app.viewing() && app.message() && std::strstr(app.message(), "damaged"));
+    // Список не рвёт ленту.
+    while (app.menu().open()) app.press(KeyMenu);
+    setItem(app, MenuPage::Root, MenuItem::Acquire, 1);
+    toTimebase(app, 20);
+    runFor(app, 3000);
+    const uint32_t before = app.shown().length;
+    app.press(KeyMenu);
+    while (app.menu().item(app.menu().row) != MenuItem::OpenFiles) app.press(KeyDown);
+    app.press(KeyOk);
+    for (int i = 0; i < 20; ++i) { app.press(KeyDown); runFor(app, 20); }
+    CHECK(app.running() && app.shown().length > before && app.acquisition().stats().scanGaps == 0);
+}
+static void unsavedRecordIsAsked() {
+    App& app = freshApp("square", true, 12);
+    toTimebase(app, 8);
+    runFor(app, 300);
+    app.press(KeyRun);
+    runFor(app, 500);
+    app.longPress(KeyProbe);
+    choose(app, 1);
+    app.press(KeyRun);
+    runFor(app, 300);
+    app.press(KeyRun);
+    runFor(app, 500);
+    const auto was = points(app.shown());
+    openNewest(app);
+    CHECK(!app.viewing() && points(app.shown()) == was);   // спросил: в памяти несохранённая запись
+    app.press(KeyOk);
+    CHECK(app.viewing());
+}
+static void rareEventInNormal() {
+    // Импульс один. В Normal он на экране, но память уже ждёт следующий: говорим сразу. В Single сохраняется.
+    for (int mode : {1, 2}) for (int tb : {5, 11}) {
+        App& app = freshApp(nullptr, true, 12);
+        sim::setSignal([](double t) { return t > 1.5 && t < 1.5 + 30e-6 ? 3.0 : 0.0; });
+        toTimebase(app, tb);
+        app.press(KeyOk); app.press(KeyOk);
+        for (int i = 0; i < 25; ++i) app.press(KeyUp);
+        for (int i = 0; i < mode; ++i) app.press(KeyTrig);
+        runFor(app, 3000);
+        CHECK(app.measurement().valid && app.measurement().max > 180);
+        app.longPress(KeyProbe);
+        runFor(app, 600);
+        char v[24];
+        app.menuValue(MenuItem::SaveRaw, v);
+        CHECK(app.menu().page == MenuPage::Save && onScreen(app, "No record: use Single") == (mode == 1));
+        CHECK(std::strcmp(v, mode == 1 ? "no record" : "") == 0);
+        choose(app, 1);
+        CHECK(files::nextNumber() == (mode == 1 ? 1u : 2u));
+    }
+}
+static void toFile(App& app, MenuItem what) {              // новейший файл, пункт его меню
+    while (app.menu().open()) app.press(KeyMenu);
+    app.press(KeyMenu);
+    while (app.menu().item(app.menu().row) != MenuItem::OpenFiles) app.press(KeyDown);
+    app.press(KeyOk); app.press(KeyOk);
+    for (int i = 0; i < 4 && app.menu().item(app.menu().row) != what; ++i) app.press(KeyDown);
+}
+static void filesSpareTheRoll() {
+    for (int acquire : {0, 1, 2}) {
+        App& app = freshApp("slow", true, 12);
+        runFor(app, 300);
+        app.longPress(KeyProbe);
+        runFor(app, 600);
+        choose(app, 1);
+        CHECK(files::nextNumber() == 2);
+        if (acquire) setItem(app, MenuPage::Root, MenuItem::Acquire, acquire);
+        toTimebase(app, kSlowestTriggered + 1);
+        runFor(app, 4000);
+        const uint32_t before = app.shown().length;
+        toFile(app, MenuItem::DeleteFile);
+        app.press(KeyOk); app.press(KeyOk);
+        CHECK(app.message() && !std::strcmp(app.message(), "Press STOP first"));
+        toFile(app, MenuItem::OpenFile);
+        app.press(KeyOk);                                  // только спросил
+        CHECK(!app.viewing() && app.running() && app.message() && std::strstr(app.message(), "lose record"));
+        runFor(app, 300);
+        CHECK(app.shown().length > before && app.acquisition().stats().scanGaps == 0 && files::nextNumber() == 2);
+        app.press(KeyOk);
+        CHECK(app.viewing());
+        toFile(app, MenuItem::DeleteFile);                 // остановлен: можно
+        app.press(KeyOk); app.press(KeyOk);
+        CHECK(files::nextNumber() == 1);
+    }
+}
+static void fileKeepsItsVolts() {
+    App& app = freshApp("dc", true, 12);
+    app.press(KeyOk); app.press(KeyLeft); app.press(KeyLeft); app.press(KeyOk); app.press(KeyOk);   // своя точка запуска не в центре
+    runFor(app, 3000);
+    CHECK(app.trigX() != kWaveW / 2);
+    app.press(KeyRun);
+    runFor(app, 500);
+    const int own = app.trigX();
+    app.longPress(KeyProbe);
+    choose(app, 1);
+    Calibration c = loadCalibration();
+    for (auto& v : c.volts) v = 100;                       // с тех пор прибор перекалибровали на 10%
+    c.probe = 50;
+    CHECK(saveCalibration(c));
+    reboot(app);
+    runFor(app, 300);
+    openNewest(app);
+    runFor(app, 300);
+    auto mean = [&] { return double(app.toUv(int(app.measurement().meanQ8))) / 1e6; };
+    const double was = mean();
+    CHECK(app.viewing() && std::fabs(was - 1) < 0.05);
+    app.press(KeyProbe);
+    CHECK(std::fabs(mean() / was - 10) < 0.01);
+    app.press(KeyProbe);
+    CHECK(mean() == was);
+    const int writes = sim::calWrites;
+    toSystem(app, MenuItem::Volts);
+    app.press(KeyRight);
+    app.press(KeyMenu);
+    runFor(app, 300);
+    CHECK(app.viewing() && mean() == was && sim::calWrites == writes && app.calibration().volts[kRanges[app.range()].gain] == 100);
+    while (app.menu().open()) app.press(KeyMenu);
+    app.press(KeyOk); app.press(KeyLeft); app.press(KeyLeft);
+    app.longPress(KeyHalf);                                // двигали файл, а не свою точку запуска
+    app.press(KeyRun);
+    CHECK(app.trigX() == own);
+}
+static void savedOverTheList() {
+    App& app = freshApp("sine", true, 12);
+    CHECK(store(fileKey(1, FileKind::Raw), noise(300, 1)));
+    runFor(app, 300);
+    app.press(KeyMenu);
+    while (app.menu().item(app.menu().row) != MenuItem::OpenFiles) app.press(KeyDown);
+    app.press(KeyOk);
+    runFor(app, 500);                                      // кнопку держат полсекунды, захват уже идёт
+    app.longPress(KeyProbe);
+    runFor(app, 600);
+    choose(app, 1);
+    CHECK(app.menu().page == MenuPage::Files && app.menu().files == 2 && app.selected() == fileKey(2, FileKind::Raw) && app.running());
+    CHECK(onScreen(app, "Saved 2 Raw"));
+}
+static void settingsDoNotBreakWaiting() {
+    // Сменили настройки и ждём одиночный импульс. Когда бы он ни пришёл, WATCHING 100% не должно врать.
+    static double at;
+    for (bool full : {false, true}) for (int i = 0; i < 6; ++i) {
+        App& app = freshApp(nullptr, false, 12);
+        at = 1e9;
+        sim::setSignal([](double t) { return t > at && t < at + 20e-6 ? 3.0 : 0.0; });
+        if (full) {                                        // места нет: перед ожиданием ещё и стирание
+            Saved v;
+            SettingsStore s;
+            s.begin(v);
+            while (sim::setSector[63 * 64] == 0xFF) { v.levelUv += 1000; s.offer(v); s.flush(); while (s.working()) { sim::advance(120'000); s.step(); } }
+            reboot(app);
+        }
+        const int writes = sim::setPrograms, erases = sim::setErases;
+        toTimebase(app, 8);
+        app.press(KeyOk); app.press(KeyOk);
+        for (int k = 0; k < 25; ++k) app.press(KeyUp);
+        app.press(KeyTrig); app.press(KeyTrig);
+        const double from = double(hal::now()) / hal::kCpuHz;
+        at = from + 1.95 + i * 5e-2;                       // раньше запись была через 2,1 с
+        runFor(app, 1500);
+        CHECK(app.watchShown() == 100 && sim::setPrograms == writes + 1 && sim::setErases == erases + full);
+        runFor(app, 1200);
+        CHECK(!app.running() && app.inMemory());
+        CHECK(sim::setPrograms == writes + 1);
+        reboot(app);
+        CHECK(app.timebase() == 8 && app.mode() == TrigMode::Single);
+    }
+    App& app = freshApp("dc", false, 12);                  // флеш не пишет: ожидание всё равно начнётся
+    sim::flashBroken = true;
+    toTimebase(app, 8);
+    app.press(KeyTrig); app.press(KeyTrig);
+    runFor(app, 2500);
+    CHECK(app.running() && app.watchShown() == 100);
+}
+static void damagedRecordsAreRefused() {
+    // Файл цел, но внутри чепуха: любое поле заголовка может быть любым.
+    App& app = freshApp("sine", true, 12);
+    runFor(app, 300);
+    app.press(KeyRun);
+    runFor(app, 300);
+    CaptureInfo c;
+    bool spoiled;
+    int opened = 0;
+    for (uint32_t i = 0; i < 300; ++i) {
+        c = {};
+        c.rec = app.shown();
+        c.uvPerCode = 1000; c.tb = 11; c.range = 3; c.gain = 2;
+        const auto j = noise(16, i);
+        const int32_t wild = int32_t(j[0] | j[1] << 8 | j[2] << 16 | uint32_t(j[3]) << 24);
+        switch (i % 10) {
+            case 0: c.rec.period = uint32_t(wild); break;
+            case 1: c.rec.basePeriod = uint32_t(wild); break;
+            case 2: c.rec.trigQ16 = int64_t(wild) * 65536; break;
+            case 3: c.tb = j[0]; break;
+            case 4: c.range = j[0]; break;
+            case 5: c.gain = j[0]; break;
+            case 6: c.ground = int16_t(wild); break;
+            case 7: c.groundPx = int16_t(wild); break;
+            case 8: c.uvPerCode = wild; break;
+            default: c.trigX = wild; break;
+        }
+        const uint32_t key = fileKey(500 + i % 4, FileKind::Raw);
+        files::erase(key);
+        { FileWriter w(key); saveCapture(w, c, 1); CHECK(w.commit()); }
+        FileReader r;
+        CaptureInfo d;
+        CHECK(r.open(key));
+        const bool ok = loadCapture(r, d, spoiled);
+        CHECK(ok || !spoiled);                             // негодный заголовок не стоит записи в памяти
+        opened += ok;
+        if (ok) CHECK(d.rec.length == c.rec.length && d.tb < kTimebases && d.range < kRangeCount);
+    }
+    CHECK(opened > 30 && opened < 200);
+}
+
 int main(int argc, char** argv) {
     struct T { const char* name; void (*fn)(); };
     const T tests[] = {{"adcBits", adcBits}, {"hysteresisRejectsNoise", hysteresisRejectsNoise},
@@ -1291,6 +1819,11 @@ int main(int argc, char** argv) {
         {"interruptedEraseOfSettings", interruptedEraseOfSettings}, {"interruptedEraseOfCalibration", interruptedEraseOfCalibration}, {"failedWriteKeepsStockNumbers", failedWriteKeepsStockNumbers},
         {"slowPeriodIsPrecise", slowPeriodIsPrecise}, {"shotKeepsTheRoll", shotKeepsTheRoll}, {"voltsRowFollowsProbe", voltsRowFollowsProbe},
         {"reportFits", reportFits},
+        {"fileStorage", fileStorage}, {"filePowerLoss", filePowerLoss}, {"compression", compression},
+        {"savedRecordComesBack", savedRecordComesBack}, {"pictureIsTheScreen", pictureIsTheScreen}, {"saveQuestion", saveQuestion},
+        {"rareEventInNormal", rareEventInNormal}, {"filesSpareTheRoll", filesSpareTheRoll}, {"fileKeepsItsVolts", fileKeepsItsVolts},
+        {"savedOverTheList", savedOverTheList}, {"settingsDoNotBreakWaiting", settingsDoNotBreakWaiting},
+        {"fileList", fileList}, {"unsavedRecordIsAsked", unsavedRecordIsAsked}, {"damagedRecordsAreRefused", damagedRecordsAreRefused},
         {"randomKeysAreSafe", randomKeysAreSafe}};
     for (const T& t : tests) {
         if (argc > 1 && !std::strstr(argv[1], t.name)) continue;   // можно назвать нужные тесты

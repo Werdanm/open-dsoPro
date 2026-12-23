@@ -34,21 +34,24 @@ constexpr int kHoldoffCount = int(sizeof kHoldoffUs / sizeof kHoldoffUs[0]);
 
 constexpr uint16_t kFadeMs[] = {150, 1000, 0};   // раз в столько тускнеет карта; 0 = никогда
 
-enum class MenuPage : uint8_t { Closed, Root, Measure, Trigger, Display, System };
+enum class MenuPage : uint8_t { Closed, Root, Measure, Trigger, Display, System, Files, File, Save };
 enum class MenuItem : uint8_t {
     None,
-    OpenMeasure, OpenTrigger, OpenDisplay, OpenSystem,
+    OpenMeasure, OpenTrigger, OpenDisplay, OpenSystem, OpenFiles, OpenSave,
     Freq, Period, Duty, Vpp, Rms, Avg, Max, Min, Rate,
     Acquire,
     Mode, Fast20, Type, Condition, Width, Noise, Holdoff,
     Trace, Persist, Theme, Grid,
-    Zero, Volts, Defaults, SelfTest, Version
+    Zero, Volts, Defaults, SelfTest, Version,
+    AFile, NoFiles, OpenFile, DeleteFile,
+    SavePng, SaveRaw, SaveBoth, Cancel
 };
 
 struct Menu {
     static constexpr int kRows = 10;        // заголовок и до девяти пунктов
     MenuPage page = MenuPage::Closed;
     int row = 0;
+    int files = 0;                          // строк в списке файлов; их содержимое знает App
 
     bool open() const { return page != MenuPage::Closed; }
     int count() const;

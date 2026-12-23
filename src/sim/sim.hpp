@@ -26,6 +26,9 @@ extern double dacOffset, dacScale;  // настоящая характерист
 extern uint8_t calSector[4096];     // сектор калибровки во флеш
 extern uint8_t setSector[4096];     // и настроек
 extern int setErases, setPrograms;
+extern uint8_t fileArea[300 * 4096]; // и области осциллограмм
+extern int fileErases;
+extern int64_t powerFailsAfter;     // столько операций записи и стирания ещё пройдёт, потом ни одной; -1 = без сбоя
 extern int calWrites;               // сколько раз его писали
 extern bool flashBroken;            // запись не проходит
 extern uint32_t loseEvery;          // терять каждый N-й запрос DMA (0 = не терять)

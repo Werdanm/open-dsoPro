@@ -32,6 +32,8 @@ public:
     bool disabled() const { return disabled_; }
     void unlock();                          // пользователь разрешил стереть
     bool takeFailure() { const bool f = failed_; failed_ = false; return f; }   // не записалось, сообщить один раз
+    void flush();                           // не ждать двух секунд
+    bool working() const { return state_ != State::Idle || (pending_ && !disabled_); }
     bool due() const;                       // пора занять флеш
     void step();                            // один короткий шаг; звать, когда шина не нужна DMA
 

@@ -109,7 +109,7 @@ void lcdInit() {
     command(0x29);
 }
 
-// --- SPI-флеш. Пишем только секторы калибровки и настроек, остальные данные стока не изменяем.
+// --- SPI-флеш. Пишем только секторы калибровки, настроек и файлов, остальные данные стока не изменяем.
 uint8_t spi(uint8_t v) {
     while (!(SPI1->SR & 2)) {}
     SPI1->DR = v;
@@ -352,7 +352,10 @@ void setAcCoupling(bool ac) {                  // в стоке при подп�
     if (ac) GPIOA->BRR = 1u << 3; else GPIOA->BSRR = 1u << 3;
 }
 
+bool (*tap)(int, int, int, int, const uint16_t*, uint16_t) = nullptr;
+
 void blit(int x, int y, int w, int h, const uint16_t* px) {
+    if (tap && tap(x, y, w, h, px, 0)) return;
     window(x, y, w, h);
     GPIOC->BRR = CS;
     for (const uint16_t* end = px + w * h; px < end; ++px) {
@@ -363,6 +366,7 @@ void blit(int x, int y, int w, int h, const uint16_t* px) {
     if (remote::mirroring) remote::sendPixels(x, y, w, h, px - w * h);
 }
 void fill(int x, int y, int w, int h, uint16_t color) {
+    if (tap && tap(x, y, w, h, nullptr, color)) return;
     window(x, y, w, h);
     const uint32_t hi = busWord(color >> 8), lo = busWord(color & 0xFF);
     GPIOC->BRR = CS;
@@ -413,6 +417,16 @@ bool flashBusy() {
 void eraseSettings() { if (flashFits()) flashErase(kSettingsAt); }
 void programSettings(uint32_t offset, const uint8_t* data, uint32_t n) {
     if (flashFits() && offset < kSettingsSize && offset % 256 + n <= 256) flashProgram(kSettingsAt + offset, data, n);
+}
+bool eraseFileSector(uint32_t sector) {
+    if (sector >= kFileSectors || !flashFits() || !flashReady(1000)) return false;
+    flashErase(kFilesAt + sector * kSector);
+    return flashReady(1000);
+}
+bool programFile(uint32_t at, const uint8_t* data, uint32_t n) {
+    if (at >= kFileSectors * kSector || at % 256 + n > 256 || !flashFits() || !flashReady(1000)) return false;
+    flashProgram(kFilesAt + at, data, n);
+    return flashReady(100);
 }
 }  // namespace hal
 

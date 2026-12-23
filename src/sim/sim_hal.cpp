@@ -55,11 +55,14 @@ alignas(4) uint16_t ring[kArenaBytes / 2];
 uint64_t now() { clk += 20; return clk; }
 void spent(uint32_t c) { sim::advance(c); }
 void idle() { sim::advance(kCpuHz / 1000); if (sim::onIdle) sim::onIdle(); }
-uint32_t flashId() { return 0xEF4010; }                      // 64 КБ с узнаваемым узором
+uint32_t flashId() { return 0xEF4010; }                      // говорим «64 КБ», чтобы копия снималась быстро
 void flashRead(uint32_t a, uint8_t* to, uint32_t n) {
+    sim::advance(400 + n * 64);
     for (uint32_t i = 0; i < n; ++i) {
         const uint32_t k = a + i - kCalibrationAt;
         const uint32_t m = a + i - kSettingsAt;
+        const uint32_t f = a + i - kFilesAt;
+        if (f < sizeof sim::fileArea) { to[i] = sim::fileArea[f]; continue; }
         to[i] = k < kCalibrationSize ? sim::calSector[k] : m < kSettingsSize ? sim::setSector[m] : uint8_t((a + i) * 7 + ((a + i) >> 8));
     }
 }
@@ -76,6 +79,22 @@ void programSettings(uint32_t at, const uint8_t* d, uint32_t n) {
     sim::advance(5000);
     flashDone = clk + kCpuHz / 1000;
     if (!sim::flashBroken) for (uint32_t i = 0; i < n; ++i) sim::setSector[at + i] &= d[i];   // запись умеет только сбрасывать биты
+}
+static bool alive() { return sim::powerFailsAfter < 0 || (sim::powerFailsAfter > 0 && sim::powerFailsAfter--); }
+bool eraseFileSector(uint32_t s) {
+    if (s >= kFileSectors) return false;
+    sim::advance(kCpuHz / 22);
+    if (!alive() || sim::flashBroken) return false;
+    ++sim::fileErases;
+    std::fill(sim::fileArea + s * kSector, sim::fileArea + (s + 1) * kSector, uint8_t(0xFF));
+    return true;
+}
+bool programFile(uint32_t at, const uint8_t* d, uint32_t n) {
+    if (at >= sizeof sim::fileArea || at % 256 + n > 256) return false;
+    sim::advance(kCpuHz / 1400 + n * 64);
+    if (!alive()) return false;
+    if (!sim::flashBroken) for (uint32_t i = 0; i < n; ++i) sim::fileArea[at + i] &= d[i];
+    return true;
 }
 bool writeCalibration(const uint8_t* d, uint32_t n) {
     sim::advance(kCpuHz / 16);                               // стирание
@@ -109,7 +128,10 @@ void setAcCoupling(bool ac) {
     for (int i = 0; i < 20000; ++i) acMean += input(i * 5e-6) / 20000;   // среднее за 100 мс
 }
 
+bool (*tap)(int, int, int, int, const uint16_t*, uint16_t) = nullptr;
+
 void blit(int x, int y, int w, int h, const uint16_t* px) {
+    if (tap && tap(x, y, w, h, px, 0)) return;
     if (x < 0 || y < 0 || x + w > sim::kW || y + h > sim::kH) ++sim::offScreen;
     for (int r = 0; r < h; ++r)
         for (int c = 0; c < w; ++c)
@@ -119,6 +141,7 @@ void blit(int x, int y, int w, int h, const uint16_t* px) {
     if (remote::mirroring) remote::sendPixels(x, y, w, h, px);
 }
 void fill(int x, int y, int w, int h, uint16_t color) {
+    if (tap && tap(x, y, w, h, nullptr, color)) return;
     for (int r = std::max(y, 0); r < std::min(y + h, sim::kH); ++r)
         for (int c = std::max(x, 0); c < std::min(x + w, sim::kW); ++c) sim::screen[r * sim::kW + c] = color;
     sim::advance(uint64_t(w) * h * 18 + 150);
@@ -139,7 +162,9 @@ namespace sim {
 uint16_t screen[kW * kH];
 uint16_t keysDown = 0;
 double noiseCodes = 0.7, offsetCodes = 0, gainOffset[5] = {}, gainError[5] = {1, 1, 1, 1, 1}, dacOffset = 1310, dacScale = 5000;
-uint8_t calSector[4096], setSector[4096];
+uint8_t calSector[4096], setSector[4096], fileArea[300 * 4096];
+int fileErases = 0;
+int64_t powerFailsAfter = -1;
 int setErases = 0, setPrograms = 0;
 int calWrites = 0;
 bool flashBroken = false;
@@ -156,7 +181,9 @@ void reset() {
     std::fill(std::begin(calSector), std::end(calSector), uint8_t(0xFF));
     const uint8_t stock[10] = {0x05, 0x1E, 0, 0, 0x13, 0x88, 0x20, 0x00, 0x14, 0xAC};   // 1310, 5000 и мусор, как пишет сток
     std::copy(stock, stock + 10, calSector);
-    flashDone = 0; setErases = setPrograms = 0;
+    flashDone = 0; setErases = setPrograms = fileErases = 0;
+    powerFailsAfter = -1;
+    std::fill(std::begin(fileArea), std::end(fileArea), uint8_t(0xFF));
     std::fill(std::begin(setSector), std::end(setSector), uint8_t(0xFF));
     const uint8_t menu[5] = {0, 0xFF, 0, 2, 0};
     std::copy(menu, menu + 5, setSector);

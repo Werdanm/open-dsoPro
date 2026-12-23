@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include "core/app.hpp"
+#include "core/files.hpp"
 #include "core/hal.hpp"
 
 // ПК находит ящик в памяти по этим двум словам, адрес ему знать не нужно.
@@ -19,13 +20,18 @@ bool aborted = false;
 uint16_t keyMask = 0;
 uint64_t keyUntil = 0;
 
-bool send(Kind kind, int x, int y, int w, int h, const void* data, uint32_t bytes, bool last = false) {
+bool taken() {                                             // ждём, пока ПК заберёт прошлый кусок
     if (aborted) return false;
     for (const uint64_t from = hal::now(); remoteBox.full;) {
         hal::idle();
         if (feed) feed->poll();
         if (hal::now() - from > kPatience) { aborted = true; remoteBox.full = 0; return false; }
     }
+    return true;
+}
+
+bool send(Kind kind, int x, int y, int w, int h, const void* data, uint32_t bytes, bool last = false) {
+    if (!taken()) return false;
     remoteBox.kind = uint32_t(kind);
     remoteBox.x = uint32_t(x); remoteBox.y = uint32_t(y);
     remoteBox.w = uint32_t(w); remoteBox.h = uint32_t(h);
@@ -63,6 +69,52 @@ void sendFlash() {
         hal::flashRead(a, buf, n);
         if (!send(Kind::Bytes, int(a), int(size), 0, 0, buf, n)) return;
     }
+}
+
+void sendList() {
+    uint32_t from = ~0u;
+    dso::FileInfo f[8];
+    while (const int n = dso::files::list(from, true, f, 8)) {
+        Text t;
+        for (int i = 0; i < n; ++i) {
+            char name[24];
+            dso::put(dso::si(name, f[i].number(), 0, ""), f[i].kind() == dso::FileKind::Png ? ".png" : ".gz");
+            t.add(name, f[i].size);
+        }
+        if (!send(Kind::Text, 0, 0, 0, 0, t.data(), t.size())) return;
+        from = f[n - 1].key;
+    }
+}
+
+void sendFile(uint32_t key) {
+    dso::FileReader in;
+    if (!in.open(key)) return;
+    uint8_t buf[sizeof(Box::data) / 2];
+    for (uint32_t a = 0; a < in.size(); a += sizeof buf) {
+        const uint32_t n = std::min<uint32_t>(sizeof buf, in.size() - a);
+        in.read(a, buf, n);
+        if (!send(Kind::Bytes, int(a), int(in.size()), 0, 0, buf, n)) return;
+    }
+}
+
+// Файл с ПК. Пишем, только когда захват стоит: запись во флеш надолго занимает процессор.
+void receiveFile(const dso::App& app, uint32_t size) {
+    Text t;
+    const uint32_t number = dso::files::nextNumber();
+    if (app.running() || !size || !number) {
+        t.add("error", app.running() ? "running" : "refused");
+    } else {
+        dso::FileWriter w(dso::fileKey(number, dso::FileKind::Raw));
+        for (uint32_t a = 0; a < size && w.error() == dso::FileWriter::Error::None;) {
+            const uint32_t n = std::min<uint32_t>(sizeof(Box::data), size - a);
+            if (!send(Kind::Need, int(a), 0, int(n), 0, nullptr, 0) || !taken()) return;
+            for (uint32_t i = 0; i < n; ++i) w.put(remoteBox.data[i]);
+            a += n;
+        }
+        if (w.commit()) t.add("number", number);
+        else t.add("error", w.error() == dso::FileWriter::Error::Full ? "no space" : "flash");
+    }
+    send(Kind::Text, 0, 0, 0, 0, t.data(), t.size());
 }
 }  // namespace
 
@@ -118,6 +170,13 @@ void service(dso::App& app, void (*board)(Text&)) {
         case Cmd::Shot: app.requestShot(); return;            // прибор сам выберет момент
         case Cmd::Record: sendRecord(app); break;
         case Cmd::Flash: sendFlash(); break;
+        case Cmd::Files: case Cmd::Get:
+            feed = dso::files::feed = app.keepFeeding();
+            if (cmd == Cmd::Get) sendFile(arg); else sendList();
+            finish();
+            feed = dso::files::feed = nullptr;
+            return;
+        case Cmd::Put: receiveFile(app, arg); break;
         default: break;
     }
     finish();

@@ -4,6 +4,8 @@
 
 #include "core/acquisition.hpp"
 #include "core/calibration.hpp"
+#include "core/capture_file.hpp"
+#include "core/files.hpp"
 #include "core/menu.hpp"
 #include "core/remote.hpp"
 #include "core/settings_store.hpp"
@@ -29,6 +31,13 @@ public:
     void press(Key k, bool repeat = false);
     void longPress(Key k);
 
+    // Читаем флеш долго: быстрый захват остановить (потом начнётся заново), медленный обслуживать на ходу.
+    Acquisition* keepFeeding();
+    bool viewing() const { return viewing_; }
+    bool picture() const { return picture_; }
+    uint32_t selected() const { return menu_.page == MenuPage::Files && menu_.files ? list_[menu_.row].key : 0; }
+    const char* message() const { return toast_; }
+    void menuValue(MenuItem item, char* out) const;       // что написано справа от пункта
     void requestShot() { shotAt_ = hal::now() | 1; }   // снимок экрана для ПК
     void report(remote::Text& t) const;     // состояние словами «имя=число»
 
@@ -81,10 +90,26 @@ private:
     void zeroProbe();                       // выставить ЦАП или ступень для следующего замера
     void measured();                        // цифры обновились
     void saveCal(const char* done, bool force = false);
-    bool confirmErase(MenuItem item);       // true со второго нажатия подряд
+    bool confirm(MenuItem item, const char* question);   // true со второго нажатия подряд
     void redrawVolts();
     Saved toSave() const;
+    // Файлы. Просмотр подменяет масштаб экрана, свой возвращается при RUN.
+    void askSave();
+    bool haveRecord() const { return recLive_ && last_.length; }
+    const char* noRecord() const { return mode_ == TrigMode::Normal ? "No record: use Single" : "No record yet"; }
+    void endSave(bool cancel);
+    void save();
+    FileWriter::Error saveRaw(uint32_t number);
+    FileWriter::Error savePng(uint32_t number);
+    void drawRows(int y0, int y1);
+    void openFiles(uint32_t near);
+    void fileKeys(Key k);
+    void openFile(uint32_t key);
+    void leaveFile();
+    void closePicture();
+    void note(const char* a, uint32_t number, const char* b);
     void restore(const Saved& s);
+    bool settingsWritten(uint64_t t);       // можно начинать ожидание события
     void rebuild();
     void settingChanged(bool viewMoved);
     void setMode(TrigMode m);
@@ -111,7 +136,6 @@ private:
     void showCapture(uint32_t period, uint64_t cycles);
     void layoutText();
     const char* stateLabel(uint16_t& color) const;
-    void menuValue(MenuItem item, char* out) const;
 
     uint64_t spp() const { return last_.period ? (windowCycles(tb_) << 16) / kWaveW / last_.period : 65536; }
     void triggerChanged();
@@ -147,8 +171,24 @@ private:
     int trigX_ = kWaveW / 2, runTrigX_ = kWaveW / 2;
     TrigMode mode_ = TrigMode::Auto;
     bool ac_ = false, x10_ = false;
+    FileInfo list_[Menu::kRows - 1];        // видимая часть списка файлов
+    FileInfo file_;                         // выбранный
+    uint32_t freeKb_ = 0;
+    Menu under_;                            // меню, которое закрыл вопрос о сохранении
+    uint8_t saveWhat_ = 0;                  // 1 = PNG, 2 = запись, ждём остановки захвата
+    bool askTold_ = false;                  // захват остановлен, есть ли что сохранять, уже показали
+    bool resume_ = false;                   // после сохранения продолжить захват
+    bool recSaved_ = false;                 // запись в памяти уже есть в файле
+    bool picture_ = false;                  // на экране открытый PNG
+    bool viewing_ = false;                  // в памяти запись из файла
+    int32_t fileUv_ = 0;                    // цена кода и щуп, как они записаны в файле
+    bool fileX10_ = false;
+    Saved before_;                          // настройки до её открытия
+    char note_[26] = {};
     SettingsStore store_;
     uint64_t offered_ = 0;
+    bool touched_ = false;                  // нажимали кнопки: настройки могли измениться
+    uint64_t flushFrom_ = 0;                // с каких пор дописываем настройки перед ожиданием
     Calibration cal_;
     bool calDirty_ = false;                 // вольты подстроены, но ещё не записаны
     bool calForce_ = false;                 // пользователь разрешил стереть незнакомый сектор

@@ -124,6 +124,7 @@ int headless(const std::string& keys, const std::string& shot) {
     return 0;
 }
 int remoteMode(int port, const std::string& shot) {
+    for (uint32_t i = 0; i < 65536; ++i) sim::fileArea[i] = uint8_t(i * 7 + (i >> 8));   // «осциллограммы стока»: не трогать
     if (!debugger::listen(uint16_t(port))) { std::fprintf(stderr, "cannot listen on %d\n", port); return 1; }
     bool alive = true;
     sim::onIdle = [&] { alive = alive && debugger::serve(1); };
@@ -170,6 +171,7 @@ int window() {
 }  // namespace
 
 int main(int argc, char** argv) {
+    sim::reset();                                    // иначе флеш была бы забита нулями
     std::string signal = "sine", keys, shot;
     int port = 0;
     for (int i = 1; i < argc; ++i) {
