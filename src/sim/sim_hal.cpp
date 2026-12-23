@@ -148,8 +148,14 @@ void fill(int x, int y, int w, int h, uint16_t color) {
     if (remote::mirroring) remote::sendFill(x, y, w, h, color);
 }
 uint16_t keys() { return uint16_t(sim::keysDown | remote::keys()); }
-int batteryLevel() { return 3; }
-bool charging() { return false; }
+int batteryCode() {
+    pump();
+    ++sim::batteryReads;
+    sim::batteryBadReads += running;
+    sim::advance(3550 * kCyclesPerUs);
+    return sim::batteryCode;
+}
+bool charging() { return sim::charging; }
 void selfTest() {                                            // на ПК проверять нечего, но память портим, как dmaTest на плате
     samplerStop();
     for (uint32_t i = 0; i < kRingSize; ++i) ring[i] = uint16_t(dso::encodeRaw(uint8_t(128 + i % 3)) | 0x10);
@@ -173,7 +179,10 @@ std::function<void()> onIdle;
 
 void advance(uint64_t c) { clk += c; pump(); }
 
+int batteryCode = 2322, batteryReads = 0, batteryBadReads = 0;
+bool charging = false;
 void reset() {
+    batteryCode = 2322; charging = false; batteryReads = batteryBadReads = 0;
     clk = 0; running = false; lost = 0; asked = written = 0;
     gain = 0; ground = 128; coupledAc = false; keysDown = 0; loseEvery = 0; noiseCodes = 0.7; offsetCodes = 0; rng = 1;
     zeroOffset = 1310; zeroScale = 5000; dacOffset = 1310; dacScale = 5000; calWrites = 0; flashBroken = false;

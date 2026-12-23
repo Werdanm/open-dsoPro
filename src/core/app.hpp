@@ -3,6 +3,7 @@
 #include <cstdint>
 
 #include "core/acquisition.hpp"
+#include "core/battery.hpp"
 #include "core/calibration.hpp"
 #include "core/capture_file.hpp"
 #include "core/files.hpp"
@@ -64,6 +65,8 @@ public:
         return (int64_t(codeQ8) - recGround_ * 256) * recUv_ / 256;
     }
     int64_t levelUv() const { return levelUv_; }
+    int battery() const { return battery_; }
+    bool charging() const { return charging_; }
     int watchShown() const { return watchShown_; }
     static constexpr int kBlind = -2;       // вместо доли: импульсный триггер сработать не может
 
@@ -127,6 +130,8 @@ private:
     void drawColumns();
     void drawMemory();
     void drawBattery();
+    void measureBattery();
+    void pollCharger(uint64_t t);
     void redrawAll();
     bool shotDue(uint64_t t) const;
     void sendShot();
@@ -216,10 +221,14 @@ private:
     bool remeasure_ = true;                 // измерения сняты в прежнем масштабе
     uint32_t dirty_ = PBars;
     const char* label_ = "";
-    uint64_t lastKeys_ = 0, lastRoll_ = 0, lastRead_ = 0, lastTrig_ = 0, toastUntil_ = 0, stopAt_ = 0, lastFrame_ = 0, lastFade_ = 0, lastBattery_ = 0, pressedAt_ = 0, lastRepeat_ = 0;
+    uint64_t lastKeys_ = 0, lastRoll_ = 0, lastRead_ = 0, lastTrig_ = 0, toastUntil_ = 0, stopAt_ = 0, lastFrame_ = 0, lastFade_ = 0, lastBattery_ = 0, plugPoll_ = 0, pressedAt_ = 0, lastRepeat_ = 0;
     uint16_t keys_ = 0;
     bool longDone_ = false;
-    int battery_ = -2;
+    int battery_ = kNoBattery;              // проценты
+    int batteryQ4_ = 0;                     // средний код АЦП × 16, 0 = ещё не меряли
+    bool batteryOld_ = false;               // давно не меряли: число на экране серое
+    bool charging_ = false;
+    uint8_t plugTicks_ = 0;                 // сколько опросов подряд разъём говорит другое
     const char* toast_ = nullptr;
     int watchShown_ = -1;                   // доля времени наблюдения на экране, -1 = не показана, или kBlind
     uint32_t minWidthNs_ = 0;               // условие «короче» невыполнимо, нужна ширина не меньше этой; 0 = всё в порядке

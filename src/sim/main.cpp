@@ -181,6 +181,8 @@ int main(int argc, char** argv) {
         else if (a == "--keys") keys = argv[++i];
         else if (a == "--shot") shot = argv[++i];
         else if (a == "--remote") port = std::atoi(argv[++i]);
+        else if (a == "--battery") sim::batteryCode = std::atoi(argv[++i]);   // код АЦП, 2216...2341
+        else if (a == "--charge") sim::charging = std::atoi(argv[++i]) != 0;
         else if (a == "--lose") sim::loseEvery = uint32_t(std::atoi(argv[++i]));
         else { std::fprintf(stderr, "unknown option: %s\n", a.c_str()); return 2; }
     }

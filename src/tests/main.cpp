@@ -2063,6 +2063,143 @@ static void russianKeysAreSafe() {
     CHECK(sim::offScreen == 0);
 }
 
+// ---------------------------------------------------------------- батарея
+
+static void batteryScale() {
+    // Пороги стока: код выше порога = столько делений по 5%. Наша шкала не должна расходиться больше чем на деление.
+    constexpr int stock[] = {2220, 2225, 2230, 2235, 2240, 2246, 2255, 2265, 2275, 2285, 2295, 2300, 2305, 2310, 2315, 2320, 2326, 2330, 2335, 2340};
+    int last = -1;
+    for (int code = 1800; code <= 3000; ++code) {
+        int level = 0;
+        for (int t : stock) level += code > t;
+        const int p = batteryPercent(code);
+        CHECK(p >= last && std::abs(p - level * 5) <= 5);
+        last = p;
+    }
+    CHECK(batteryPercent(2216) == 0 && batteryPercent(2215) == 0 && batteryPercent(2341) == 100);
+    CHECK(batteryPercent(0) == kNoBattery && batteryPercent(1799) == kNoBattery && batteryPercent(3001) == kNoBattery);
+}
+static void batteryOnScreen() {
+    App& app = freshApp("sine", true, 12);
+    CHECK(app.battery() == batteryPercent(2322));
+    sim::batteryCode = 2323;                               // на один процент не дёргается
+    runFor(app, 60'000);
+    CHECK(app.battery() == batteryPercent(2322));
+    sim::batteryCode = 2256;
+    runFor(app, 200'000);
+    CHECK(std::abs(app.battery() - batteryPercent(2256)) <= 1);
+    CHECK(sim::batteryReads > 20 && sim::batteryReads < 30);
+    auto icon = [&] {
+        settle(app);
+        std::vector<uint16_t> v;
+        for (int y = 0; y < 17; ++y) v.insert(v.end(), sim::screen + y * 320 + 284, sim::screen + y * 320 + 320);
+        return v;
+    };
+    const auto digits = icon();
+    for (int i = 0; i < 40; ++i) { sim::charging = !sim::charging; runFor(app, 900); CHECK(!app.charging()); }   // мигает: не верим
+    CHECK(icon() == digits);
+    sim::charging = true;
+    sim::batteryCode = 2600;
+    runFor(app, 3000);
+    CHECK(app.charging() && icon() != digits);
+    sim::charging = false;
+    sim::batteryCode = 2256;
+    runFor(app, 3000);
+    CHECK(!app.charging() && std::abs(app.battery() - batteryPercent(2256)) <= 1);   // без хвоста от зарядки
+    app.press(KeyRun);
+    sim::batteryCode = 0;                                  // АЦП молчит
+    runFor(app, 25'000);
+    CHECK(app.battery() == kNoBattery);
+    CHECK(sim::batteryBadReads == 0);
+}
+static void batteryIsNeverStale() {
+    // Включили на зарядке, потом отключили: «зарядный» процент не должен остаться ни в одном режиме.
+    for (int mode : {0, 2}) for (int tb : {2, 8, 12, 16, 20}) {
+        App& app = freshApp(mode ? "dc" : "sine", true, 12);
+        sim::charging = true;
+        sim::batteryCode = 2600;
+        app = App();
+        app.begin(12, 18, 48, true, 12);
+        CHECK(app.charging() && app.battery() == kNoBattery);
+        toTimebase(app, tb);
+        for (int i = 0; i < mode; ++i) app.press(KeyTrig);
+        runFor(app, 5000);
+        sim::charging = false;
+        sim::batteryCode = 2240;
+        runFor(app, 5000);
+        CHECK(!app.charging() && (app.battery() == kNoBattery || app.battery() == batteryPercent(2240)));
+        app.press(KeyRun);
+        runFor(app, 1000);
+        CHECK(app.battery() == batteryPercent(2240) && sim::batteryBadReads == 0);
+    }
+    // И наоборот: подключили посреди ленты, замера долго не будет, а прежнего процента уже нет.
+    App& tape = freshApp("slow");
+    toTimebase(tape, 20);
+    runFor(tape, 1000);
+    CHECK(tape.battery() == batteryPercent(2322));
+    sim::charging = true;
+    runFor(tape, 3000);
+    CHECK(tape.charging() && tape.battery() == kNoBattery);
+    // Долгое ожидание: через пять минут число серое, а первый же новый замер берётся целиком.
+    auto gray = [] {                                       // корпус значка: белый, красный или серый
+        int n = 0;
+        for (int y = 0; y < 17; ++y) for (int x = 284; x < 320; ++x) n += sim::screen[y * sim::kW + x] == kDark.muted;
+        return n > 40;
+    };
+    App& app = freshApp("dc", true, 12);
+    sim::batteryCode = 2330;
+    toTimebase(app, 14);
+    app.press(KeyTrig); app.press(KeyTrig);
+    runFor(app, 12'000);
+    const int reads = sim::batteryReads;
+    sim::batteryCode = 2230;
+    runFor(app, 240'000);
+    CHECK(!gray() && app.battery() > 80);
+    runFor(app, 65'000);
+    CHECK(gray() && app.battery() > 80 && sim::batteryReads == reads);
+    app.press(KeyRun);
+    runFor(app, 1000);
+    CHECK(app.battery() == batteryPercent(2230) && !gray());
+    for (int i = 0; i < 100; ++i) { runFor(app, 250); CHECK(!gray()); }   // после STOP замеры идут, число всегда свежее
+    // Выборка, при которой рисовать нельзя: вместо серого числа один новый замер раз в пять минут.
+    // Такой назначаем медленную (drawSafe 5000), иначе симулятор считал бы эти пять минут почти минуту.
+    App& fast = freshApp("dc", true, 12);
+    fast = App();
+    fast.begin(12, 18, 5000, true, 12);
+    toTimebase(fast, 14);
+    fast.press(KeyTrig); fast.press(KeyTrig);
+    runFor(fast, 12'000);
+    const int was = sim::batteryReads;
+    sim::batteryCode = 2230;
+    runFor(fast, 280'000);
+    bool flash = false;                                    // серое не мелькает: прерываемся один раз, а не два
+    for (int i = 0; i < 15'000; ++i) { runFor(fast, 2); flash |= gray(); }
+    CHECK(!flash);
+    CHECK(sim::batteryReads == was + 1 && fast.battery() == batteryPercent(2230) && !gray() && sim::batteryBadReads == 0);
+}
+static void batterySparesTheCapture() {
+    // Во всех режимах меряем только между захватами. Ленту и ожидание события ради батареи не прерываем.
+    for (int mode : {0, 1, 2}) for (int tb = 0; tb < kTimebases; tb += 2) {
+        App& app = freshApp("square", true, 12);
+        toTimebase(app, tb);
+        for (int i = 0; i < mode; ++i) app.press(KeyTrig);
+        runFor(app, 12'000);
+        CHECK(sim::batteryReads >= 1 && sim::batteryBadReads == 0);
+        CHECK(app.acquisition().stats().lateStops == 0 && app.acquisition().stats().scanGaps == 0);
+    }
+    App& wait = freshApp("dc", true, 12);
+    toTimebase(wait, 8);
+    wait.press(KeyTrig); wait.press(KeyTrig);
+    runFor(wait, 5000);
+    const int before = sim::batteryReads;
+    runFor(wait, 40'000);
+    CHECK(sim::batteryReads == before && wait.watchShown() == 100);
+    App& tape = freshApp("slow");
+    toTimebase(tape, 20);
+    runFor(tape, 30'000);
+    CHECK(tape.shown().length > 20'000 && sim::batteryBadReads == 0);
+}
+
 int main(int argc, char** argv) {
     struct T { const char* name; void (*fn)(); };
     const T tests[] = {{"adcBits", adcBits}, {"hysteresisRejectsNoise", hysteresisRejectsNoise},
@@ -2095,6 +2232,7 @@ int main(int argc, char** argv) {
         {"savedOverTheList", savedOverTheList}, {"settingsDoNotBreakWaiting", settingsDoNotBreakWaiting},
         {"fileList", fileList}, {"unsavedRecordIsAsked", unsavedRecordIsAsked}, {"damagedRecordsAreRefused", damagedRecordsAreRefused},
         {"russianText", russianText}, {"menuRowsFit", menuRowsFit}, {"russianKeysAreSafe", russianKeysAreSafe},
+        {"batteryScale", batteryScale}, {"batteryOnScreen", batteryOnScreen}, {"batteryIsNeverStale", batteryIsNeverStale}, {"batterySparesTheCapture", batterySparesTheCapture},
         {"curveStyles", curveStyles}, {"dotsFillThePhosphor", dotsFillThePhosphor}, {"curveIsOnlyDrawing", curveIsOnlyDrawing}, {"curveKeepsThePhosphor", curveKeepsThePhosphor},
         {"randomKeysAreSafe", randomKeysAreSafe}};
     for (const T& t : tests) {

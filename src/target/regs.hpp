@@ -13,6 +13,7 @@ struct Dma { reg ISR, IFCR; DmaChannel ch[7]; };
 struct Rcc { reg CR, CFGR, CIR, APB2RSTR, APB1RSTR, AHBENR, APB2ENR, APB1ENR, BDCR, CSR; };
 struct Spi { reg CR1, CR2, SR, DR; };
 struct Afio { reg EVCR, MAPR; };
+struct AdcRegs { reg SR, CR1, CR2, SMPR1, SMPR2, JOFR[4], HTR, LTR, SQR1, SQR2, SQR3, JSQR, JDR[4], DR; };
 struct DacRegs { reg CR, SWTRIGR, DHR12R1; };
 
 static_assert(sizeof(Gpio) == 0x1C && sizeof(DmaChannel) == 0x14 && sizeof(Tim) == 0x50);
@@ -20,6 +21,7 @@ static_assert(sizeof(Gpio) == 0x1C && sizeof(DmaChannel) == 0x14 && sizeof(Tim) 
 inline Tim* const TIM2 = reinterpret_cast<Tim*>(0x40000000);
 inline Tim* const TIM3 = reinterpret_cast<Tim*>(0x40000400);
 inline Tim* const TIM4 = reinterpret_cast<Tim*>(0x40000800);
+inline AdcRegs* const ADC2 = reinterpret_cast<AdcRegs*>(0x40012800);
 inline DacRegs* const DAC = reinterpret_cast<DacRegs*>(0x40007400);
 inline Afio* const AFIO = reinterpret_cast<Afio*>(0x40010000);
 inline Gpio* const GPIOA = reinterpret_cast<Gpio*>(0x40010800);

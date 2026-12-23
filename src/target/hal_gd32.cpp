@@ -375,9 +375,31 @@ void fill(int x, int y, int w, int h, uint16_t color) {
     if (remote::mirroring) remote::sendFill(x, y, w, h, color);
 }
 
-// Замер батареи занимает шину АЦП (так в стоке), включим после проверки на плате.
-int batteryLevel() { return -1; }
-bool charging() { return false; }
+// Как в стоке: на время замера выход внешнего АЦП отключён. Вероятная причина: его пятивольтовые
+// уровни приходят на ножки, которые 5 В не любят, и лишний ток сбивает внутренний АЦП.
+// Сток при этом сам прижимает шину к земле, нам хватает подтяжки: если PC9 окажется не тем
+// выводом, два выхода не столкнутся.
+int batteryCode() {
+    GPIOC->BSRR = 1u << 9;
+    GPIOC->BRR = kDataPins;
+    pinMode(GPIOC, kDataPins, Pull);
+    board::delayUs(3000);                      // столько же ждёт сток
+    constexpr int kSamples = 32;               // по 17 мкс
+    uint32_t sum = 0;
+    int n = 0;
+    for (; n < kSamples; ++n) {
+        ADC2->CR2 |= 1u << 22;                 // SWSTART
+        const uint32_t from = DWT_CYCCNT;
+        while (!(ADC2->SR & 2) && DWT_CYCCNT - from < 100 * kCyclesPerUs) {}
+        if (!(ADC2->SR & 2)) break;            // молчит: не ждать вечно
+        sum += ADC2->DR & 0xFFF;               // чтение снимает готовность
+    }
+    pinMode(GPIOC, kDataPins, Float);
+    GPIOC->BRR = 1u << 9;
+    board::delayUs(2);
+    return n == kSamples ? int(sum / kSamples) : 0;
+}
+bool charging() { return !(GPIOB->IDR & 2); }  // PB1 с подтяжкой, при зарядке 0: сток рисует по нему молнию
 
 uint16_t keys() {
     // Код кнопки -> порт и пин (PB7, 6, 5, 2, 4, 3, PA15, 8, 12, 11, 10, 9).
@@ -442,7 +464,7 @@ void init() {
     DWT_CYCCNT = 0;
     DWT_CTRL |= 1;
     RCC->AHBENR |= 1;                                     // DMA1
-    RCC->APB2ENR |= 1 | (0xFu << 2) | (1u << 12);         // AFIO, порты A-D, SPI1
+    RCC->APB2ENR |= 1 | (0xFu << 2) | (1u << 10) | (1u << 12);   // AFIO, порты A-D, АЦП2, SPI1
     RCC->APB1ENR |= 7 | (1u << 29);                       // TIM2-4, DAC
     dsb();
     AFIO->MAPR = 2u << 24;                                // JTAG выключен, SWD остаётся живым
@@ -463,6 +485,16 @@ void init() {
     pinMode(GPIOB, 1, Analog);
     pinMode(GPIOA, 1 | (1u << 5) | (1u << 7), Alt50);     // такт АЦП, SCK, MOSI
     pinMode(GPIOA, 1u << 6, Float);
+
+    // Батарея: АЦП2, канал 8 (PB0), самая долгая выборка 239,5 такта, запуск программой.
+    ADC2->SMPR2 = 7u << 24;
+    ADC2->SQR3 = 8;
+    ADC2->CR2 = 1 | (7u << 17) | (1u << 20);
+    delayUs(10);
+    for (const uint32_t bit : {1u << 3, 1u << 2}) {       // сброс калибровки, калибровка
+        ADC2->CR2 |= bit;
+        for (const uint32_t from = DWT_CYCCNT; ADC2->CR2 & bit && DWT_CYCCNT - from < 1000 * hal::kCyclesPerUs;) {}
+    }
 
     DAC->CR = 1;
     SPI1->CR1 = (1u << 9) | (1u << 8) | (1u << 6) | (2u << 3) | (1u << 2);   // ведущий, 15 МГц

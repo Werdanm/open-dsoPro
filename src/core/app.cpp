@@ -12,6 +12,9 @@ namespace {
 constexpr uint64_t kMs = hal::kCpuHz / 1000;
 constexpr int kRollFrom = 17;               // с 100 мс/дел в Auto показываем ленту
 constexpr uint64_t kFrame = 40 * kMs;       // люминофор: копим захваты, экран обновляем реже
+constexpr uint64_t kBatteryEvery = 10'000 * kMs;
+constexpr uint64_t kBatteryForget = 30'000 * kMs;   // после такого перерыва прошлый замер в среднее не берём
+constexpr uint64_t kBatteryOld = 300'000 * kMs;     // а после такого число уже не похоже на правду
 constexpr uint64_t kFinestZoom = 2048;      // после STOP не меньше 1/32 отсчёта на пиксель
 constexpr int kMenuX = 172, kMenuW = 320 - kMenuX, kRowH = 20;
 constexpr int kTopH = 17, kBottomY = 222, kBottomH = 18;
@@ -41,6 +44,8 @@ void App::begin(uint32_t minPeriod, uint32_t scanCost, uint32_t drawSafe, bool c
     Saved s;
     if (store_.load(s)) restore(s);
     gRussian = set_.russian;
+    charging_ = hal::charging();
+    measureBattery();
     store_.begin(toSave());
     if (store_.disabled()) toast(tr("Not saved: use Defaults", "Не сохраняю: нужен сброс"_ru));
     recUv_ = uvPerCode(recGain_);
@@ -163,6 +168,10 @@ void App::restart() {
     if (plan.map && !mapOn_) phosphor_.clear();       // раньше здесь лежали отсчёты
     mapOn_ = plan.map;
     if (!mapOn_) mapShown_ = false;
+    if (hal::now() - lastBattery_ > kBatteryEvery) {   // между захватами: сэмплер всё равно стоит
+        acq_.stop();
+        measureBattery();
+    }
     acq_.start(c);
     showCapture(plan.store == Store::Packed ? plan.period * plan.decim : plan.period,
                 uint64_t(plan.store == Store::Raw ? c.ring : storeCapacity(plan.store)) * plan.period * plan.decim);
@@ -1079,11 +1088,10 @@ void App::tick() {
         if (!shotAt_) return;
         closePicture();
     }
-    if (t - lastBattery_ > 1000 * kMs || battery_ == -2) {
-        lastBattery_ = t;
-        const int b = hal::batteryLevel() + (hal::charging() ? 8 : 0);
-        if (b != battery_) { battery_ = b; dirty_ |= PBattery; }
-    }
+    pollCharger(t);
+    if (!running_ && t - lastBattery_ > kBatteryEvery) measureBattery();
+    // Время берём заново: замер мог быть только что, позже t, и разность без знака стала бы огромной.
+    if (!batteryOld_ && battery_ >= 0 && hal::now() - lastBattery_ > kBatteryOld) { batteryOld_ = true; dirty_ |= PBattery; }
     if (toast_ && t > toastUntil_) { toast_ = nullptr; textDirty_ = fieldDirty_ = true; }
     uint16_t color;
     if (const char* l = stateLabel(color); l != label_) { label_ = l; dirty_ |= PState; }
@@ -1132,6 +1140,7 @@ void App::tick() {
     if (busy) {
         if (st == Acquisition::State::Tail || auto_ != Auto::Off || !(dirty_ || fieldDirty_ || store_.due())) return;
         acq_.stop();
+        if (hal::now() - lastBattery_ > kBatteryEvery) measureBattery();   // до рисования, чтобы не прерываться второй раз
         startAfterDraw_ = true;
     }
     store_.step();
@@ -1227,6 +1236,10 @@ void App::report(remote::Text& t) const {
     t.add("cal_scale", cal_.scale);
     t.add("cal_volts", cal_.volts[recGain_]);
     t.add("cal_probe", cal_.probe);
+    t.add("battery", battery_);                           // проценты, -1 = неизвестно или идёт зарядка
+    t.add("battery_age_s", int64_t((hal::now() - lastBattery_) / hal::kCpuHz));
+    t.add("battery_code", (batteryQ4_ + 8) >> 4);
+    t.add("charging", charging_);
     t.add("valid", meas_.valid);
     t.add("freq_mhz", meas_.periodic ? int64_t(meas_.freqMilliHz) : 0);   // миллигерцы
     t.add("duty_permille", meas_.dutyPermille);
@@ -1371,20 +1384,56 @@ void App::drawMemory() {
     }
 }
 
+// Звать только при остановленном захвате.
+void App::measureBattery() {
+    const bool forget = hal::now() - lastBattery_ > kBatteryForget;
+    lastBattery_ = hal::now();
+    const int code = hal::batteryCode() * 16;
+    batteryQ4_ = batteryQ4_ && code && !forget ? batteryQ4_ + (code - batteryQ4_) / 4 : code;
+    // При зарядке напряжение завышено, и процент был бы неправдой.
+    const int p = charging_ ? kNoBattery : batteryPercent((batteryQ4_ + 8) >> 4);
+    if (batteryOld_) { batteryOld_ = false; dirty_ |= PBattery; }
+    // На один процент туда и обратно не дёргаемся: это шум и разная нагрузка.
+    if (p == battery_ || (p > 0 && p < 100 && battery_ >= 0 && std::abs(p - battery_) < 2)) return;
+    battery_ = p;
+    dirty_ |= PBattery;
+}
+
+// Перерисовка сбивает ожидание события, поэтому верим разъёму, только когда он две секунды твердит одно.
+void App::pollCharger(uint64_t t) {
+    if (t - plugPoll_ < 250 * kMs) return;
+    plugPoll_ = t;
+    plugTicks_ = hal::charging() != charging_ ? uint8_t(plugTicks_ + 1) : uint8_t(0);
+    if (plugTicks_ < 8) return;
+    charging_ = !charging_;
+    plugTicks_ = 0;
+    batteryQ4_ = 0;                                       // напряжение скачком другое, прошлые замеры не годятся
+    battery_ = kNoBattery;                                // до нового замера значок пустой
+    batteryOld_ = false;
+    lastBattery_ = t - kBatteryEvery;
+    dirty_ |= PBattery;
+}
+
 void App::drawBattery() {
     const Theme& t = theme();
-    const bool charge = battery_ >= 7;
-    const int level = charge ? battery_ - 8 : battery_;
-    const uint16_t color = level < 0 ? t.muted : level <= 1 && !charge ? t.bad : t.text;
+    static constexpr uint8_t kBolt[9] = {0x07, 0x0E, 0x1C, 0x3F, 0x06, 0x0C, 0x18, 0x30, 0x40};
+    const bool digits = !charging_ && battery_ >= 0;
+    const uint16_t color = charging_ ? t.time : battery_ < 0 || batteryOld_ ? t.muted : battery_ <= 15 ? t.bad : t.text;
+    char b[8];
+    b[0] = 0;
+    if (digits) si(b, battery_, 0, "");
+    const TextItem text{int16_t(17 - textW(b, Font::Small) / 2), 1, Font::Small, color, b};
     for (int i = 0; i < 36; ++i) {
         uint16_t c[kTopH];
         std::fill(c, c + kTopH, t.bar);
         const int x = i - 3;                              // корпус 28×13, носик 2×5
         if (x >= 0 && x < 28) {
             for (int r = 2; r < 15; ++r) if (x == 0 || x == 27 || r == 2 || r == 14) c[r] = color;
-            const int cell = (x - 2) / 6;
-            if (x >= 2 && x < 26 && (x - 2) % 6 < 5 && cell < level)
-                for (int r = 4; r < 13; ++r) c[r] = charge ? t.time : color;
+            if (digits && x >= 2 && (x - 2) * 100 < battery_ * 24)
+                for (int r = 4; r < 13; ++r) c[r] = blend(t.bar, color, 11);
+            if (charging_ && x >= 10 && x < 18)
+                for (int r = 0; r < 9; ++r) if (kBolt[r] >> (17 - x) & 1) c[r + 4] = color;
+            if (digits) textColumn(c, 0, kTopH, i, text);
         } else if (x == 28 || x == 29) {
             for (int r = 6; r < 11; ++r) c[r] = color;
         }
