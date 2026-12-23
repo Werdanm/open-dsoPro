@@ -1,0 +1,61 @@
+// Запись -> 300 столбцов (минимум и максимум) -> поле графика.
+// Копия столбцов отвязывает экран от записи: рисовать можно, пока идёт следующий захват.
+#pragma once
+#include <cstdint>
+
+#include "core/acquisition.hpp"
+#include "core/paint.hpp"
+#include "core/phosphor.hpp"
+#include "core/scales.hpp"
+
+namespace dso {
+
+struct Column { uint16_t lo, hi; };         // коды АЦП × 16; lo > hi = данных нет
+
+struct View {
+    Column col[kWaveW];
+    void clear() { for (auto& c : col) c = {1, 0}; }
+    // feed: лента продолжает писаться во время расчёта, её надо успевать разбирать.
+    void build(const Record& r, uint64_t sppQ16, int trigX, Acquisition* feed = nullptr);
+};
+
+struct Measurement {
+    bool valid = false;
+    uint8_t min = 0, max = 0;               // коды АЦП
+    uint16_t minQ4 = 0, maxQ4 = 0;          // они же × 16: в HD точнее
+    uint32_t meanQ8 = 0;
+    uint64_t meanSqQ8 = 0;                  // среднее квадратов кодов
+    bool periodic = false;
+    uint64_t freqMilliHz = 0;
+    uint16_t dutyPermille = 0;
+};
+Measurement measure(const Record& r, int64_t from, int64_t to, Acquisition* feed = nullptr,
+                    bool frequency = true);               // точки [from, to)
+uint32_t isqrt(uint64_t v);
+
+// Геометрия: поле 300×200 внутри рамки, по бокам дорожки для меток нуля и уровня.
+constexpr int kFieldX = 10, kFieldY = 20;
+constexpr int kPlotY = kFieldY - 1, kPlotH = kWaveH + 2;     // вместе с рамкой
+
+enum class Grid : uint8_t { Full, Axes, Off };
+
+struct Scene : Vertical {
+    const Theme* theme = &kDark;
+    const View* view = nullptr;
+    const Phosphor* map = nullptr;          // люминофор, накопленный за много захватов
+    const Record* dwell = nullptr;          // или посчитанный по одной записи
+    Horizontal time;                        // её масштаб
+    Grid grid = Grid::Full;
+    int levelY = kWaveH / 2;
+    int trigX = kWaveW / 2;
+    bool dimmed = false;                    // в записи потеряны отсчёты
+    bool levelActive = false, positionActive = false;
+    bool cursors = false;
+    int cursorX[2]{}, cursorY[2]{}, cursorActive = 0;
+    const TextItem* text = nullptr;
+    int texts = 0;
+};
+// Столбцы экрана [from, to), 0..319.
+void drawField(const Scene& s, int from, int to);
+
+}  // namespace dso

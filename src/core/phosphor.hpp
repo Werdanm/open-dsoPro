@@ -1,0 +1,54 @@
+// Люминофор: яркость пикселя = сколько времени луч в нём провёл.
+//
+// Длинные развёртки: на столбец приходятся десятки точек, яркость считается по самой записи
+// во время рисования, отдельной памяти не нужно.
+// Быстрые: яркость копится за много захватов в карте 300×200 по 4 бита.
+#pragma once
+#include <cstdint>
+
+#include "core/record.hpp"
+#include "core/scales.hpp"
+
+namespace dso {
+
+struct Vertical {                           // код АЦП -> строка поля
+    int32_t pxPerCodeQ12 = 4096;
+    int ground = 128;                       // код нуля вольт
+    int groundY = kWaveH / 2;               // и его строка
+    int rowQ4(int codeQ4) const {
+        return groundY * 16 - int((int64_t(codeQ4 - ground * 16) * pxPerCodeQ12) >> 12);
+    }
+};
+
+struct Horizontal { uint64_t sppQ16 = 65536; int trigX = kWaveW / 2; };
+
+// Плавная кривая через соседние точки, позиция Q16, результат код × 16.
+int curveAt(const Record& r, int64_t posQ16);
+
+// С какой плотности точек (на пиксель, Q16) хватает одной записи.
+constexpr uint64_t kDwellFrom = 8 << 16;
+
+// Прозрачность луча 0..32 для столбца x по одной записи. false: данных нет.
+bool dwellColumn(const Record& r, const Horizontal& h, const Vertical& v, int x, uint8_t alpha[kWaveH]);
+
+class Phosphor {
+public:
+    static constexpr uint32_t kBytes = kWaveW * kWaveH / 2;
+    void clear();
+    bool empty() const { return max_ == 0; }
+    void add(const Record& r, const Horizontal& h, const Vertical& v);
+    void fade();                            // всем минус один уровень
+    int level(int x, int row) const {
+        const uint8_t b = hal::store()[x * (kWaveH / 2) + row / 2];
+        return row & 1 ? b >> 4 : b & 15;
+    }
+    void alphas(uint8_t table[16]) const;   // уровень -> прозрачность, самый яркий всегда 32
+
+private:
+    void halve();
+    int max_ = 0;
+    uint32_t random_ = 1;
+};
+static_assert(Phosphor::kBytes <= hal::kArenaBytes - hal::kSmallRing * 2);
+
+}  // namespace dso

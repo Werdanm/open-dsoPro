@@ -1,0 +1,18 @@
+#!/bin/sh
+# Собирает и запускает все тесты параллельно, по четыре процесса. Запуск из корня: sh tools/run_tests.sh
+# Код возврата: 0, только если прошло всё.
+T=.pio/build/tests/program.exe
+PIO=$(command -v pio || echo "$HOME/.platformio/penv/Scripts/pio.exe")
+"$PIO" run -s -e tests -e sim || { echo "BUILD FAILED"; exit 1; }
+D=$(mktemp -d) || exit 1
+trap 'rm -rf "$D"' EXIT
+python tools/check_scope.py > "$D/scope" 2>&1 &
+SCOPE=$!
+BAD=0
+grep -oE '\{"[a-zA-Z0-9]+", [a-zA-Z0-9]+\}' src/tests/main.cpp | cut -d'"' -f2 |
+    xargs -P 4 -I{} sh -c 'o=$(timeout 50 '$T' {} 2>&1); c=$?; [ $c -ne 0 ] && o="$o
+CRASH-OR-FAIL {} (exit $c)"; echo "$o" | grep -vE "^[0-9]+ checks, 0 failures"; [ $c -eq 0 ]' > "$D/tests" || BAD=1
+sort "$D/tests" | uniq -c | sort -k2
+wait $SCOPE || BAD=1
+sed "s/^AssertionError/FAIL scope.py/" "$D/scope"
+exit $BAD

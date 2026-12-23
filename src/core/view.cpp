@@ -1,0 +1,209 @@
+#include "core/view.hpp"
+
+#include <algorithm>
+
+#include "core/hal.hpp"
+
+namespace dso {
+namespace {
+// Столбец, соединённый с соседом слева, чтобы крутой фронт не рвался.
+bool joined(const View& v, int x, Column& c) {
+    c = v.col[x];
+    if (c.lo > c.hi) return false;
+    if (x > 0 && v.col[x - 1].lo <= v.col[x - 1].hi) {
+        const Column p = v.col[x - 1];
+        c.lo = std::min(c.lo, p.hi);
+        c.hi = std::max(c.hi, p.lo);
+    }
+    return true;
+}
+constexpr int kPen = 13;                                  // половина толщины луча, 1/16 пикселя
+}  // namespace
+
+uint32_t isqrt(uint64_t v) {
+    uint64_t r = 0, bit = 1ull << 62;
+    while (bit > v) bit >>= 2;
+    for (; bit; bit >>= 2) {
+        if (v >= r + bit) { v -= r + bit; r = (r >> 1) + bit; } else r >>= 1;
+    }
+    return uint32_t(r);
+}
+
+void View::build(const Record& r, uint64_t sppQ16, int trigX, Acquisition* feed) {
+    const int64_t last = int64_t(r.length) - 1;
+    for (int x = 0; x < kWaveW; ++x) {
+        hal::spent(uint32_t(sppQ16 >> 16) * 15 + 70);
+        if (feed && x % 32 == 0) feed->poll();
+        const int64_t a = r.trigQ16 + int64_t(x - trigX) * int64_t(sppQ16);
+        const int64_t b = a + int64_t(sppQ16);
+        const int64_t i0 = a >> 16, i1 = (b + 0xFFFF) >> 16;
+        if (i0 < 0 || i1 > last) { col[x] = {1, 0}; continue; }
+        int lo, hi;
+        if (sppQ16 >= 65536 || r.store == Store::Peak) {
+            lo = 255 * 16; hi = 0;
+            for (int64_t i = i0; i <= i1; ++i) {
+                int p, q;
+                r.span(uint32_t(i), p, q);
+                lo = std::min(lo, p);
+                hi = std::max(hi, q);
+            }
+        } else {                                          // точек меньше, чем пикселей
+            const int u = curveAt(r, a), v = curveAt(r, b);
+            lo = std::min(u, v);
+            hi = std::max(u, v);
+        }
+        col[x] = {uint16_t(lo), uint16_t(hi)};
+    }
+}
+
+Measurement measure(const Record& r, int64_t from, int64_t to, Acquisition* feed, bool frequency) {
+    Measurement m;
+    const uint32_t i0 = uint32_t(std::clamp<int64_t>(from, 0, r.length));
+    const uint32_t i1 = uint32_t(std::clamp<int64_t>(to, i0, r.length));
+    const uint32_t n = i1 - i0;
+    if (n < 8) return m;
+    auto breathe = [&](uint32_t i) {
+        if (i % 1024) return;
+        hal::spent(1024 * 20);
+        if (feed) feed->poll();
+    };
+    int lo = 255 * 16, hi = 0;
+    uint32_t sum = 0;                                     // 24576 × 4080 помещается в 32 бита
+    uint64_t sq = 0;
+    const bool pairs = r.store == Store::Peak;
+    for (uint32_t i = i0; i < i1; ++i) {
+        int p, q;
+        breathe(i);
+        r.span(i, p, q);
+        lo = std::min(lo, p);
+        hi = std::max(hi, q);
+        sum += uint32_t(p + q) / 2;
+        sq += pairs ? uint32_t(p * p + q * q) / 2 : uint32_t(p * p);
+    }
+    m.valid = true;
+    m.minQ4 = uint16_t(lo);
+    m.maxQ4 = uint16_t(hi);
+    m.min = uint8_t(lo / 16);
+    m.max = uint8_t((hi + 15) / 16);
+    m.meanQ8 = uint32_t(uint64_t(sum) * 16 / n);
+    m.meanSqQ8 = sq / n;
+    if (!frequency || hi - lo < 8 * 16 || r.lost) return m;
+
+    // Частота: от первого до последнего подъёма через середину, с гистерезисом 1/4 размаха.
+    const int mid = (lo + hi) / 2, low = mid - (hi - lo) / 4;
+    bool armed = false;
+    uint32_t edges = 0;
+    int64_t firstQ8 = 0, lastQ8 = 0, upQ8 = 0, downQ8 = 0, highQ8 = 0, highAtLast = 0;
+    bool high = false;
+    int prev = r.q4(i0);
+    for (uint32_t i = i0 + 1; i < i1; ++i) {
+        breathe(i);
+        const int c = r.q4(i);
+        if (c <= low) armed = true;
+        if (prev >= mid && c < mid) downQ8 = (int64_t(i - 1) << 8) + ((prev - mid) << 8) / (prev - c);
+        if (armed && c >= mid) {
+            armed = false;
+            const int64_t t = (int64_t(i - 1) << 8) + (c > prev ? ((mid - prev) << 8) / (c - prev) : 0);
+            if (edges++ == 0) firstQ8 = t;
+            lastQ8 = upQ8 = t;
+            highAtLast = highQ8;
+            high = true;
+        } else if (high && c <= low) {                    // конец импульса: где он пересёк середину
+            high = false;
+            highQ8 += downQ8 - upQ8;
+        }
+        prev = c;
+    }
+    if (edges >= 2 && lastQ8 > firstQ8) {
+        const uint64_t span = uint64_t(lastQ8 - firstQ8);
+        m.periodic = true;
+        const uint64_t cyc = span * r.period;             // Q8
+        const uint64_t num = uint64_t(edges - 1) * hal::kCpuHz * 256;
+        m.freqMilliHz = num / cyc * 1000 + num % cyc * 1000 / cyc;
+        m.dutyPermille = uint16_t(std::min<uint64_t>(1000, (uint64_t(highAtLast) * 1000 + span / 2) / span));
+    }
+    return m;
+}
+
+void drawField(const Scene& s, int from, int to) {
+    const Theme& t = *s.theme;
+    uint16_t plot[kPlotH];
+    uint8_t alpha[kWaveH], levels[16];
+    if (s.map) s.map->alphas(levels);
+    for (int sx = from; sx < to; ++sx) {
+        hal::spent(3000);
+        const int x = sx - kFieldX;
+        uint16_t* buf = plot + 1;                         // строка 0 поля
+        if (x < 0 || x >= kWaveW) {
+            const bool frame = x == -1 || x == kWaveW;
+            std::fill(plot, plot + kPlotH, frame ? t.frame : t.bar);
+            // Метки: слева ноль вольт, справа уровень триггера. Остриём к полю.
+            const bool left = x < 0;
+            const int tip = left ? -2 - x : x - kWaveW - 1;       // 0 у рамки, 7 у края экрана
+            const int row = std::clamp(left ? s.groundY : s.levelY, 0, kWaveH - 1);
+            const int half = std::min(tip, 5);
+            const uint16_t color = left ? (s.positionActive ? t.focus : t.ground) : (s.levelActive ? t.focus : t.trigger);
+            if (tip >= 0 && tip < 8)
+                for (int d = -half; d <= half; ++d)
+                    if (row + d >= -1 && row + d <= kWaveH) buf[row + d] = color;
+        } else {
+            std::fill(plot, plot + kPlotH, t.bg);
+            plot[0] = plot[kPlotH - 1] = t.frame;
+            if (s.grid != Grid::Off) {
+                const bool axis = x == kWaveW / 2;
+                const bool nearAxis = x >= kWaveW / 2 - 2 && x <= kWaveW / 2 + 2;
+                if (s.grid == Grid::Full) {
+                    if (x % kDivX == 0) for (int r = 5; r < kWaveH; r += 5) buf[r] = t.grid;
+                    if (x % 6 == 0) for (int r = kDivY; r < kWaveH; r += kDivY) buf[r] = t.grid;
+                }
+                if (axis) for (int r = 0; r < kWaveH; ++r) buf[r] = t.axis;
+                if (nearAxis) for (int r = 5; r < kWaveH; r += 5) buf[r] = t.axis;
+                buf[kWaveH / 2] = t.axis;
+                if (x % 6 == 0) for (int d = -2; d <= 2; ++d) buf[kWaveH / 2 + d] = t.axis;
+            }
+            if (s.levelY >= 0 && s.levelY < kWaveH && x % 6 < 3)
+                buf[s.levelY] = blend(buf[s.levelY], t.trigger, s.levelActive ? kOpaque : 18);
+            if (s.trigX >= 0 && s.trigX < kWaveW) {
+                if (x == s.trigX) for (int r = 0; r < kWaveH; r += 2) buf[r] = blend(buf[r], t.trigger, 14);
+                const int off = x > s.trigX ? x - s.trigX : s.trigX - x;
+                for (int r = 0; r < 7 - off; ++r) buf[r] = s.positionActive ? t.focus : t.trigger;
+            }
+            Column c;
+            if (s.map) {
+                hal::spent(1500);
+                for (int r = 0; r < kWaveH; ++r)
+                    if (const int l = s.map->level(x, r)) buf[r] = blend(buf[r], t.trace, levels[l]);
+            } else if (s.dwell) {
+                if (dwellColumn(*s.dwell, s.time, s, x, alpha))
+                    for (int r = 0; r < kWaveH; ++r) if (alpha[r]) buf[r] = blend(buf[r], t.trace, alpha[r]);
+            } else if (s.view && joined(*s.view, x, c)) {
+                const uint16_t color = s.dimmed ? t.traceDim : t.trace;
+                const int top = s.rowQ4(c.hi) - kPen + 8, bottom = s.rowQ4(c.lo) + kPen + 8;
+                const int r0 = std::clamp(top >> 4, 0, kWaveH - 1), r1 = std::clamp((bottom - 1) >> 4, 0, kWaveH - 1);
+                if (bottom > 0 && top < kWaveH * 16)
+                    for (int r = r0; r <= r1; ++r) {      // края луча сглажены по доле пикселя
+                        const int cover = std::min(bottom, r * 16 + 16) - std::max(top, r * 16);
+                        buf[r] = blend(buf[r], color, std::clamp(cover, 0, 16) * 2);
+                    }
+            }
+            if (s.cursors) {
+                for (int k = 0; k < 2; ++k) {
+                    if (x == s.cursorX[k])
+                        for (int r = 0; r < kWaveH; ++r) if (s.cursorActive == k || r % 4 < 2) buf[r] = t.cursor;
+                    if (s.cursorActive == k + 2 || x % 4 < 2) buf[s.cursorY[k]] = t.cursor;
+                }
+            }
+        }
+        for (int i = 0; i < s.texts; ++i) {
+            const TextItem& it = s.text[i];
+            if (sx < it.x - 1 || sx > it.x + textW(it.text, it.font)) continue;
+            // Слегка приглушаем то, что под текстом: показания читаются и поверх луча.
+            const int y0 = it.y - kPlotY;
+            for (int r = std::max(y0, 0); r < std::min(y0 + fontH(it.font), kPlotH); ++r) plot[r] = blend(plot[r], t.bg, 17);
+            textColumn(plot, kPlotY, kPlotH, sx, it);
+        }
+        hal::blit(sx, kPlotY, 1, kPlotH, plot);
+    }
+}
+
+}  // namespace dso

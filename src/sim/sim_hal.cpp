@@ -1,0 +1,230 @@
+// Модель платы. Время виртуальное: его двигают только вызовы hal, поэтому прогон повторяем
+// до бита и не зависит от скорости ПК.
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+
+#include "core/adc_code.hpp"
+#include "core/hal.hpp"
+#include "core/remote.hpp"
+#include "core/scales.hpp"
+#include "sim/sim.hpp"
+
+namespace {
+uint64_t clk = 0;
+bool running = false, burstMode = false, coupledAc = false;
+uint32_t per = 120, lost = 0, size = hal::kRingSize;
+uint64_t startClk = 0, asked = 0, written = 0;
+int gain = 0, ground = 128;
+double acMean = 0;
+uint32_t rng = 1;
+std::function<double(double)> input = [](double) { return 0.0; };
+
+double gauss() {                       // сумма равномерных, достаточно для шума
+    double s = 0;
+    for (int i = 0; i < 4; ++i) {
+        rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5;
+        s += double(rng) / 4294967296.0;
+    }
+    return (s - 2.0) * 1.732;
+}
+
+void pump() {                          // «DMA»: дописать всё, что должно было случиться
+    if (!running) return;
+    const uint64_t due = (clk - startClk) / per;
+    while (asked < due) {
+        const double t = double(startClk + asked * per) / hal::kCpuHz;
+        double v = input(t);
+        if (coupledAc) v -= acMean;
+        double c = ground + sim::offsetCodes + v * 1e6 / dso::kUvPerCode[gain];
+        if (sim::noiseCodes > 0) c += gauss() * sim::noiseCodes;
+        ++asked;
+        if (sim::loseEvery && asked % sim::loseEvery == 0) { ++lost; continue; }
+        const uint8_t code = uint8_t(std::clamp(int(std::lround(c)), 0, 255));
+        hal::ring[written++ & (size - 1)] = uint16_t(dso::encodeRaw(code) | 0x10);   // PC4 = 1
+        if (burstMode && written == size) { running = false; return; }
+    }
+}
+}  // namespace
+
+namespace hal {
+alignas(4) uint16_t ring[kArenaBytes / 2];
+
+uint64_t now() { clk += 20; return clk; }
+void spent(uint32_t c) { sim::advance(c); }
+void idle() { sim::advance(kCpuHz / 1000); if (sim::onIdle) sim::onIdle(); }
+uint32_t flashId() { return 0xEF4010; }                      // 64 КБ с узнаваемым узором
+void flashRead(uint32_t a, uint8_t* to, uint32_t n) { for (uint32_t i = 0; i < n; ++i) to[i] = uint8_t((a + i) * 7 + ((a + i) >> 8)); }
+void samplerStart(uint32_t period, bool burst, uint32_t n) {
+    pump();
+    size = n;
+    clk += 400;
+    per = period; burstMode = burst;
+    startClk = clk; asked = written = 0; lost = 0;
+    running = true;
+    if (burst && period == kCpuPeriod) sim::advance(uint64_t(n) * period);   // процессор занят чтением
+}
+void samplerStop() { pump(); running = false; }
+bool samplerRunning() { sim::advance(200); return running; }
+uint64_t samplerWritten() { sim::advance(60); return written; }
+uint32_t samplerLost() { return lost; }
+
+void setGain(int g) { pump(); gain = g; }
+void setGroundCode(int c) { pump(); ground = c; }
+void setAcCoupling(bool ac) {
+    pump();
+    coupledAc = ac;
+    acMean = 0;
+    for (int i = 0; i < 20000; ++i) acMean += input(i * 5e-6) / 20000;   // среднее за 100 мс
+}
+
+void blit(int x, int y, int w, int h, const uint16_t* px) {
+    if (x < 0 || y < 0 || x + w > sim::kW || y + h > sim::kH) ++sim::offScreen;
+    for (int r = 0; r < h; ++r)
+        for (int c = 0; c < w; ++c)
+            if (x + c >= 0 && x + c < sim::kW && y + r >= 0 && y + r < sim::kH)
+                sim::screen[(y + r) * sim::kW + x + c] = px[r * w + c];
+    sim::advance(uint64_t(w) * h * 24 + 150);
+    if (remote::mirroring) remote::sendPixels(x, y, w, h, px);
+}
+void fill(int x, int y, int w, int h, uint16_t color) {
+    for (int r = std::max(y, 0); r < std::min(y + h, sim::kH); ++r)
+        for (int c = std::max(x, 0); c < std::min(x + w, sim::kW); ++c) sim::screen[r * sim::kW + c] = color;
+    sim::advance(uint64_t(w) * h * 18 + 150);
+    if (remote::mirroring) remote::sendFill(x, y, w, h, color);
+}
+uint16_t keys() { return uint16_t(sim::keysDown | remote::keys()); }
+int batteryLevel() { return 3; }
+bool charging() { return false; }
+void selfTest() {                                            // на ПК проверять нечего, но память портим, как dmaTest на плате
+    samplerStop();
+    for (uint32_t i = 0; i < kRingSize; ++i) ring[i] = uint16_t(dso::encodeRaw(uint8_t(128 + i % 3)) | 0x10);
+    fill(0, 0, sim::kW, sim::kH, 0);
+    sim::advance(kCpuHz);
+}
+}  // namespace hal
+
+namespace sim {
+uint16_t screen[kW * kH];
+uint16_t keysDown = 0;
+double noiseCodes = 0.7, offsetCodes = 0;
+uint32_t loseEvery = 0, offScreen = 0;
+std::function<void()> onIdle;
+
+void advance(uint64_t c) { clk += c; pump(); }
+
+void reset() {
+    clk = 0; running = false; lost = 0; asked = written = 0;
+    gain = 0; ground = 128; coupledAc = false; keysDown = 0; loseEvery = 0; noiseCodes = 0.7; offsetCodes = 0; rng = 1;
+    std::fill(std::begin(hal::ring), std::end(hal::ring), uint16_t(0));
+}
+void setSignal(std::function<double(double)> f) { pump(); input = std::move(f); }
+
+namespace {
+double frac(double x) { return x - std::floor(x); }
+// Фронт конечной длительности: 0..1 за время rise.
+double edge(double t, double rise) { return std::clamp(t / rise, 0.0, 1.0); }
+
+double uart(double t) {                          // 115200 8N1, «OK\r\n» пачками раз в 5 мс
+    static const char msg[] = "OK\r\n";
+    const double bit = 1.0 / 115200;
+    const int n = int(frac(t / 5e-3) * 5e-3 / bit);
+    if (n >= 40) return 3.3;
+    const int pos = n % 10;
+    const bool hi = pos == 0 ? false : pos == 9 ? true : (msg[n / 10] >> (pos - 1)) & 1;
+    return hi ? 3.3 : 0.05;
+}
+double onewire(double t) {                       // сброс, ответ датчика, затем SKIP ROM (0xCC)
+    double us = frac(t / 10e-3) * 10e3;
+    if (us < 480) return 0.1;
+    us -= 480;
+    if (us >= 30 && us < 150) return 0.15;       // присутствие
+    us -= 480;
+    if (us < 0 || us >= 8 * 70) return 5.0;
+    const int i = int(us / 70);
+    return us - i * 70 < ((0xCC >> i) & 1 ? 6 : 60) ? 0.1 : 5.0;
+}
+double bmc(double t) {                           // линия CC: преамбула PD 300 кбит/с раз в 4 мс
+    const double half = 1.0 / 600e3;
+    const double local = frac(t / 4e-3) * 4e-3;
+    const int h = int(local / half);
+    if (h >= 128) return 0.0;
+    // 0101...: переход в начале каждого бита, у единицы ещё и в середине.
+    const int bit = h / 2, second = h & 1;
+    const int transitions = bit / 2 * 3 + (bit & 1 ? 1 : 0) + 1 + ((bit & 1) && second ? 1 : 0);
+    const double k = edge(local - h * half, 400e-9);
+    const bool flips = !second || (bit & 1);
+    const double to = transitions & 1 ? 1.12 : 0.0;
+    return flips ? to * k + (1.12 - to) * (1 - k) : to;
+}
+}  // namespace
+
+const std::vector<Signal>& signals() {
+    static const std::vector<Signal> list = {
+        {"sine", "Sine 1 kHz 4 Vpp", [](double t) { return 2 * std::sin(6.283185307 * 1000 * t); }},
+        {"sine1m", "Sine 1 MHz 2 Vpp", [](double t) { return std::sin(6.283185307 * 1e6 * t); }},
+        {"square", "Square 20 kHz 30% 3.3 V", [](double t) { return frac(t * 20e3) < 0.3 ? 3.3 : 0.0; }},
+        {"glitch", "Rare 2 us pulse, 3 per second", [](double t) { return frac(t * 3) * (1.0 / 3) < 2e-6 ? 3.0 : 0.0; }},
+        {"runt", "10 kHz, every 50th pulse is short", [](double t) {
+             const double n = t * 10e3;
+             return frac(n) < (int64_t(n) % 50 == 7 ? 0.05 : 0.5) ? 3.3 : 0.0; }},
+        {"uart", "UART 115200 'OK'", uart},
+        {"onewire", "1-Wire reset + 0xCC", onewire},
+        {"pd", "USB PD preamble (CC, BMC)", bmc},
+        {"slow", "Sine 0.5 Hz 3 Vpp", [](double t) { return 1.5 * std::sin(3.14159265 * t); }},
+        {"dc", "DC 1.0 V", [](double) { return 1.0; }},
+    };
+    return list;
+}
+bool select(const std::string& name) {
+    for (const auto& s : signals())
+        if (s.name == name) { setSignal(s.volts); return true; }
+    return false;
+}
+
+bool savePng(const std::string& path) {          // PNG без сжатия, чтобы не тянуть zlib
+    std::vector<uint8_t> raw;
+    for (int y = 0; y < kH; ++y) {
+        raw.push_back(0);
+        for (int x = 0; x < kW; ++x) {
+            const uint16_t p = screen[y * kW + x];
+            const int r = p >> 11, g = p >> 5 & 63, b = p & 31;
+            raw.push_back(uint8_t(r << 3 | r >> 2));
+            raw.push_back(uint8_t(g << 2 | g >> 4));
+            raw.push_back(uint8_t(b << 3 | b >> 2));
+        }
+    }
+    auto be = [](std::vector<uint8_t>& v, uint32_t x) { for (int s = 24; s >= 0; s -= 8) v.push_back(uint8_t(x >> s)); };
+    std::vector<uint8_t> z = {0x78, 0x01};
+    uint32_t a = 1, b = 0;
+    for (uint8_t c : raw) { a = (a + c) % 65521; b = (b + a) % 65521; }
+    for (size_t i = 0; i < raw.size(); i += 65535) {
+        const uint16_t n = uint16_t(std::min<size_t>(65535, raw.size() - i));
+        z.push_back(i + n == raw.size());
+        for (uint16_t v : {n, uint16_t(~n)}) { z.push_back(uint8_t(v)); z.push_back(uint8_t(v >> 8)); }
+        z.insert(z.end(), raw.begin() + long(i), raw.begin() + long(i) + n);
+    }
+    be(z, b << 16 | a);
+    std::vector<uint8_t> out = {0x89, 'P', 'N', 'G', 13, 10, 26, 10};
+    auto chunk = [&](const char* type, const std::vector<uint8_t>& d) {
+        be(out, uint32_t(d.size()));
+        const size_t from = out.size();
+        out.insert(out.end(), type, type + 4);
+        out.insert(out.end(), d.begin(), d.end());
+        uint32_t crc = ~0u;
+        for (size_t i = from; i < out.size(); ++i) {
+            crc ^= out[i];
+            for (int k = 0; k < 8; ++k) crc = crc >> 1 ^ (crc & 1 ? 0xEDB88320u : 0);
+        }
+        be(out, ~crc);
+    };
+    std::vector<uint8_t> h;
+    be(h, kW); be(h, kH);
+    h.insert(h.end(), {8, 2, 0, 0, 0});
+    chunk("IHDR", h); chunk("IDAT", z); chunk("IEND", {});
+    FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) return false;
+    const bool ok = std::fwrite(out.data(), 1, out.size(), f) == out.size();
+    return std::fclose(f) == 0 && ok;
+}
+}  // namespace sim

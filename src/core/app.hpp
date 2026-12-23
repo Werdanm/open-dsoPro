@@ -1,0 +1,184 @@
+// Прибор целиком: кнопки, настройки, захват, экран. Одинаков на плате и в симуляторе.
+#pragma once
+#include <cstdint>
+
+#include "core/acquisition.hpp"
+#include "core/menu.hpp"
+#include "core/remote.hpp"
+#include "core/view.hpp"
+
+namespace dso {
+
+// Коды кнопок стока; раскладка 4×3 и надписи сверены с фотографией корпуса.
+enum Key : uint8_t {
+    KeyCoupling = 1, KeyUp = 2, KeyMenu = 3, KeyRun = 4,
+    KeyLeft = 5, KeyOk = 6, KeyRight = 7, KeyAuto = 8,
+    KeyProbe = 9, KeyDown = 10, KeyTrig = 11, KeyHalf = 12
+};
+
+enum class Focus : uint8_t { Scale, Position, Level, Cursor };
+
+class App {
+public:
+    // minPeriod: самая быстрая выборка, которую DMA проходит без потерь (измеряется при старте).
+    // drawSafe: с этого периода DMA не теряет отсчёты, даже пока рисуется экран.
+    void begin(uint32_t minPeriod, uint32_t scanCost, uint32_t drawSafe, bool cpu20 = false, uint32_t livePeriod = 0);
+    void tick();
+    void press(Key k, bool repeat = false);
+    void longPress(Key k);
+
+    void requestShot() { shotAt_ = hal::now() | 1; }   // снимок экрана для ПК
+    void report(remote::Text& t) const;     // состояние словами «имя=число»
+
+    const Acquisition& acquisition() const { return acq_; }
+    const Measurement& measurement() const { return meas_; }
+    const Record& shown() const { return last_; }
+    const Settings& settings() const { return set_; }
+    const Menu& menu() const { return menu_; }
+    bool running() const { return running_; }
+    bool inMemory() const { return recLive_; }
+    bool drawing() const { return dirty_ || fieldDirty_ || drawX_ < fieldEnd(); }
+    const View& view() const { return view_; }
+    TrigMode mode() const { return mode_; }
+    const Scene& scene() const { return scene_; }
+    const Phosphor& phosphor() const { return phosphor_; }
+    Focus focus() const { return focus_; }
+    int timebase() const { return tb_; }
+    int range() const { return range_; }
+    int trigX() const { return trigX_; }
+    int zeroTrim(int gain) const { return trim_[gain]; }
+    int64_t toUv(int codeQ8) const {        // напряжение на щупе
+        return (int64_t(codeQ8) - recGround_ * 256) * recUv_ / 256;
+    }
+    int64_t levelUv() const { return levelUv_; }
+    int watchShown() const { return watchShown_; }
+    static constexpr int kBlind = -2;       // вместо доли: импульсный триггер сработать не может
+
+private:
+    enum class Auto : uint8_t { Off, Fast, Slow, Time, Zero };
+    enum Part : uint32_t {
+        PState = 1, PTime = 2, PMemory = 4, PVolt = 8, PBattery = 16,
+        PMode = 32, PProbe = 64, PCoupling = 128, PTrigger = 256,
+        PMenu0 = 512, PBars = 511, PMenuAll = 0x3FF << 9
+    };
+
+    void restart();
+    void run();
+    void stop();
+    void held();                            // запись остановлена и лежит в буфере
+    void applyFrontEnd();
+    void pollKeys();
+    void onRecord();
+    void accumulate();
+    void setScale();
+    SamplePlan plan() const;
+    bool measureDue() const;
+    void autosetStep();
+    void zeroStep();
+    void rebuild();
+    void settingChanged(bool viewMoved);
+    void setMode(TrigMode m);
+    void selfTest();
+    int clampPan(int64_t x) const;
+    void steer(Key k, bool repeat);
+    void menuKey(Key k);
+    void menuAction(MenuItem item, int dir);
+    void toast(const char* s);
+    void updateWatch(uint64_t t);
+
+    void startDrawing();
+    bool drawStep();
+    void drawColumns();
+    void drawMemory();
+    void drawBattery();
+    void redrawAll();
+    bool shotDue(uint64_t t) const;
+    void sendShot();
+    int fieldEnd() const;
+    const Theme& theme() const { return set_.light ? kLight : kDark; }
+    void drawPart(uint32_t part);
+    void drawMenuRow(int row);
+    void showCapture(uint32_t period, uint64_t cycles);
+    void layoutText();
+    const char* stateLabel(uint16_t& color) const;
+    void menuValue(MenuItem item, char* out) const;
+
+    uint64_t spp() const { return last_.period ? (windowCycles(tb_) << 16) / kWaveW / last_.period : 65536; }
+    bool rolling() const { return acq_.state() == Acquisition::State::Roll; }
+    int groundCode() const;
+    int zeroCode() const { return groundCode() + trim_[kRanges[range_].gain]; }
+    int levelCode() const;
+    int32_t uvPerCode(int gain) const { return (x10_ ? kUvPerCodeX10 : kUvPerCode)[gain]; }
+    int32_t uvPerCode() const { return uvPerCode(kRanges[range_].gain); }
+    int32_t uvPerDiv(int range) const { return x10_ ? kRanges[range].uvPerDivX10 : kRanges[range].uvPerDiv; }
+    int32_t uvPerDiv() const { return uvPerDiv(range_); }
+    void markRecord();                      // запомнить масштаб снятой записи
+    void toggleProbe();
+    int levelY() const;
+
+    Acquisition acq_;
+    View view_;
+    Phosphor phosphor_;
+    bool mapOn_ = false;                    // яркость копится в карте
+    bool mapShown_ = false;                 // карта соответствует экрану
+    Measurement meas_;
+    Record last_;
+    Settings set_;
+    Menu menu_;
+
+    uint32_t minPeriod_ = 12, packFrom_ = 48, drawSafe_ = 120;
+    int tb_ = 11, range_ = 3;               // 1 мс/дел, 1 В/дел
+    int64_t levelUv_ = 0;                   // на щупе
+    int groundPx_ = 0;                      // сдвиг нуля вверх от середины экрана
+    int trigX_ = kWaveW / 2, runTrigX_ = kWaveW / 2;
+    TrigMode mode_ = TrigMode::Auto;
+    bool ac_ = false, x10_ = false;
+    int8_t trim_[5] = {};                   // поправка нуля по ступеням, коды АЦП
+
+    // Масштаб, с которым снята показанная запись.
+    int32_t recUv_ = kUvPerCode[2];
+    int recGain_ = 2;
+    int recGround_ = 128;
+    bool recLive_ = false;
+    bool dimmed_ = false;                   // в записи потеряны отсчёты
+
+    Focus focus_ = Focus::Scale;
+    int curX_[2] = {90, 210}, curY_[2] = {60, 140}, cursor_ = 0;
+    bool cursors_ = false;
+
+    bool running_ = true, stopping_ = false;
+    bool pending_ = false;                  // настройки сменились, перезапустить захват
+    bool fast_ = false;                     // при рисовании DMA может терять отсчёты
+    bool startAfterDraw_ = false;
+    int drawX_ = 320;
+    bool fieldDirty_ = false, textDirty_ = true;
+    bool remeasure_ = true;                 // измерения сняты в прежнем масштабе
+    uint32_t dirty_ = PBars;
+    const char* label_ = "";
+    uint64_t lastKeys_ = 0, lastRoll_ = 0, lastRead_ = 0, lastTrig_ = 0, toastUntil_ = 0, stopAt_ = 0, lastFrame_ = 0, lastFade_ = 0, lastBattery_ = 0, pressedAt_ = 0, lastRepeat_ = 0;
+    uint16_t keys_ = 0;
+    bool longDone_ = false;
+    int battery_ = -2;
+    const char* toast_ = nullptr;
+    int watchShown_ = -1;                   // доля времени наблюдения на экране, -1 = не показана, или kBlind
+    uint32_t minWidthNs_ = 0;               // условие «короче» невыполнимо, нужна ширина не меньше этой; 0 = всё в порядке
+    uint64_t watchAt_ = 0;
+    uint32_t capPeriod_ = 0;                // подпись внизу: тактов на выборку АЦП
+    uint64_t capUs_ = 0;                    // и длина всей записи
+    uint64_t shotAt_ = 0;                   // когда попросили снимок, 0 = не просили
+    bool cpu20_ = false;
+    uint32_t livePeriod_ = 0;
+
+    Auto auto_ = Auto::Off;
+    int64_t autoPpUv_ = 0;
+    int autoLo_ = 0, autoHi_ = 0;
+    int zeroGain_ = 0;
+    int8_t newTrim_[5] = {};
+
+    Scene scene_;
+    static constexpr int kTexts = 20;
+    TextItem items_[kTexts];
+    char pool_[kTexts][26];
+};
+
+}  // namespace dso

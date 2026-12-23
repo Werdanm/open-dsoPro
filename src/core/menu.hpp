@@ -1,0 +1,62 @@
+// Меню: что в нём есть и где стоит курсор. Рисует и применяет App.
+#pragma once
+#include <cstdint>
+
+#include "core/trigger.hpp"
+#include "core/view.hpp"
+
+namespace dso {
+
+enum MeasureBit : uint16_t {
+    MFreq = 1, MPeriod = 2, MDuty = 4, MVpp = 8, MRms = 16, MAvg = 32, MMax = 64, MMin = 128, MRate = 256
+};
+constexpr int kMeasureCount = 9, kMeasureShown = 6;
+
+struct Settings {
+    uint16_t measures = MFreq | MDuty | MVpp | MRms;
+    TrigType type = TrigType::Rise;
+    WidthCond cond = WidthCond::Shorter;
+    uint8_t width = 5;                      // номер в kWidths
+    uint8_t noise = 1;                      // номер в kNoise
+    uint8_t holdoff = 0;                    // номер в kHoldoffUs
+    bool light = false, phosphor = false;
+    bool fast20 = false;                    // 20 млн выборок и в Normal с Single, ценой пропусков
+    uint8_t persist = 1;                    // номер в kFadeMs
+    Acquire acquire = Acquire::Normal;
+    Grid grid = Grid::Full;
+};
+constexpr uint32_t kWidths[] = {200, 500, 1000, 2000, 5000, 10'000, 20'000, 50'000, 100'000,
+                                200'000, 500'000, 1'000'000, 2'000'000, 5'000'000, 10'000'000};
+constexpr int kWidthCount = int(sizeof kWidths / sizeof kWidths[0]);
+constexpr uint8_t kNoise[] = {2, 4, 10};
+constexpr uint32_t kHoldoffUs[] = {0, 100, 1000, 5000, 20'000, 100'000, 500'000};
+constexpr int kHoldoffCount = int(sizeof kHoldoffUs / sizeof kHoldoffUs[0]);
+
+constexpr uint16_t kFadeMs[] = {150, 1000, 0};   // раз в столько тускнеет карта; 0 = никогда
+
+enum class MenuPage : uint8_t { Closed, Root, Measure, Trigger, Display, System };
+enum class MenuItem : uint8_t {
+    None,
+    OpenMeasure, OpenTrigger, OpenDisplay, OpenSystem,
+    Freq, Period, Duty, Vpp, Rms, Avg, Max, Min, Rate,
+    Acquire,
+    Mode, Fast20, Type, Condition, Width, Noise, Holdoff,
+    Trace, Persist, Theme, Grid,
+    Zero, SelfTest, Version
+};
+
+struct Menu {
+    static constexpr int kRows = 10;        // заголовок и до девяти пунктов
+    MenuPage page = MenuPage::Closed;
+    int row = 0;
+
+    bool open() const { return page != MenuPage::Closed; }
+    int count() const;
+    MenuItem item(int i) const;
+    const char* title() const;
+    static const char* label(MenuItem i);
+    void go(MenuPage p, int at = 0) { page = p; row = at; }
+    void move(int d) { row = (row + d + count()) % count(); }
+};
+
+}  // namespace dso
