@@ -252,6 +252,12 @@ const std::vector<Signal>& signals() {
         {"onewire", "1-Wire reset + 0xCC", onewire},
         {"pd", "USB PD preamble (CC, BMC)", bmc},
         {"slow", "Sine 0.5 Hz 3 Vpp", [](double t) { return 1.5 * std::sin(3.14159265 * t); }},
+        {"noisy", "Sine 1 kHz 200 mVpp in noise", [](double t) {
+            static uint32_t x = 1;
+            double n = 0;
+            for (int i = 0; i < 4; ++i) { x = x * 1664525 + 1013904223; n += (x >> 16) / 65536.0 - 0.5; }
+            return 0.1 * std::sin(6.283185307 * 1000 * t) + 0.015 * n;
+        }},
         {"dc", "DC 1.0 V", [](double) { return 1.0; }},
     };
     return list;

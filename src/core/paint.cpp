@@ -14,7 +14,7 @@ const Theme kDark = {
     .focus = rgb(240, 170, 20), .focusText = rgb(20, 16, 4),
     .time = rgb(255, 224, 90), .volt = rgb(80, 214, 226), .trigger = rgb(255, 136, 40), .ground = rgb(80, 214, 226),
     .cursor = rgb(236, 110, 220), .run = rgb(28, 128, 224), .stop = rgb(206, 48, 44), .wait = rgb(150, 100, 20),
-    .bad = rgb(255, 84, 76)};
+    .bad = rgb(255, 84, 76), .ref = rgb(124, 160, 124)};
 
 const Theme kLight = {
     .bg = rgb(250, 251, 253), .grid = rgb(176, 184, 200), .axis = rgb(120, 130, 152), .frame = rgb(70, 96, 130),
@@ -23,7 +23,7 @@ const Theme kLight = {
     .focus = rgb(250, 180, 40), .focusText = rgb(20, 16, 4),
     .time = rgb(120, 78, 0), .volt = rgb(0, 96, 116), .trigger = rgb(214, 84, 0), .ground = rgb(0, 124, 148),
     .cursor = rgb(176, 30, 160), .run = rgb(44, 130, 220), .stop = rgb(206, 48, 44), .wait = rgb(170, 110, 10),
-    .bad = rgb(206, 24, 24)};
+    .bad = rgb(206, 24, 24), .ref = rgb(120, 168, 120)};
 
 int textW(const char* s, Font f) {
     int n = 0;

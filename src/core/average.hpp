@@ -1,0 +1,40 @@
+// Усреднение кадров: точки, стоящие на одном расстоянии от триггера, усредняются по многим захватам.
+// Повторяющийся сигнал остаётся, а шум и всё, что с триггером не связано, слабеет в корень из числа кадров.
+//
+// На медленной развёртке в столбце десятки выборок, а точек две: по ним одним быстрый сигнал пропал бы или
+// притворился медленным. Поэтому усредняем ещё наименьшее и наибольшее значение столбца. Насколько
+// шум раздвигает их сам, видно по тому, как они прыгают от кадра к кадру: у сигнала границы стоят на месте.
+// Где размах заметно больше, там внутри столбца есть сигнал, и рисуется полоса, а не линия.
+#pragma once
+#include <cstdint>
+
+#include "core/view.hpp"
+
+namespace dso {
+
+constexpr uint8_t kAverages[] = {0, 4, 16, 64};           // кадров; 0 = выключено
+
+class Average {
+public:
+    static constexpr int kPoints = 2 * kWaveW;            // по две на столбец
+    static constexpr uint32_t kBytes = (kPoints + 2 * kWaveW) * 2;   // точки и границы столбцов
+    void clear() { frames_ = noise_ = 0; }
+    int frames() const { return frames_; }                // сколько накоплено, не больше most
+    // Первые most кадров это честное среднее, дальше старые постепенно забываются.
+    void add(const Record& r, const Horizontal& h, int most);
+    void show(View& v);
+    void measure(Measurement& m, const View& v) const;    // напряжения по усреднённой кривой; v из show()
+
+private:
+    // Хвост общей памяти: его занимает только карта люминофора, а с ней усреднение не работает.
+    static uint16_t* point() { return hal::ring + (hal::kArenaBytes - kBytes) / 2; }   // коды × 256
+    static uint16_t* edges() { return point() + kPoints; }   // нижняя и верхняя граница столбца, тоже × 256
+    int frames_ = 0;
+    int noise_ = 0;                                       // среднее отклонение границы от своего среднего, код × 256
+    int samples_ = 0;                                     // выборок в столбце; 0 = не больше двух, границы не нужны
+    int bands_ = 0;                                       // столбцов, где нарисована полоса
+};
+static_assert(Average::kBytes <= hal::kArenaBytes - hal::kRingSize * 2 &&
+              Average::kBytes <= hal::kArenaBytes - hal::kSmallRing * 2 - hal::kStoreBytes);
+
+}  // namespace dso

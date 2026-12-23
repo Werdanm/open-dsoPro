@@ -142,6 +142,16 @@ SamplePlan App::plan() const {
                          cpu20_ && (!waits || set_.fast20), waits, livePeriod_});
 }
 
+// На пологом шумном сигнале обычного гистерезиса мало: триггер ловит и фронт, и спад, и среднее
+// сплющивается. Размах известен, поэтому берём его четверть, но так, чтобы сигнал до порога доставал.
+// Только в Auto: в Normal неудачный порог означал бы вечное ожидание.
+int App::hysteresis() const {
+    const int own = kNoise[set_.noise];
+    if (!averaging() || auto_ != Auto::Off || mode_ != TrigMode::Auto || remeasure_ || !meas_.valid || set_.type > TrigType::Fall) return own;
+    const int room = set_.type == TrigType::Rise ? levelCode() - meas_.min : meas_.max - levelCode();
+    return std::max(own, std::min((meas_.max - meas_.min) / 4, room / 2));
+}
+
 void App::restart() {
     const SamplePlan plan = this->plan();
     trigX_ = runTrigX_;
@@ -158,13 +168,14 @@ void App::restart() {
     c.holdoffCycles = kHoldoffUs[set_.holdoff] * hal::kCyclesPerUs;
     c.trigger.type = set_.type;
     c.trigger.level = uint8_t(levelCode());
-    c.trigger.hyst = kNoise[set_.noise];
+    c.trigger.hyst = uint8_t(hysteresis());
     c.trigger.cond = set_.cond;
     c.trigger.width = uint32_t(std::max<uint64_t>(1, uint64_t(kWidths[set_.width]) * hal::kCyclesPerUs / 1000 / plan.period));
     // Самый короткий видимый импульс длится одну выборку, поэтому «короче» начинается с двух.
     const bool blind = auto_ == Auto::Off && !c.roll && set_.type >= TrigType::PulseHigh &&
                        set_.cond == WidthCond::Shorter && c.trigger.width < 2;
     minWidthNs_ = blind ? (plan.period * 2000 + hal::kCyclesPerUs - 1) / hal::kCyclesPerUs : 0;
+    if (plan.map) average_.clear();                   // карта займёт его память
     if (plan.map && !mapOn_) phosphor_.clear();       // раньше здесь лежали отсчёты
     mapOn_ = plan.map;
     if (!mapOn_) mapShown_ = false;
@@ -196,6 +207,7 @@ void App::run() {
     running_ = true;
     stopping_ = false;
     trigX_ = runTrigX_;
+    average_.clear();
     applyFrontEnd();
     pending_ = remeasure_ = true;
     dirty_ |= PState | PMemory;
@@ -248,7 +260,11 @@ void App::rebuild() {
     if (recLive_) {
         const uint64_t s = spp();
         const int64_t from = last_.trigQ16 - int64_t(trigX_) * int64_t(s);
-        view_.build(last_, {s, trigX_, set_.curve});
+        // После STOP среднее есть только для того места записи, где его копили.
+        avgShown_ = average_.frames() && avgTb_ == tb_ && avgTrigX_ == trigX_;
+        if (avgShown_) average_.show(view_); else view_.build(last_, {s, trigX_, set_.curve});
+        viewTb_ = tb_;
+        viewTrigX_ = trigX_;
         if (!measureDue()) { dirty_ |= PMemory; fieldDirty_ = true; return; }   // цифры реже кадров
         meas_ = measure(last_, from >> 16, (from + int64_t(kWaveW * s)) >> 16, nullptr, !running_);
         // По всей записи частота точнее. После STOP важнее то, что выбрали на экране.
@@ -259,6 +275,7 @@ void App::rebuild() {
             meas_.periodPs = all.periodPs;
             meas_.dutyPermille = all.dutyPermille;
         }
+        if (avgShown_) average_.measure(meas_, view_);
         remeasure_ = false;
         measured();
     }
@@ -294,6 +311,26 @@ void App::accumulate() {
     mapShown_ = true;
 }
 
+// В Peak от выборок остались только крайние значения: усреднив их, мы стёрли бы короткие импульсы,
+// ради которых Peak и включают. В Single захват один.
+bool App::averaging() const {
+    return set_.average && !set_.phosphor && mode_ != TrigMode::Single && last_.store != Store::Peak;
+}
+
+bool App::addToAverage() {
+    const uint64_t t = hal::now();
+    if (last_.lost || !last_.triggered) {                 // как у люминофора: давно нет триггера, показываем как есть
+        if (average_.frames() && t - lastAvg_ < windowCycles(tb_) * 2 + 400 * kMs) return false;
+        average_.clear();
+        return true;
+    }
+    lastAvg_ = t;
+    average_.add(last_, {spp(), trigX_, set_.curve}, kAverages[set_.average]);
+    avgTb_ = tb_;
+    avgTrigX_ = trigX_;
+    return true;
+}
+
 void App::onRecord() {
     last_ = acq_.record();
     recLive_ = true;
@@ -305,13 +342,16 @@ void App::onRecord() {
     }
     markRecord();
     dimmed_ = last_.lost != 0;
-    if (mapOn_) {
-        accumulate();
+    bool fresh = true;
+    if (mapOn_) accumulate();
+    else if (auto_ == Auto::Off && averaging()) fresh = addToAverage();
+    else average_.clear();
+    if (mapOn_ || average_.frames()) {                    // кадры копим чаще, чем рисуем
         const bool keep = stopping_ || (mode_ == TrigMode::Single && last_.triggered);
         if (!keep && !dirty_ && !fieldDirty_ && !textDirty_ && !remeasure_ && hal::now() - lastFrame_ < kFrame) { restart(); return; }
         lastFrame_ = hal::now();
     }
-    rebuild();
+    if (fresh) rebuild();
     if (auto_ != Auto::Off) { autosetStep(); return; }
     startDrawing();
     if (stopping_ || (mode_ == TrigMode::Single && last_.triggered)) held();
@@ -415,7 +455,7 @@ void App::saveCal(const char* done, bool force) {
 // ---------------------------------------------------------------- кнопки
 
 void App::settingChanged(bool viewMoved) {
-    if (running_) pending_ = remeasure_ = true;
+    if (running_) { pending_ = remeasure_ = true; average_.clear(); }
     mapShown_ = false;
     if (mapOn_ && running_) phosphor_.clear();
     // Старая кривая в новом масштабе времени была бы неправдой. В Auto её тут же сменит новая.
@@ -528,6 +568,7 @@ void App::selfTest() {
     leaveFile();
     acq_.stop();
     recLive_ = false;
+    average_.clear();
     mapOn_ = mapShown_ = false;             // проверка DMA пишет поверх карты яркости
     drawX_ = 320;                           // недорисованный кадр брал данные оттуда же
     hal::selfTest();
@@ -714,7 +755,23 @@ void App::menuAction(MenuItem item, int dir) {
             if (recLive_) rebuild();                      // карту люминофора обновит accumulate()
             fieldDirty_ = true;
             return;
-        case I::Trace: set_.phosphor = !set_.phosphor; settingChanged(false); return;
+        case I::Trace: {                                  // обычный, люминофор, среднее 4, 16, 64
+            const int n = step(set_.phosphor ? 1 : set_.average ? 1 + set_.average : 0, d, 5);
+            set_.phosphor = n == 1;
+            set_.average = uint8_t(n > 1 ? n - 1 : 0);
+            average_.clear();
+            if (recLive_) rebuild();
+            settingChanged(false);
+            return;
+        }
+        case I::Reference:                                // захват, лента и ожидание идут дальше
+            if (ref_.on) { ref_.on = false; return; }
+            if (!ref_.take(view_)) { toast(tr("No trace yet", "Кривой ещё нет"_ru)); return; }
+            ref_.uv = recUv_;
+            ref_.ground = recGround_;
+            ref_.tb = viewTb_;
+            ref_.trigX = viewTrigX_;
+            return;
         case I::Persist: set_.persist = step(set_.persist, d, 3); settingChanged(false); return;
         case I::Acquire: set_.acquire = step(set_.acquire, d, 3); settingChanged(false); return;
         case I::Zero:
@@ -747,6 +804,7 @@ void App::menuAction(MenuItem item, int dir) {
         case I::Defaults:                                 // калибровку не трогает
             if (dir || (store_.disabled() && !confirm(item, eraseQuestion()))) return;
             store_.unlock();
+            ref_.on = false;
             leaveFile();
             menu_.go(MenuPage::Closed);
             {
@@ -806,7 +864,11 @@ void App::menuValue(MenuItem item, char* out) const {
         case I::Theme: put(out, set_.light ? tr("Light", "Светлая"_ru) : tr("Dark", "Тёмная"_ru)); break;
         case I::Grid: put(out, set_.grid == Grid::Full ? tr("Full", "Полная"_ru) : set_.grid == Grid::Axes ? tr("Axes", "Оси"_ru) : off); break;
         case I::Curve: put(out, set_.curve == Curve::Splines ? tr("Splines", "Сплайн"_ru) : set_.curve == Curve::Lines ? tr("Lines", "Прямые"_ru) : tr("Dots", "Точки"_ru)); break;
-        case I::Trace: put(out, set_.phosphor ? tr("Phosphor", "Люминофор"_ru) : tr("Normal", "Обычный"_ru)); break;
+        case I::Trace:
+            if (set_.average) si(put(out, tr("Average ", "Среднее "_ru)), kAverages[set_.average], 0, "");
+            else put(out, set_.phosphor ? tr("Phosphor", "Люминофор"_ru) : tr("Normal", "Обычный"_ru));
+            break;
+        case I::Reference: put(out, ref_.on ? tr("On", "Вкл"_ru) : off); break;
         case I::Persist: put(out, set_.persist == 0 ? tr("Short", "Быстрое"_ru) : set_.persist == 1 ? tr("Long", "Долгое"_ru) : tr("Hold", "Нет"_ru)); break;
         case I::Acquire: put(out, set_.acquire == Acquire::Normal ? tr("Normal", "Обычная"_ru) : set_.acquire == Acquire::Peak ? "Peak" : "HD"); break;
         case I::Volts: {
@@ -945,7 +1007,7 @@ __attribute__((noinline)) FileWriter::Error App::savePng(uint32_t number) {
         scratch = hal::store();
     } else if (last_.store == Store::Raw) {
         scratch = arena + hal::kRingSize * 2;
-        bytes = hal::kArenaBytes - hal::kRingSize * 2;
+        bytes = hal::kArenaBytes - hal::kRingSize * 2 - Average::kBytes;   // среднее ещё на экране
     }
     FileWriter w(fileKey(number, FileKind::Png));
     saveScreen(w, scratch, bytes, theme().bar, [](void* a, int y0, int y1) { static_cast<App*>(a)->drawRows(y0, y1); }, this);
@@ -1025,6 +1087,7 @@ void App::openFile(uint32_t key) {
     if (unsaved && !confirm(MenuItem::OpenFile, tr("OK again: lose record", "OK: запись пропадёт"_ru))) return;
     const bool wasRunning = running_;
     if (running_) { held(); recLive_ = false; }
+    average_.clear();                                     // файл ляжет в ту же память
     CaptureInfo c;
     bool spoiled;
     const Saved own = toSave();
@@ -1126,6 +1189,9 @@ void App::tick() {
             markRecord();
             dimmed_ = false;
             view_.build(last_, {spp(), kWaveW, set_.curve}, &acq_);
+            avgShown_ = false;
+            viewTb_ = tb_;
+            viewTrigX_ = kWaveW;
             if (measureDue()) { meas_ = measure(last_, 0, last_.length, &acq_); remeasure_ = false; measured(); }
             startDrawing();
         } else if (stopping_ && t > stopAt_) {
@@ -1240,6 +1306,8 @@ void App::report(remote::Text& t) const {
     t.add("battery_age_s", int64_t((hal::now() - lastBattery_) / hal::kCpuHz));
     t.add("battery_code", (batteryQ4_ + 8) >> 4);
     t.add("charging", charging_);
+    t.add("averaged", averaged());
+    t.add("reference", ref_.on);
     t.add("valid", meas_.valid);
     t.add("freq_mhz", meas_.periodic ? int64_t(meas_.freqMilliHz) : 0);   // миллигерцы
     t.add("duty_permille", meas_.dutyPermille);
@@ -1260,6 +1328,11 @@ void App::startDrawing() {
     s.dwell = set_.phosphor && !s.map && live && s.time.sppQ16 >= kDwellFrom ? &last_ : nullptr;
     s.grid = set_.grid;
     setScale();
+    s.ref = ref_.on && !(running_ && rolling()) ? &ref_ : nullptr;   // у ленты нет триггера, совместить не с чем
+    if (s.ref) {
+        s.refStep = ref_.step(tb_);
+        s.refScale = {int32_t(int64_t(ref_.uv) * kDivY * 4096 / uvPerDiv()), ref_.ground, s.groundY};
+    }
     s.levelY = levelY();
     s.trigX = running_ ? (rolling() ? -100 : runTrigX_) : std::clamp(trigX_, -100, kWaveW + 100);
     s.dimmed = dimmed_;
@@ -1525,6 +1598,12 @@ void App::layoutText() {
     else if (last_.length && last_.decim() > 1) {
         char* p = put(add(narrow ? kFieldX + 90 : 206, low, t.muted), last_.store == Store::Peak ? "Peak " : "HD ");
         si(p, hal::kCpuHz / last_.basePeriod, 0, "Sa/s");
+    }
+    if (averaged() > 1) {                                 // сколько кадров уже накоплено
+        char* const s = add(0, low - 15, t.muted);
+        char* e = si(put(s, tr("Avg ", "Усредн. "_ru)), averaged(), 0, "");
+        if (averaged() < kAverages[set_.average]) si(put(e, "/"), kAverages[set_.average], 0, "");
+        items_[n - 1].x = int16_t((narrow ? kFieldX + 146 : 304) - textW(s, Font::Small));
     }
     if (watchShown_ == kBlind && minWidthNs_) {
         char* const s = add(0, kFieldY + 148, t.bad, Font::Big);

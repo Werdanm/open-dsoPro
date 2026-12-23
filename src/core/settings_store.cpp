@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstring>
 
+#include "core/average.hpp"
 #include "core/crc.hpp"
 
 namespace dso {
@@ -20,7 +21,8 @@ void encode(const Saved& s, uint8_t* d) {
         uint8_t(t.measures), uint8_t(t.measures >> 8), uint8_t(t.type), uint8_t(t.cond), t.width, t.noise, t.holdoff,
         t.persist, uint8_t(t.acquire), uint8_t(t.grid), flags, uint8_t(s.tb), uint8_t(s.range), uint8_t(s.mode),
         uint8_t(s.groundPx), uint8_t(s.trigX), uint8_t(s.trigX >> 8),
-        uint8_t(s.levelUv), uint8_t(s.levelUv >> 8), uint8_t(s.levelUv >> 16), uint8_t(s.levelUv >> 24)};
+        uint8_t(s.levelUv), uint8_t(s.levelUv >> 8), uint8_t(s.levelUv >> 16), uint8_t(s.levelUv >> 24),
+        t.average};                                       // в записях прежних версий здесь 0
     static_assert(sizeof body <= kCrcAt - 4);
     std::memcpy(d + 4, body, sizeof body);
     const uint32_t c = crc32(d, kCrcAt);
@@ -49,6 +51,8 @@ bool decode(const uint8_t* d, Saved& out) {
     t.persist = p[7]; t.acquire = Acquire(p[8]); t.grid = Grid(p[9]);
     t.light = p[10] & 1; t.phosphor = p[10] & 2; t.fast20 = p[10] & 4; s.ac = p[10] & 8; s.x10 = p[10] & 16;
     if (p[13] > 2 || (p[10] >> 5 & 3) > 2) return false;
+    if (p[21] >= sizeof kAverages || (p[21] && t.phosphor)) return false;
+    t.average = p[21];
     t.curve = Curve(p[10] >> 5 & 3);
     t.russian = p[10] & 128;
     s.tb = p[11]; s.range = p[12]; s.mode = TrigMode(p[13]);

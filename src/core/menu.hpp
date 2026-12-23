@@ -21,6 +21,7 @@ struct Settings {
     uint8_t holdoff = 0;                    // номер в kHoldoffUs
     bool light = false, phosphor = false, russian = false;
     bool fast20 = false;                    // 20 млн выборок и в Normal с Single, ценой пропусков
+    uint8_t average = 0;                    // номер в kAverages; вместе с люминофором не бывает
     uint8_t persist = 1;                    // номер в kFadeMs
     Acquire acquire = Acquire::Normal;
     Grid grid = Grid::Full;
@@ -42,7 +43,7 @@ enum class MenuItem : uint8_t {
     Freq, Period, Duty, Vpp, Rms, Avg, Max, Min, Rate,
     Acquire,
     Mode, Fast20, Type, Condition, Width, Noise, Holdoff,
-    Curve, Trace, Persist, Theme, Grid,
+    Curve, Trace, Persist, Theme, Grid, Reference,
     Language, Zero, Volts, Defaults, SelfTest, Version,
     AFile, NoFiles, OpenFile, DeleteFile,
     SavePng, SaveRaw, SaveBoth, Cancel

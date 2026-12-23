@@ -13,6 +13,7 @@ struct Theme {
     uint16_t bg, grid, axis, frame, trace, traceDim, text, muted;
     uint16_t bar, plaque, plaqueText, focus, focusText;
     uint16_t time, volt, trigger, ground, cursor, run, stop, wait, bad;
+    uint16_t ref;                                    // опорная кривая
 };
 extern const Theme kDark, kLight;
 

@@ -3,12 +3,14 @@
 #include <cstdint>
 
 #include "core/acquisition.hpp"
+#include "core/average.hpp"
 #include "core/battery.hpp"
 #include "core/calibration.hpp"
 #include "core/capture_file.hpp"
 #include "core/files.hpp"
 #include "core/lang.hpp"
 #include "core/menu.hpp"
+#include "core/reference.hpp"
 #include "core/remote.hpp"
 #include "core/settings_store.hpp"
 #include "core/view.hpp"
@@ -65,6 +67,8 @@ public:
         return (int64_t(codeQ8) - recGround_ * 256) * recUv_ / 256;
     }
     int64_t levelUv() const { return levelUv_; }
+    int averaged() const { return avgShown_ ? average_.frames() : 0; }   // кадров в кривой на экране
+    const Reference& reference() const { return ref_; }
     int battery() const { return battery_; }
     bool charging() const { return charging_; }
     int watchShown() const { return watchShown_; }
@@ -86,6 +90,9 @@ private:
     void pollKeys();
     void onRecord();
     void accumulate();
+    bool averaging() const;
+    int hysteresis() const;
+    bool addToAverage();                    // false: кадр без триггера или с потерями пропущен
     void setScale();
     SamplePlan plan() const;
     bool measureDue() const;
@@ -166,6 +173,12 @@ private:
     bool mapOn_ = false;                    // яркость копится в карте
     Curve mapCurve_ = Curve::Splines;       // каким видом линии она накоплена
     bool mapShown_ = false;                 // карта соответствует экрану
+    Average average_;
+    int avgTb_ = 0, avgTrigX_ = 0;          // при каких развёртке и сдвиге накоплено
+    uint64_t lastAvg_ = 0;
+    bool avgShown_ = false;
+    int viewTb_ = 0, viewTrigX_ = 0;        // то же для view_
+    Reference ref_;
     Measurement meas_;
     Record last_;
     Settings set_;

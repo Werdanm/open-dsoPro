@@ -12,6 +12,9 @@ namespace dso {
 
 struct Column { uint16_t lo, hi; };         // коды АЦП × 16; lo > hi = данных нет
 
+// Наименьшая и наибольшая выборка на участке from...to (позиции в записи, Q16). lo > hi = участок вне записи.
+Column extent(const Record& r, int64_t from, int64_t to);
+
 struct View {
     Column col[kWaveW];
     int dot = 0;                            // 0: столбцы соединены; иначе отдельные точки, 2 = крупные
@@ -41,12 +44,16 @@ constexpr int kPlotY = kFieldY - 1, kPlotH = kWaveH + 2;     // вместе с 
 
 enum class Grid : uint8_t { Full, Axes, Off };
 
+struct Reference;
 struct Scene : Vertical {
     const Theme* theme = &kDark;
     const View* view = nullptr;
     const Phosphor* map = nullptr;          // люминофор, накопленный за много захватов
     const Record* dwell = nullptr;          // или посчитанный по одной записи
     Horizontal time;                        // её масштаб
+    const Reference* ref = nullptr;         // опорная кривая под лучом
+    Vertical refScale;
+    int64_t refStep = 65536;
     Grid grid = Grid::Full;
     int levelY = kWaveH / 2;
     int trigX = kWaveW / 2;

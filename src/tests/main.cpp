@@ -801,12 +801,12 @@ static void toTimebase(App& app, int tb) {
     while (app.timebase() > tb) app.press(KeyLeft);
     while (app.timebase() < tb) app.press(KeyRight);
 }
-static void screenNeverDelaysCapture(int acquire, bool phosphor) {
+static void screenNeverDelaysCapture(int acquire, int trace) {     // trace: 1 люминофор, 2...4 среднее
     // Во всех режимах отрисовка не должна мешать захвату.
     for (int tb = 0; tb < kTimebases; ++tb) {
         App& app = freshApp("square");
         if (acquire) setItem(app, MenuPage::Root, MenuItem::Acquire, acquire);
-        if (phosphor) setItem(app, MenuPage::Display, MenuItem::Trace, 1);
+        if (trace) setItem(app, MenuPage::Display, MenuItem::Trace, trace);
         toTimebase(app, tb);
         runFor(app, tb < 12 ? 300 : 700);
         const auto& s = app.acquisition().stats();
@@ -815,9 +815,10 @@ static void screenNeverDelaysCapture(int acquire, bool phosphor) {
         CHECK(s.lateStops == 0 && s.scanGaps == 0);
     }
 }
-static void screenNormal() { screenNeverDelaysCapture(0, false); screenNeverDelaysCapture(0, true); }
-static void screenPeak() { screenNeverDelaysCapture(1, false); screenNeverDelaysCapture(1, true); }
-static void screenHd() { screenNeverDelaysCapture(2, true); }
+static void screenNormal() { screenNeverDelaysCapture(0, 0); screenNeverDelaysCapture(0, 1); }
+static void screenAverage() { screenNeverDelaysCapture(0, 4); screenNeverDelaysCapture(2, 3); }
+static void screenPeak() { screenNeverDelaysCapture(1, 0); screenNeverDelaysCapture(1, 1); }
+static void screenHd() { screenNeverDelaysCapture(2, 1); }
 
 static void slowRoll() {
     // 50 с/дел: синус с периодом 100 с, полная запись идёт больше 10 минут.
@@ -2200,6 +2201,279 @@ static void batterySparesTheCapture() {
     CHECK(tape.shown().length > 20'000 && sim::batteryBadReads == 0);
 }
 
+// ---------------------------------------------------------------- усреднение и опорная кривая
+
+// Отклонение кривой от лучшей синусоиды частоты hz, в кодах.
+static double noiseOf(const App& app, double hz) {
+    const double w = 6.283185307 * hz * double(kTimebaseNs[app.timebase()]) * 1e-9 / kDivX;
+    double a[3][4] = {};
+    std::vector<double> y;
+    for (int x = 0; x < kWaveW; ++x) {
+        const Column c = app.view().col[x];
+        if (c.lo > c.hi) return 1e9;
+        y.push_back((c.lo + c.hi) / 32.0);
+        const double f[3] = {1, std::sin(w * x), std::cos(w * x)};
+        for (int i = 0; i < 3; ++i) { for (int j = 0; j < 3; ++j) a[i][j] += f[i] * f[j]; a[i][3] += f[i] * y.back(); }
+    }
+    for (int i = 0; i < 3; ++i) for (int k = 0; k < 3; ++k) if (k != i) { const double m = a[k][i] / a[i][i]; for (int j = i; j < 4; ++j) a[k][j] -= m * a[i][j]; }
+    double sum = 0;
+    for (int x = 0; x < kWaveW; ++x) { const double d = y[size_t(x)] - a[0][3] / a[0][0] - a[1][3] / a[1][1] * std::sin(w * x) - a[2][3] / a[2][2] * std::cos(w * x); sum += std::abs(x - app.trigX()) < 4 ? 0 : d * d; }   // у самого триггера шум не случаен: на нём и сработали
+    return std::sqrt(sum / kWaveW);
+}
+static void averageCutsNoise() {
+    // Шум обязан падать как корень из числа кадров, и на быстрой развёртке, и там, где точек больше, чем столбцов.
+    struct Case { int tb, acquire; double hz; };
+    for (const Case c : {Case{2, 0, 200e3}, Case{8, 0, 2e3}, Case{11, 0, 300}, Case{14, 2, 30}}) {
+        double noise[4], vpp[4];
+        for (int n : {0, 1, 2, 3}) {
+            App& app = freshApp(nullptr, true, 12);
+            sim::noiseCodes = 2;                           // больше гистерезиса триггера нельзя: запуски разбегутся
+            const double hz = c.hz;
+            sim::setSignal([hz](double t) { return 0.2 * std::sin(6.283185307 * hz * t); });
+            if (c.acquire) setItem(app, MenuPage::Root, MenuItem::Acquire, c.acquire);
+            setItem(app, MenuPage::Trigger, MenuItem::Noise, 1);
+            if (n) setItem(app, MenuPage::Display, MenuItem::Trace, 1 + n);
+            while (app.range() < 6) app.press(KeyUp);
+            toTimebase(app, c.tb);
+            runFor(app, c.tb == 14 ? 20'000 : 6000);
+            CHECK(app.averaged() == kAverages[n]);
+            noise[n] = noiseOf(app, hz);
+            vpp[n] = app.measurement().maxQ4 / 16.0 - app.measurement().minQ4 / 16.0;
+            CHECK(app.acquisition().stats().lateStops == 0);
+        }
+        std::printf("  tb %d: noise %.2f %.2f %.2f %.2f codes, Vpp %.1f %.1f %.1f %.1f\n", c.tb, noise[0], noise[1], noise[2], noise[3], vpp[0], vpp[1], vpp[2], vpp[3]);
+        CHECK(noise[1] < noise[0] && noise[2] < noise[1] / 1.6 && noise[3] < noise[1] / 3);   // по теории в 2 и в 4 раза
+        const double real = 0.4e6 / kUvPerCode[4];
+        CHECK(std::fabs(vpp[3] - real) < real * 0.06 && vpp[0] > vpp[3]);
+    }
+}
+static void averageKeepsFastSignals() {
+    // В столбце десятки выборок: усреднение не должно ни терять быстрый сигнал, ни рисовать вместо него медленный.
+    auto height = [](const App& app) {                     // обычная высота столбца, кодов
+        std::vector<int> h;
+        for (const Column c : app.view().col) if (c.lo <= c.hi) h.push_back(c.hi - c.lo);
+        std::nth_element(h.begin(), h.begin() + long(h.size() / 2), h.end());
+        return h[h.size() / 2] / 16.0;
+    };
+    auto vpp = [](const App& app) { return (app.measurement().maxQ4 - app.measurement().minQ4) / 16.0; };
+    const double full = 4e6 / kUvPerCode[2];
+    for (const double hz : {30e3, 59e3, 59.7e3, 119e3, 400e3, 930e3}) for (int noise : {1, 2}) {
+        App& app = freshApp(nullptr, true, 12);
+        sim::noiseCodes = noise;
+        sim::setSignal([hz](double t) { return 2 * std::sin(6.283185307 * hz * t); });
+        setItem(app, MenuPage::Display, MenuItem::Trace, 4);
+        toTimebase(app, 11);
+        runFor(app, 3000);
+        // 400 кГц это ровно пять выборок на период: вершина попадает в них не всегда, в среднем видно 94%.
+        const double miss = hz == 400e3 ? 0.15 : 0.08;
+        const bool ok = app.averaged() == 64 && height(app) > full * 0.85 && std::fabs(vpp(app) - full) < full * miss;
+        if (!ok) std::printf("  %.0f Hz, noise %d: %d frames, column %.1f, Vpp %.1f of %.1f\n", hz, noise, app.averaged(), height(app), vpp(app), full);
+        CHECK(ok);
+        // Среднеквадратичное тоже от настоящего сигнала: у синуса это амплитуда / 1,414.
+        const Measurement& m = app.measurement();
+        const double mean = m.meanQ8 / 256.0, rms = std::sqrt(std::max(0.0, double(m.meanSqQ8) / 256 - mean * mean));
+        CHECK(std::fabs(rms - full / 2.828) < full * 0.05);
+    }
+    // То же, когда в столбце всего три выборки (5 мкс/дел) и частота близка к пределу.
+    for (const double hz : {4.3e6, 6.1e6, 9.1e6}) {
+        App& app = freshApp(nullptr, true, 12);
+        sim::setSignal([hz](double t) { return 2 * std::sin(6.283185307 * hz * t); });
+        setItem(app, MenuPage::Display, MenuItem::Trace, 4);
+        toTimebase(app, 4);
+        runFor(app, 3000);
+        const bool ok = app.averaged() == 64 && height(app) > full * 0.6 && std::fabs(vpp(app) - full) < full * 0.15;
+        if (!ok) std::printf("  %.1f MHz: %d frames, column %.1f, Vpp %.1f of %.1f\n", hz / 1e6, app.averaged(), height(app), vpp(app), full);
+        CHECK(ok);
+    }
+    // Короткий импульс на своём месте в каждом периоде виден при любом положении внутри столбца.
+    for (int k = 0; k < 8; ++k) {
+        App& app = freshApp(nullptr, true, 12);
+        const double at = 137e-6 + k * 2.1e-6;
+        sim::setSignal([at](double t) { const double p = std::fmod(t, 2e-3); return p < 1e-3 ? (p > at && p < at + 2e-6 ? 3.0 : 2.0) : 0.0; });
+        runFor(app, 300);
+        app.press(KeyHalf);
+        runFor(app, 300);
+        setItem(app, MenuPage::Display, MenuItem::Trace, 4);
+        toTimebase(app, 10);
+        runFor(app, 3000);
+        CHECK(app.averaged() == 64 && std::fabs(vpp(app) - 3e6 / kUvPerCode[2]) < 5);
+        CHECK(height(app) < 1);                            // а площадки меандра остались тонкой линией
+    }
+}
+static void averageKeepsItsPlace() {
+    App& app = freshApp("sine", true, 12);
+    setItem(app, MenuPage::Display, MenuItem::Trace, 3);   // 16 кадров
+    CHECK(app.settings().average == 2 && !app.settings().phosphor);
+    runFor(app, 3000);
+    CHECK(app.averaged() == 16);
+    app.press(KeyUp);                                      // другой масштаб: копим заново
+    CHECK(app.averaged() == 0);
+    runFor(app, 3000);
+    app.press(KeyRun);
+    settle(app);
+    app.press(KeyOk); app.press(KeyLeft); app.press(KeyRight); app.press(KeyOk); app.press(KeyOk);   // частота после STOP считается по экрану
+    settle(app);
+    CHECK(!app.running() && app.averaged() == 16);         // STOP среднего не портит
+    const auto was = picture();
+    app.longPress(KeyProbe);
+    choose(app, 2);
+    settle(app);
+    CHECK(picture() == was && app.averaged() == 16);       // и сохранение тоже
+    openNewest(app, 1);
+    CHECK(app.picture() && picture() == was);
+    app.press(KeyDown);
+    while (app.menu().open()) app.press(KeyMenu);
+    app.press(KeyOk); app.press(KeyRight);                 // сдвинули: там среднего нет, показываем последний захват
+    CHECK(app.averaged() == 0);
+    app.press(KeyLeft); app.press(KeyOk); app.press(KeyOk);
+    settle(app);
+    CHECK(app.averaged() == 16 && picture() == was);
+    openNewest(app);                                       // запись из файла: один захват
+    CHECK(app.viewing() && app.averaged() == 0);
+    app.press(KeyRun);
+    runFor(app, 3000);
+    CHECK(app.running() && app.averaged() == 16);
+    app.press(KeyTrig); app.press(KeyTrig);                // Single
+    runFor(app, 1000);
+    CHECK(app.averaged() == 0 && !app.running());
+    app.press(KeyTrig);
+    setItem(app, MenuPage::Root, MenuItem::Acquire, 1);    // Peak ищет редкое, усреднять его нельзя
+    toTimebase(app, 13);
+    runFor(app, 3000);
+    CHECK(app.shown().store == Store::Peak && app.averaged() == 0);
+    toTimebase(app, 4);                                    // на быстрой развёртке Peak ничего не меняет
+    runFor(app, 6000);                                    // 50 мкс экрана на 1 кГц: фронт попадает не в каждый захват
+    CHECK(app.averaged() == 16);
+    sim::select("dc");                                     // триггера нет: показываем кадры как есть
+    runFor(app, 3000);
+    CHECK(app.averaged() == 0 && filled(app) == kWaveW && std::llabs(app.toUv(app.measurement().maxQ4 * 16) - 1'000'000) < 60'000);
+    toTimebase(app, 17);
+    runFor(app, 3000);
+    CHECK(app.averaged() == 0);                            // лента
+    runFor(app, 3000);
+    reboot(app);
+    CHECK(app.settings().average == 2 && !app.settings().phosphor);
+    setItem(app, MenuPage::Display, MenuItem::Trace, 3);   // 64, обычный, люминофор
+    CHECK(app.settings().average == 0 && app.settings().phosphor);
+}
+static void averageSkipsStrayFrames() {
+    // Сигнал пропадает на долю секунды: захваты без триггера в среднее не попадают.
+    App& app = freshApp(nullptr, true, 12);
+    sim::setSignal([](double t) { return std::fmod(t, 0.5) < 0.3 ? 2 * std::sin(6283.185307 * t) : 0.0; });
+    setItem(app, MenuPage::Display, MenuItem::Trace, 3);
+    toTimebase(app, 9);
+    runFor(app, 2000);
+    for (int i = 0; i < 40; ++i) {
+        runFor(app, 50);
+        CHECK(app.averaged() > 1);
+        CHECK(std::fabs((app.measurement().maxQ4 - app.measurement().minQ4) / 16.0 - 4e6 / kUvPerCode[2]) < 8);
+    }
+}
+static int worst(const App& app) {                         // наибольшее расхождение опорной кривой с лучом, пикселей
+    int bad = 0;
+    const Scene& s = app.scene();
+    for (int x = 2; x < kWaveW - 2; ++x) {
+        Column r, c = app.view().col[x];
+        if (!s.ref || !s.ref->column(x, s.refStep, s.time.trigX, r) || c.lo > c.hi) continue;
+        bad = std::max({bad, std::abs(s.refScale.rowQ4(r.lo) - s.rowQ4(c.lo)) / 16, std::abs(s.refScale.rowQ4(r.hi) - s.rowQ4(c.hi)) / 16});
+    }
+    return bad;
+}
+static int covered(const App& app) {
+    int n = 0;
+    const Scene& s = app.scene();
+    for (int x = 0; x < kWaveW; ++x) { Column r; n += s.ref && s.ref->column(x, s.refStep, s.time.trigX, r); }
+    return n;
+}
+static void referenceStaysPut() {
+    App& app = freshApp("sine", true, 12);
+    sim::noiseCodes = 0;
+    runFor(app, 1000);
+    toTimebase(app, 9);
+    runFor(app, 1000);
+    const auto records = app.acquisition().stats().records;
+    setItem(app, MenuPage::Display, MenuItem::Reference, 1);
+    settle(app);
+    CHECK(app.reference().on && covered(app) == kWaveW && worst(app) <= 2 && app.acquisition().stats().records > records);
+    // Тот же сигнал на другой развёртке, пределе, сдвиге и месте триггера: кривые обязаны совпасть.
+    app.press(KeyRight);
+    settle(app);
+    CHECK(covered(app) >= kWaveW * 2 / 5 - 2 && covered(app) <= kWaveW * 2 / 5 + 2 && worst(app) <= 4);
+    app.press(KeyLeft); app.press(KeyLeft);
+    settle(app);
+    CHECK(covered(app) == kWaveW && worst(app) <= 3);
+    app.press(KeyUp);
+    settle(app);
+    CHECK(worst(app) <= 6);
+    app.press(KeyDown); app.press(KeyDown);
+    app.press(KeyOk);
+    for (int i = 0; i < 12; ++i) { app.press(KeyUp); app.press(KeyRight, true); }
+    app.press(KeyOk); app.press(KeyOk);
+    settle(app);
+    CHECK(app.trigX() > kWaveW / 2 + 50 && covered(app) > 100 && worst(app) <= 3);
+    app.press(KeyRun);                                     // после STOP двигается вместе с записью
+    settle(app);
+    app.press(KeyOk); app.press(KeyLeft, true); app.press(KeyOk); app.press(KeyOk);
+    settle(app);
+    CHECK(worst(app) <= 3);
+    app.longPress(KeyProbe);
+    choose(app, 1);
+    openNewest(app);                                       // и над записью из файла
+    settle(app);
+    CHECK(app.viewing() && worst(app) <= 3);
+    app.press(KeyRun);
+    sim::select("dc");
+    settle(app);
+    CHECK(worst(app) > 10);                                // сигнал другой, опорная прежняя
+    toTimebase(app, 17);
+    runFor(app, 2000);
+    CHECK(app.scene().ref == nullptr && app.reference().on);   // над лентой её нет
+    setItem(app, MenuPage::Display, MenuItem::Reference, 1);
+    CHECK(!app.reference().on);
+}
+static void referenceIsOnlyDrawing() {
+    // Ожидание события она не прерывает, картинка с ней сохраняется точно, точки соединяются.
+    App& wait = freshApp("sine", true, 12);
+    toTimebase(wait, 11);
+    runFor(wait, 1000);
+    sim::select("dc");
+    wait.press(KeyTrig);
+    runFor(wait, 3000);
+    const auto gaps = wait.acquisition().stats().scanGaps;
+    CHECK(wait.reference().on == false);
+    setItem(wait, MenuPage::Display, MenuItem::Reference, 1);
+    runFor(wait, 3000);
+    CHECK(wait.watchShown() == 100 && wait.acquisition().stats().scanGaps == gaps);
+    App& none = freshApp("dc", true, 12);                  // кривой ещё не было
+    none.press(KeyTrig);
+    runFor(none, 500);
+    setItem(none, MenuPage::Display, MenuItem::Reference, 1);
+    CHECK(!none.reference().on || filled(none) > 0);
+    for (int trace : {0, 1, 3}) for (int dots : {0, 2}) {
+        App& app = freshApp("sine1m", true, 12);
+        if (trace) setItem(app, MenuPage::Display, MenuItem::Trace, trace);
+        if (dots) setItem(app, MenuPage::Display, MenuItem::Curve, dots);
+        toTimebase(app, 1);
+        runFor(app, 1000);
+        setItem(app, MenuPage::Display, MenuItem::Reference, 1);
+        app.press(KeyUp);
+        runFor(app, 1000);
+        app.press(KeyRun);
+        settle(app);
+        CHECK(covered(app) > 280);
+        const auto screen = picture();
+        std::vector<uint16_t> colors = screen;
+        std::sort(colors.begin(), colors.end());
+        CHECK(std::unique(colors.begin(), colors.end()) - colors.begin() < 220);   // в PNG их 256
+        app.longPress(KeyProbe);
+        choose(app, 0);
+        settle(app);
+        CHECK(picture() == screen);
+        openNewest(app);
+        CHECK(app.picture() && picture() == screen);
+    }
+}
+
 int main(int argc, char** argv) {
     struct T { const char* name; void (*fn)(); };
     const T tests[] = {{"adcBits", adcBits}, {"hysteresisRejectsNoise", hysteresisRejectsNoise},
@@ -2232,6 +2506,8 @@ int main(int argc, char** argv) {
         {"savedOverTheList", savedOverTheList}, {"settingsDoNotBreakWaiting", settingsDoNotBreakWaiting},
         {"fileList", fileList}, {"unsavedRecordIsAsked", unsavedRecordIsAsked}, {"damagedRecordsAreRefused", damagedRecordsAreRefused},
         {"russianText", russianText}, {"menuRowsFit", menuRowsFit}, {"russianKeysAreSafe", russianKeysAreSafe},
+        {"screenAverage", screenAverage}, {"averageCutsNoise", averageCutsNoise}, {"averageKeepsFastSignals", averageKeepsFastSignals}, {"averageKeepsItsPlace", averageKeepsItsPlace}, {"averageSkipsStrayFrames", averageSkipsStrayFrames},
+        {"referenceStaysPut", referenceStaysPut}, {"referenceIsOnlyDrawing", referenceIsOnlyDrawing},
         {"batteryScale", batteryScale}, {"batteryOnScreen", batteryOnScreen}, {"batteryIsNeverStale", batteryIsNeverStale}, {"batterySparesTheCapture", batterySparesTheCapture},
         {"curveStyles", curveStyles}, {"dotsFillThePhosphor", dotsFillThePhosphor}, {"curveIsOnlyDrawing", curveIsOnlyDrawing}, {"curveKeepsThePhosphor", curveKeepsThePhosphor},
         {"randomKeysAreSafe", randomKeysAreSafe}};

@@ -3,31 +3,35 @@
 #include <algorithm>
 
 #include "core/hal.hpp"
+#include "core/reference.hpp"
 
 namespace dso {
 namespace {
+void join(Column& c, Column p) {
+    if (p.lo > p.hi) return;
+    c.lo = std::min(c.lo, p.hi);
+    c.hi = std::max(c.hi, p.lo);
+}
 // Столбец, соединённый с соседом слева, чтобы крутой фронт не рвался.
 bool joined(const View& v, int x, Column& c) {
     c = v.col[x];
     if (c.lo > c.hi) return false;
-    if (x > 0 && v.col[x - 1].lo <= v.col[x - 1].hi) {
-        const Column p = v.col[x - 1];
-        c.lo = std::min(c.lo, p.hi);
-        c.hi = std::max(c.hi, p.lo);
-    }
+    if (x > 0) join(c, v.col[x - 1]);
     return true;
 }
 constexpr int kPen = 13;                                  // половина толщины луча, 1/16 пикселя
 constexpr uint64_t kBigDot = 65536 / 4;                   // от четырёх пикселей между выборками точка 3×3
 
 // Вертикальный штрих; края сглажены по доле пикселя.
-void stroke(uint16_t* buf, const Vertical& v, Column c, int pen, uint16_t color) {
+// coarse: меньше оттенков. С двумя кривыми иначе набралось бы больше 256 цветов, а в PNG их столько.
+void stroke(uint16_t* buf, const Vertical& v, Column c, int pen, uint16_t color, bool coarse) {
     const int top = v.rowQ4(c.hi) - pen + 8, bottom = v.rowQ4(c.lo) + pen + 8;
     if (bottom <= 0 || top >= kWaveH * 16) return;
     const int r0 = std::clamp(top >> 4, 0, kWaveH - 1), r1 = std::clamp((bottom - 1) >> 4, 0, kWaveH - 1);
     for (int r = r0; r <= r1; ++r) {
         const int cover = std::min(bottom, r * 16 + 16) - std::max(top, r * 16);
-        buf[r] = blend(buf[r], color, std::clamp(cover, 0, 16) * 2);
+        const int alpha = std::clamp(cover, 0, 16) * 2;
+        buf[r] = blend(buf[r], color, coarse ? (alpha + 4) & ~7 : alpha);
     }
 }
 }  // namespace
@@ -39,6 +43,19 @@ uint32_t isqrt(uint64_t v) {
         if (v >= r + bit) { v -= r + bit; r = (r >> 1) + bit; } else r >>= 1;
     }
     return uint32_t(r);
+}
+
+Column extent(const Record& r, int64_t from, int64_t to) {
+    const int64_t i0 = from >> 16, i1 = (to + 0xFFFF) >> 16;
+    if (i0 < 0 || i1 > int64_t(r.length) - 1) return {1, 0};
+    int lo = 255 * 16, hi = 0;
+    for (int64_t i = i0; i <= i1; ++i) {
+        int p, q;
+        r.span(uint32_t(i), p, q);
+        lo = std::min(lo, p);
+        hi = std::max(hi, q);
+    }
+    return {uint16_t(lo), uint16_t(hi)};
 }
 
 void View::build(const Record& r, const Horizontal& h, Acquisition* feed) {
@@ -61,13 +78,8 @@ void View::build(const Record& r, const Horizontal& h, Acquisition* feed) {
         if (i0 < 0 || i1 > last) { col[x] = {1, 0}; continue; }
         int lo, hi;
         if (sppQ16 >= 65536 || r.store == Store::Peak) {
-            lo = 255 * 16; hi = 0;
-            for (int64_t i = i0; i <= i1; ++i) {
-                int p, q;
-                r.span(uint32_t(i), p, q);
-                lo = std::min(lo, p);
-                hi = std::max(hi, q);
-            }
+            col[x] = extent(r, a, b);
+            continue;
         } else {                                          // точек меньше, чем пикселей
             const bool line = h.curve == Curve::Lines;
             const int u = line ? lineAt(r, a) : curveAt(r, a), v = line ? lineAt(r, b) : curveAt(r, b);
@@ -198,6 +210,11 @@ void drawField(const Scene& s, int from, int to) {
                 for (int r = 0; r < 7 - off; ++r) buf[r] = s.positionActive ? t.focus : t.trigger;
             }
             Column c;
+            if (s.ref && s.ref->column(x, s.refStep, s.time.trigX, c)) {
+                hal::spent(600);
+                if (Column p; x > 0 && s.ref->column(x - 1, s.refStep, s.time.trigX, p)) join(c, p);
+                stroke(buf, s.refScale, c, kPen, t.ref, true);
+            }
             if (s.map) {
                 hal::spent(1500);
                 for (int r = 0; r < kWaveH; ++r)
@@ -209,9 +226,9 @@ void drawField(const Scene& s, int from, int to) {
                 const int side = s.view->dot - 1;         // крупная точка заходит в соседние столбцы
                 for (int i = std::max(x - side, 0); i <= std::min(x + side, kWaveW - 1); ++i)
                     if (c = s.view->col[i]; c.lo <= c.hi)
-                        stroke(buf, s, c, !side ? 16 : i == x ? 24 : 14, s.dimmed ? t.traceDim : t.trace);
+                        stroke(buf, s, c, !side ? 16 : i == x ? 24 : 14, s.dimmed ? t.traceDim : t.trace, s.ref);
             } else if (s.view && joined(*s.view, x, c)) {
-                stroke(buf, s, c, kPen, s.dimmed ? t.traceDim : t.trace);
+                stroke(buf, s, c, kPen, s.dimmed ? t.traceDim : t.trace, s.ref);
             }
             if (s.cursors) {
                 for (int k = 0; k < 2; ++k) {
