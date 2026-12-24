@@ -141,6 +141,8 @@ private:
     void pollCharger(uint64_t t);
     void redrawAll();
     bool shotDue(uint64_t t) const;
+    // 20 мс/дел и медленнее (кроме Peak и HD): захват успеваем обслуживать и во время долгой передачи или чтения флеш.
+    bool slowSampling() const { return plan().period >= 1200; }
     void sendShot();
     int fieldEnd() const;
     const Theme& theme() const { return set_.light ? kLight : kDark; }

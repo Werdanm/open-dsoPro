@@ -1296,6 +1296,79 @@ static void shotKeepsTheRoll() {
         CHECK(app.shown().length > before && app.acquisition().stats().scanGaps == 0);
     }
 }
+// Снимок не должен зависеть от того, в какой миг захвата кончается рисование кадра.
+// На плате с открытым меню в Peak на 5 мс/дел кадр всякий раз кончался во время добора, и снимка не было никогда.
+static void shotAtAnyDrawSpeed() {
+    static bool sent;
+    for (int k = 0; k < 6; ++k)
+        for (uint32_t us = 0; us <= 1500; us += 125) {            // добавка ко времени каждого куска кадра
+            const int menu = k & 1, acquire = k / 2;
+            App& app = freshApp("square");
+            if (acquire) setItem(app, MenuPage::Root, MenuItem::Acquire, acquire);
+            runFor(app, 300);
+            app.press(KeyHalf);                                   // без запуска по фронту добора не бывает
+            int tb = 0;
+            while (kTimebaseNs[tb] != 5'000'000) ++tb;
+            toTimebase(app, tb);
+            if (menu) app.press(KeyMenu);
+            const auto run = [&](double ms) {
+                const uint64_t end = hal::now() + uint64_t(ms * 120'000);
+                while (hal::now() < end && !sent) {
+                    app.tick();
+                    remote::service(app, [](remote::Text&) {});
+                    sim::advance(uint64_t(us) * hal::kCyclesPerUs);
+                }
+            };
+            sent = false;
+            run(1000);
+            CHECK(app.shown().triggered);
+            remoteBox.arg = 0;
+            remoteBox.cmd = uint32_t(remote::Cmd::Shot);
+            sim::onIdle = [] { if (remoteBox.full) { sent = true; remoteBox.full = 0; } };
+            run(3000);
+            sim::onIdle = nullptr;
+            remoteBox.full = 0;
+            if (!sent) std::printf("нет снимка: Acquire %d, меню %d, +%u мкс\n", acquire, menu, unsigned(us));
+            CHECK(sent && app.running());
+            sent = false;
+            const uint64_t before = app.acquisition().stats().records;
+            run(1000);
+            CHECK(app.acquisition().stats().records > before);    // после снимка захват идёт дальше
+        }
+}
+// На 20 мс/дел и медленнее захват идёт и во время передачи снимка: событие, пришедшее тогда, не пропадает.
+static void slowShotKeepsEvents() {
+    static double a, b;
+    for (int ns : {20'000'000, 50'000'000})
+        for (double later : {0.9, 1.1}) {
+            a = b = 1e9;
+            App& app = freshApp(nullptr);
+            sim::setSignal([](double t) { return (t >= a && t < a + 5e-3) || (t >= b && t < b + 5e-3) ? 3.0 : 0.0; });
+            int tb = 0;
+            while (kTimebaseNs[tb] != ns) ++tb;
+            toTimebase(app, tb);
+            app.press(KeyOk);
+            app.press(KeyOk);                                     // крестовина двигает уровень
+            for (int i = 0; i < 40 && app.levelUv() < 1'000'000; ++i) app.press(KeyUp);
+            app.press(KeyTrig);                                   // Normal
+            runFor(app, 3000);
+            const uint32_t before = app.acquisition().stats().records;
+            remoteBox.arg = 0;
+            remoteBox.cmd = uint32_t(remote::Cmd::Shot);
+            static uint64_t first, last;
+            first = last = 0;
+            sim::onIdle = [] { if (remoteBox.full) { last = hal::now(); if (!first) first = last; remoteBox.full = 0; } };
+            a = double(hal::now()) / hal::kCpuHz + 0.1;
+            b = a + later;
+            const uint64_t end = hal::now() + uint64_t(hal::kCpuHz) * 4;
+            while (hal::now() < end) { app.tick(); remote::service(app, [](remote::Text&) {}); }
+            sim::onIdle = nullptr;
+            remoteBox.full = 0;
+            const double at = b * hal::kCpuHz;
+            CHECK(first && double(first) < at && at < double(last));   // событие и правда пришло во время передачи
+            CHECK(app.acquisition().stats().records == before + 2);
+        }
+}
 static void voltsRowFollowsProbe() {
     App& app = freshApp("dc");
     runFor(app, 500);
@@ -2644,7 +2717,7 @@ int main(int argc, char** argv) {
         {"atMostSixMeasures", atMostSixMeasures}, {"stopBeforeFirstRecord", stopBeforeFirstRecord},
         {"impossibleWidthIsAdmitted", impossibleWidthIsAdmitted}, {"selfTestDoesNotSpoilPhosphor", selfTestDoesNotSpoilPhosphor},
         {"interruptedEraseOfSettings", interruptedEraseOfSettings}, {"interruptedEraseOfCalibration", interruptedEraseOfCalibration}, {"failedWriteKeepsStockNumbers", failedWriteKeepsStockNumbers},
-        {"slowPeriodIsPrecise", slowPeriodIsPrecise}, {"shotKeepsTheRoll", shotKeepsTheRoll}, {"voltsRowFollowsProbe", voltsRowFollowsProbe},
+        {"slowPeriodIsPrecise", slowPeriodIsPrecise}, {"shotKeepsTheRoll", shotKeepsTheRoll}, {"shotAtAnyDrawSpeed", shotAtAnyDrawSpeed}, {"slowShotKeepsEvents", slowShotKeepsEvents}, {"voltsRowFollowsProbe", voltsRowFollowsProbe},
         {"reportFits", reportFits},
         {"fileStorage", fileStorage}, {"filePowerLoss", filePowerLoss}, {"compression", compression},
         {"savedRecordComesBack", savedRecordComesBack}, {"pictureIsTheScreen", pictureIsTheScreen}, {"saveQuestion", saveQuestion},

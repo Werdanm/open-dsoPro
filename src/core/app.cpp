@@ -356,7 +356,10 @@ void App::onRecord() {
     startDrawing();
     if (stopping_ || (mode_ == TrigMode::Single && last_.triggered)) held();
     // Быстрый захват не должен страдать от экрана, а люминофор рисуется по самой записи.
-    else if (fast_ || scene_.dwell) startAfterDraw_ = true;
+    // Снимку для ПК тоже нужна целая запись. Без этой остановки он мог не дождаться своего мига никогда:
+    // если кадр всякий раз дорисовывается во время добора, просвета между захватами нет.
+    // Медленный захват ради снимка не бросаем: он идёт и во время передачи.
+    else if (fast_ || scene_.dwell || (shotAt_ && !slowSampling())) startAfterDraw_ = true;
     else restart();
 }
 
@@ -1243,16 +1246,17 @@ void App::redrawAll() {
 
 // Снимок берём между кадром и новым захватом: запись ещё цела, и на ПК уйдёт то же, что на экране.
 // Если кадров нет (ждём событие), через 0,7 с снимаем как есть, но не посреди добора записи.
+// Медленному захвату передача не мешает, там добор не ждём: он тянется секунды.
 bool App::shotDue(uint64_t t) const {
     if (drawing()) return false;
     if (!running_ || startAfterDraw_) return true;
-    return t - shotAt_ > 700 * kMs && acq_.state() != Acquisition::State::Tail;
+    return t - shotAt_ > 700 * kMs && (acq_.state() != Acquisition::State::Tail || slowSampling());
 }
 
 // За медленной выборкой успеваем следить, быструю проще начать заново.
 // Ленту не бросаем никогда: в ней могут быть минуты записи.
 Acquisition* App::keepFeeding() {
-    if (!running_ || (!startAfterDraw_ && (rolling() || plan().period >= 1200))) return running_ ? &acq_ : nullptr;
+    if (!running_ || (!startAfterDraw_ && (rolling() || slowSampling()))) return running_ ? &acq_ : nullptr;
     acq_.stop();
     startAfterDraw_ = true;
     acq_.resetWatch();
