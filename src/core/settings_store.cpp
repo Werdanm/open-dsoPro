@@ -22,7 +22,7 @@ void encode(const Saved& s, uint8_t* d) {
         t.persist, uint8_t(t.acquire), uint8_t(t.grid), flags, uint8_t(s.tb), uint8_t(s.range), uint8_t(s.mode),
         uint8_t(s.groundPx), uint8_t(s.trigX), uint8_t(s.trigX >> 8),
         uint8_t(s.levelUv), uint8_t(s.levelUv >> 8), uint8_t(s.levelUv >> 16), uint8_t(s.levelUv >> 24),
-        t.average};                                       // в записях прежних версий здесь 0
+        t.average, t.pretrigger};                         // в записях прежних версий здесь нули
     static_assert(sizeof body <= kCrcAt - 4);
     std::memcpy(d + 4, body, sizeof body);
     const uint32_t c = crc32(d, kCrcAt);
@@ -53,6 +53,8 @@ bool decode(const uint8_t* d, Saved& out) {
     if (p[13] > 2 || (p[10] >> 5 & 3) > 2) return false;
     if (p[21] >= sizeof kAverages || (p[21] && t.phosphor)) return false;
     t.average = p[21];
+    if (p[22] > 9) return false;
+    if (p[22]) t.pretrigger = p[22];                      // 0: прежняя версия, остаётся обычное значение
     t.curve = Curve(p[10] >> 5 & 3);
     t.russian = p[10] & 128;
     s.tb = p[11]; s.range = p[12]; s.mode = TrigMode(p[13]);

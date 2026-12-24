@@ -46,7 +46,7 @@ SamplePlan planTimebase(int tb, const PlanLimits& lim) {
         if (window > most) p.decim = uint32_t((window + most - 1) / most);
     }
     // Если поиск успевает и на выбранной скорости, паузы не нужны, даже когда точек на экране мало.
-    p.live = lim.catchAll && lim.livePeriod && p.store == Store::Raw && p.period != hal::kCpuPeriod &&
+    p.live = (lim.catchAll || lim.steady) && lim.livePeriod && p.store == Store::Raw && p.period != hal::kCpuPeriod &&
              p.period >= streamFrom;
     p.map = lim.phosphor && p.store == Store::Raw && window <= uint64_t(p.period) * kMapWindow;
     p.sppQ16 = (window << 16) / kWaveW / (uint64_t(p.period) * p.decim);

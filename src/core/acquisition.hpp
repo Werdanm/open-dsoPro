@@ -5,6 +5,15 @@
 //         запись и так лежит в кольце, после триггера его надо только вовремя остановить.
 // другие  DMA без остановки пишет в маленькое кольцо, процессор идёт следом: ищет триггер
 //         и складывает точки в плотное хранилище. Ни один отсчёт не пропускается.
+//
+// Предзапись (pretrigger) держит точку триггера на одном и том же месте памяти: столько-то процентов записи до неё,
+// остальное после. Окно pre + post должно быть в записи всегда, остальная глубина делится, насколько позволяет окно.
+// Если событие пришло раньше, чем накопилась предзапись:
+//   Single  берёт его сразу, запись до него короче: терять первое событие нельзя;
+//   Normal  держит его в запасе и ждёт следующего, пока запасное не начнёт затираться. Тогда берёт его, если оно редкое,
+//           и бросает, если триггер срабатывал только что: сигнал повторяется, следующее событие встанет на место;
+//   Auto    ждёт следующего до обычного срока показа без триггера. Если удержание не даст ему успеть, берёт раннее.
+// Auto обязан показывать сигнал всегда: если поиск отстал от DMA, эту запись он снимает куском с остановкой.
 #pragma once
 #include <cstdint>
 
@@ -23,6 +32,7 @@ struct CaptureConfig {
     bool live = false;            // Raw без пауз на поиск
     uint32_t pre = 1000;          // точек до триггера
     uint32_t post = 1000;         // и после
+    int pretrigger = -1;          // процентов записи до триггера; -1: где нашёлся, там и остался
     TrigMode mode = TrigMode::Auto;
     uint32_t holdoffCycles = 0;   // минимум от прошлого триггера до следующего
     bool roll = false;            // без триггера, бесконечная лента
@@ -50,6 +60,7 @@ public:
     State poll();
     State state() const { return state_; }
     const Record& record() const { return rec_; }
+    uint32_t depth() const { return cfg_.pretrigger < 0 || cfg_.mode == TrigMode::Single ? 0 : deepPre_ + deepPost_; }   // точек в полной записи, 0 = сколько выйдет
     const Stats& stats() const { return stats_; }
 
     // Какую долю времени прибор действительно ищет событие. Остальное уходит на просмотр
@@ -61,6 +72,8 @@ public:
     Record rollStop();            // остановить ленту и отдать всё, что накоплено
 
     static constexpr uint32_t kWarmup = 8;      // конвейер АЦП: первые отсчёты старые
+    // Raw без пауз: DMA пишет, пока процессор дойдёт до остановки, и затирает начало кольца. На 15 млн/с это 68 мкс.
+    static constexpr uint32_t kStopSlack = 1024;
 
 private:
     void restartHardware();
@@ -75,7 +88,15 @@ private:
     void hit();
     Record stored(uint32_t most) const;
     void finish(bool triggered, Record r, uint64_t origin);
-    bool timedOut() const;
+    bool waited(uint32_t us) const;
+    bool timedOut() const { return cfg_.mode == TrigMode::Auto && waited(40'000); }
+    void splitDepth();
+    bool look(uint64_t from, uint64_t to);
+    uint64_t spareEnd() const;
+    bool spareIntact() const { return spare_ && pos_ >= trigAt_ + uint64_t(cfg_.post) * cfg_.decim && pos_ <= spareEnd(); }
+    bool repeating() const;
+    bool takeEarly() const;
+    bool leaveLive();
 
     CaptureConfig cfg_;
     Scanner scanner_;
@@ -87,6 +108,10 @@ private:
     uint64_t pos_ = 0;            // следующая необработанная выборка
     uint64_t base_ = 0;           // выборка, с которой начата нулевая точка хранилища
     uint64_t minTrig_ = 0, trigAt_ = 0;
+    uint32_t deepPre_ = 0, deepPost_ = 0;   // точек записи до триггера и после, вместе с окном
+    uint64_t fullAt_ = 0;         // с этой выборки предзапись накоплена целиком
+    bool missed_ = false;         // Auto не дождался замены и показал кадр без триггера: следующее раннее берём сразу
+    bool spare_ = false;          // trigAt_ пришёл слишком рано: годится, если не будет лучшего
     int32_t trigFracQ16_ = 0;     // поправка к trigAt_, от -1 до 0
     uint64_t points_ = 0;         // точек записано с base_
     uint32_t head_ = 0;           // место следующей точки

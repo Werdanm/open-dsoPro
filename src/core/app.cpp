@@ -144,7 +144,8 @@ SamplePlan App::plan() const {
     const uint32_t least = calm ? kCalmPeriod : 0;
     return planTimebase(auto_ == Auto::Zero ? 11 : tb_,
                         {std::max(minPeriod_, least), packFrom_, usual ? set_.acquire : Acquire::Normal, usual && set_.phosphor,
-                         cpu20_ && (!waits || set_.fast20), waits, livePeriod_ ? std::max(livePeriod_, least) : 0});
+                         cpu20_ && (!waits || set_.fast20), waits, livePeriod_ ? std::max(livePeriod_, least) : 0,
+                         usual && set_.type < TrigType::PulseHigh});   // разбор каждого фронта на частом сигнале отстал бы от DMA
 }
 
 // На пологом шумном сигнале обычного гистерезиса мало: триггер ловит и фронт, и спад, и среднее
@@ -168,6 +169,7 @@ void App::restart() {
     c.ring = plan.map ? hal::kSmallRing : plan.period == hal::kCpuPeriod ? hal::kCpuRing : hal::kRingSize;
     c.pre = uint32_t((uint64_t(trigX_) * plan.sppQ16) >> 16) + 4;
     c.post = uint32_t((uint64_t(kWaveW - trigX_) * plan.sppQ16) >> 16) + 4;
+    c.pretrigger = auto_ == Auto::Off ? set_.pretrigger * 10 : -1;
     c.mode = auto_ != Auto::Off ? TrigMode::Auto : mode_;
     c.roll = mode_ == TrigMode::Auto && tb_ >= kRollFrom && auto_ == Auto::Off;
     c.holdoffCycles = kHoldoffUs[set_.holdoff] * hal::kCyclesPerUs;
@@ -190,7 +192,7 @@ void App::restart() {
     }
     acq_.start(c);
     showCapture(plan.store == Store::Packed ? plan.period * plan.decim : plan.period,
-                uint64_t(plan.store == Store::Raw ? c.ring : storeCapacity(plan.store)) * plan.period * plan.decim);
+                uint64_t(!c.roll && acq_.depth() ? acq_.depth() : plan.store == Store::Raw ? c.ring : storeCapacity(plan.store)) * plan.period * plan.decim);
     fast_ = plan.period < drawSafe_;
     pending_ = startAfterDraw_ = false;
     recLive_ = false;                       // DMA уже пишет поверх прошлой записи
@@ -237,7 +239,7 @@ void App::stop() {
         return;
     }
     stopping_ = true;
-    stopAt_ = hal::now() + windowCycles(tb_) + 300 * kMs;
+    stopAt_ = hal::now() + std::max(windowCycles(tb_), capUs_ * hal::kCyclesPerUs) + 300 * kMs;   // дописывается вся запись, а не только экран
 }
 
 void App::held() {
@@ -755,6 +757,7 @@ void App::menuAction(MenuItem item, int dir) {
         case I::Width: set_.width = uint8_t(std::clamp(set_.width + d, 0, kWidthCount - 1)); break;
         case I::Noise: set_.noise = step(set_.noise, d, 3); break;
         case I::Holdoff: set_.holdoff = uint8_t(std::clamp(set_.holdoff + d, 0, kHoldoffCount - 1)); break;
+        case I::Pretrigger: set_.pretrigger = uint8_t(std::clamp(set_.pretrigger + d, 1, 9)); break;
         case I::Theme: set_.light = !set_.light; redrawAll(); return;
         case I::Language: set_.russian = gRussian = !set_.russian; redrawAll(); return;
         case I::Grid: set_.grid = step(set_.grid, d, 3); return;
@@ -869,6 +872,7 @@ void App::menuValue(MenuItem item, char* out) const {
         case I::Width: si(out, kWidths[set_.width], -9, "s"); break;
         case I::Noise: put(out, set_.noise == 0 ? tr("Low", "Слабый"_ru) : set_.noise == 1 ? tr("Medium", "Средний"_ru) : tr("High", "Сильный"_ru)); break;
         case I::Holdoff: if (set_.holdoff) si(out, kHoldoffUs[set_.holdoff], -6, "s"); else put(out, off); break;
+        case I::Pretrigger: put(si(out, set_.pretrigger * 10, 0, ""), "%"); break;
         case I::Theme: put(out, set_.light ? tr("Light", "Светлая"_ru) : tr("Dark", "Тёмная"_ru)); break;
         case I::Grid: put(out, set_.grid == Grid::Full ? tr("Full", "Полная"_ru) : set_.grid == Grid::Axes ? tr("Axes", "Оси"_ru) : off); break;
         case I::Curve: put(out, set_.curve == Curve::Splines ? tr("Splines", "Сплайн"_ru) : set_.curve == Curve::Lines ? tr("Lines", "Прямые"_ru) : tr("Dots", "Точки"_ru)); break;

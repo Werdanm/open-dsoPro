@@ -19,6 +19,7 @@ struct Settings {
     uint8_t width = 5;                      // номер в kWidths
     uint8_t noise = 1;                      // номер в kNoise
     uint8_t holdoff = 0;                    // номер в kHoldoffUs
+    uint8_t pretrigger = 3;                 // десятков процентов записи до триггера, 1...9
     bool light = false, phosphor = false, russian = false;
     bool fast20 = false;                    // 20 млн выборок и в Normal с Single, ценой пропусков
     uint8_t average = 0;                    // номер в kAverages; вместе с люминофором не бывает
@@ -42,7 +43,7 @@ enum class MenuItem : uint8_t {
     OpenMeasure, OpenTrigger, OpenDisplay, OpenSystem, OpenFiles, OpenSave,
     Freq, Period, Duty, Vpp, Rms, Avg, Max, Min, Rate,
     Acquire,
-    Mode, Fast20, Type, Condition, Width, Noise, Holdoff,
+    Mode, Fast20, Type, Condition, Width, Noise, Holdoff, Pretrigger,
     Curve, Trace, Persist, Theme, Grid, Reference,
     Language, Zero, Volts, Defaults, SelfTest, Version,
     AFile, NoFiles, OpenFile, DeleteFile,

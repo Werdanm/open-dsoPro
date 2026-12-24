@@ -50,6 +50,10 @@ static bool capture(Acquisition& a, double maxMs) {
     return false;
 }
 
+static void setItem(App& app, MenuPage page, MenuItem item, int times);
+static void toTimebase(App& app, int tb);
+static void runFor(App& app, double ms);
+static App& freshApp(const char* signal, bool cpu20 = false, uint32_t live = 0, uint32_t minPeriod = 12);
 static void adcBits() {
     for (int c = 0; c < 256; ++c)
         for (int noise : {0, 0x10, 0x1FC0, 0x1FD0}) {     // посторонние пины не влияют
@@ -206,6 +210,98 @@ static void pretriggerIsExact() {
         CHECK(bad == 0);
         CHECK(code(r, uint64_t((r.trigQ16 + 65535) >> 16)) == 128);
     }
+}
+// Точка триггера стоит в памяти на заданном месте, а не там, где нашлась. Полоска памяти наверху не прыгает.
+static void triggerStaysInMemory() {
+    struct Case { int tb; double hz; bool normal; uint32_t live; int trace, acquire; };
+    for (const Case& k : {Case{6, 1000, false, 8, 0, 0}, Case{6, 100'000, false, 8, 0, 0}, Case{4, 5000, false, 8, 0, 0},   // Auto, 20 млн/с кусками
+                          Case{7, 1000, false, 8, 0, 0}, Case{7, 700, true, 8, 0, 0}, Case{7, 200'000, false, 8, 0, 0},      // 15 млн/с без пауз
+                          Case{7, 3000, false, 0, 0, 0}, Case{9, 1000, false, 12, 0, 0}, Case{3, 100'000, true, 8, 0, 0},
+                          Case{6, 20'000, false, 8, 1, 0}, Case{3, 30'000, true, 8, 1, 0},                                    // люминофор
+                          Case{10, 1000, false, 8, 0, 0}, Case{10, 300, true, 8, 0, 0}, Case{12, 170, false, 8, 0, 0},
+                          Case{13, 100, false, 8, 0, 1}, Case{13, 100, true, 8, 0, 2}})                                       // Peak, HD
+        for (int percent : {30, 60}) {
+            App& app = freshApp(nullptr, true, k.live, 8);
+            static double hz;
+            hz = k.hz;
+            sim::setSignal([](double t) { return 2 * std::sin(6.283185307 * hz * t); });
+            toTimebase(app, k.tb);
+            if (k.trace) setItem(app, MenuPage::Display, MenuItem::Trace, k.trace);
+            if (k.acquire) setItem(app, MenuPage::Root, MenuItem::Acquire, k.acquire);
+            setItem(app, MenuPage::Trigger, MenuItem::Pretrigger, percent / 10 - app.settings().pretrigger);
+            CHECK(app.settings().pretrigger == percent / 10);
+            if (k.normal) app.press(KeyTrig);
+            runFor(app, 200);
+            uint32_t seen = app.acquisition().stats().records;
+            double lo = 100, hi = 0;
+            int n = 0;
+            uint32_t depth = 0;
+            double want = percent;
+            for (const uint64_t end = hal::now() + 120'000ull * 900; hal::now() < end;) {
+                app.tick();
+                if (app.acquisition().stats().records == seen) continue;
+                seen = app.acquisition().stats().records;
+                const Record& r = app.acquisition().record();
+                const double at = double(r.trigQ16) / 65536 * 100 / r.length;
+                lo = std::min(lo, at);
+                hi = std::max(hi, at);
+                depth = r.length;
+                // Экран важнее процента: он помещается в запись целиком, триггер на нём посередине.
+                const double half = double(windowCycles(k.tb)) / r.period / 2 * 100 / depth;
+                want = std::clamp<double>(percent, half, 100 - half);
+                CHECK(r.triggered && !r.lost);
+                ++n;
+            }
+            if (n < 5 || lo < want - 0.3 || hi > want + 0.3)
+                std::printf("  tb %d, %.0f Hz, normal %d, live %u, trace %d, acq %d: %d records of %u, trigger at %.2f...%.2f%%, want %.2f\n",
+                            k.tb, k.hz, int(k.normal), k.live, k.trace, k.acquire, n, depth, lo, hi, want);
+            CHECK(n >= 5 && lo >= want - 0.3 && hi <= want + 0.3);
+        }
+}
+// Событие сразу после запуска, когда предзапись ещё не накоплена, терять нельзя.
+static void earlyEventIsKept() {
+    static double from, next;
+    for (double second : {12'000.0, 40'000.0}) for (uint32_t period : {8u, 48u}) for (TrigMode mode : {TrigMode::Single, TrigMode::Normal, TrigMode::Auto}) {
+        sim::reset();
+        sim::noiseCodes = 0;
+        CaptureConfig c;
+        c.period = period; c.store = storeFor(period); c.live = period == 8; c.pre = c.post = 400; c.pretrigger = 40; c.mode = mode;
+        const double step = period / 120e6;
+        // Два импульса: первый на 1000-й выборке, раньше полной предзаписи.
+        next = second;
+        from = double(hal::now()) / hal::kCpuHz;
+        static double unit;
+        unit = step;
+        sim::setSignal([](double t) { const double s = (t - from) / unit; return (s > 1000 && s < 1050) || (s > next && s < next + 50) ? 30.0 : -30.0; });
+        Acquisition a;
+        a.setScanCost(12);
+        a.start(c);
+        CHECK(capture(a, 100));
+        const Record& r = a.record();
+        const double at = double(r.first) + double(r.trigQ16) / 65536;
+        // Single берёт первый. Normal ждёт второго, только пока первый цел в памяти, Auto дольше.
+        const bool wait = mode == TrigMode::Auto || (mode == TrigMode::Normal && second < 20'000);
+        CHECK(r.triggered && std::fabs(at - (wait ? second : 1000)) < 100);   // запуск тоже занимает время
+        CHECK(!r.lost && a.stats().lateStops == 0);
+    }
+    // Пачка из 5 импульсов раз в 10 мс и удержание 6 мс: замена раннему событию тоже первая в пачке.
+    sim::reset();
+    sim::setSignal([](double t) { const double u = std::fmod(t, 0.01) * 1e6; return u < 500 && std::fmod(u, 100) < 50 ? 30.0 : -30.0; });
+    Acquisition a;
+    CaptureConfig c;
+    c.period = 120; c.store = storeFor(c.period); c.pre = c.post = 50; c.pretrigger = 50; c.mode = TrigMode::Normal;
+    c.holdoffCycles = 120 * 6000;
+    a.start(c);
+    int first = 0;
+    for (int i = 0; i < 20; ++i) {
+        CHECK(capture(a, 100));
+        bool quiet = true;
+        const uint64_t trig = uint64_t(a.record().trigQ16 >> 16);
+        for (uint64_t k = 1; k < 50; ++k) quiet &= code(a.record(), trig - k) < 128;
+        if (i > 0) first += quiet;
+        a.start(c);
+    }
+    CHECK(first == 19);
 }
 static void noRareEventMissed() {
     // Импульс 2 мкс раз в 50 мс, непрерывный поиск при 2.5 МГц: должны поймать каждый.
@@ -404,7 +500,7 @@ static void autosetFindsSignals() {
 }
 
 // minPeriod 8: прибор прошёл проверку на 15 млн/с. Поиск там стоит 6 тактов, как измерено на плате.
-static App& freshApp(const char* signal, bool cpu20 = false, uint32_t live = 0, uint32_t minPeriod = 12) {
+static App& freshApp(const char* signal, bool cpu20, uint32_t live, uint32_t minPeriod) {
     static App app;
     sim::reset();
     if (signal) sim::select(signal);
@@ -672,6 +768,100 @@ static void busySignalIsCaptured() {
             CHECK(records > 20 && !a.stats().lateStops && !a.stats().scanGaps);
         }
 }
+static void autoHoldoffStillTriggers() {
+    // Удержание длиннее срока показа: ждать замену раннему событию нельзя, она не успеет никогда.
+    for (int holdoff : {4, 5, 6}) {                             // 20, 100 и 500 мс
+        App& app = freshApp(nullptr, true, 8, 8);
+        sim::setSignal([](double t) { return 2 * std::sin(6.283185307 * 10'000 * t); });
+        toTimebase(app, 10);
+        setItem(app, MenuPage::Trigger, MenuItem::Holdoff, holdoff);
+        uint32_t seen = app.acquisition().stats().records;
+        int good = 0;
+        for (const uint64_t end = hal::now() + 120'000ull * 3000; hal::now() < end;) {
+            app.tick();
+            if (app.acquisition().stats().records == seen) continue;
+            seen = app.acquisition().stats().records;
+            good += app.acquisition().record().triggered;
+        }
+        CHECK(good >= (holdoff == 6 ? 4 : 20));
+    }
+}
+static void autoNeverFreezes() {
+    // Поиск отстаёт от выборки. Auto всё равно обязан показывать сигнал.
+    static App app;
+    for (int tb : {7, 8, 9}) {
+        sim::reset();
+        sim::setSignal([](double t) { return std::fmod(t * 5e5, 1.0) < 0.3 ? 2.5 : 0.0; });
+        app = App();
+        app.begin(8, 40, 48, true, 8);
+        toTimebase(app, tb);
+        setItem(app, MenuPage::Trigger, MenuItem::Type, int(TrigType::PulseHigh));
+        setItem(app, MenuPage::Trigger, MenuItem::Condition, 1);     // длиннее 10 мкс: таких импульсов нет
+        runFor(app, 200);
+        const uint32_t before = app.acquisition().stats().records;
+        runFor(app, 1000);
+        CHECK(app.acquisition().stats().records >= before + 5);
+    }
+    for (bool event : {false, true}) {                          // то же для захвата без пауз и обычного фронта
+        sim::reset();
+        if (event) sim::setSignal([](double t) { return std::sin(6.283185307 * 20'000 * t) * 5; });
+        else sim::setSignal([](double) { return 0.0; });
+        CaptureConfig c;
+        c.period = 8; c.live = true; c.pre = c.post = 400; c.pretrigger = 30; c.trigger.level = event ? 128 : 200;
+        Acquisition a;
+        a.setScanCost(40);
+        for (int i = 0; i < 5; ++i) { a.start(c); CHECK(capture(a, 200)); CHECK(a.record().triggered == event); }
+    }
+}
+// На 20 млн/с кольцо снимается куском. Редкое событие берут, где бы оно ни было, и ничего вокруг не выбрасывают.
+static void rareEventKeepsItsRecord() {
+    static double from, where;
+    for (TrigMode mode : {TrigMode::Single, TrigMode::Normal}) for (double at : {874.0, 2754.0, 6500.0}) {
+        sim::reset();
+        sim::noiseCodes = 0;
+        from = double(hal::now()) / hal::kCpuHz;
+        where = at;
+        sim::setSignal([](double t) { const double s = (t - from) * 20e6; return s > where && s < where + 50 ? 30.0 : -30.0; });
+        CaptureConfig c;
+        c.period = hal::kCpuPeriod; c.ring = hal::kCpuRing; c.pre = c.post = 504; c.pretrigger = 30; c.mode = mode;
+        Acquisition a;
+        a.start(c);
+        CHECK(capture(a, 50));
+        const Record& r = a.record();
+        // Normal, а событие и так на месте: запись обычной постоянной глубины.
+        const bool placed = mode == TrigMode::Normal && at == 2754;
+        CHECK(r.triggered && r.length == (placed ? hal::kCpuRing * 3 / 4 : hal::kCpuRing - Acquisition::kWarmup));
+        CHECK(std::fabs(double(r.first) + double(r.trigQ16) / 65536 - at) < 100);
+    }
+}
+static void normalOddsAreKept() {                               // второй просмотр кольца не должен съедать время ожидания
+    for (int tb : {3, 6}) {                                     // Normal ждёт не хуже, чем Single, у которого просмотр один
+        double caught, single, normal;
+        singleOdds({tb, true, 12, true, 60}, caught, single);
+        singleOdds({tb, true, 12, true, 60, true}, caught, normal);
+        CHECK(std::fabs(normal - single) < 2);
+    }
+}
+static void earlyEventFillsTheScreen() {
+    // Люминофор на 20 мкс/дел: экран занимает почти всё кольцо, отложенное событие осталось бы без правого края.
+    static double from, where;
+    for (int percent : {30, 50, 90}) for (int at = 1500; at < 1700; at += 15) {
+        sim::reset();
+        sim::noiseCodes = 0;
+        from = double(hal::now()) / hal::kCpuHz;
+        where = at;
+        sim::setSignal([](double t) { const double s = (t - from) * 15e6; return s > where && s < where + 50 ? 30.0 : -30.0; });
+        CaptureConfig c;
+        c.period = 8; c.live = true; c.ring = hal::kSmallRing; c.pre = c.post = 1504; c.pretrigger = percent; c.mode = TrigMode::Normal;
+        Acquisition a;
+        a.setScanCost(12);
+        a.start(c);
+        if (!capture(a, 5)) { CHECK(at < 1590); continue; }      // раньше экрана перед событием не поместился бы
+        const Record& r = a.record();
+        const int64_t trig = r.trigQ16 >> 16;
+        CHECK(r.triggered && trig >= 1500 && int64_t(r.length) - trig >= 1503);
+    }
+}
 // Поиск не успевает за выборкой: 100% обещать нельзя, а записи должны остаться целыми.
 static void slowSearchIsAdmitted() {
     static App app;
@@ -785,6 +975,7 @@ static void settingsSurvive() {
     app.press(KeyOk); app.press(KeyUp); app.press(KeyLeft); app.press(KeyOk); app.press(KeyDown);
     setItem(app, MenuPage::Display, MenuItem::Theme, 1);
     setItem(app, MenuPage::Trigger, MenuItem::Width, 2);
+    setItem(app, MenuPage::Trigger, MenuItem::Pretrigger, 4);
     runFor(app, 1500);
     CHECK(sim::setPrograms == 0);                          // ждём, пока перестанут нажимать
     app.press(KeyTrig);                                    // Normal на 10 млн/с: пишем сразу, до ожидания
@@ -801,7 +992,7 @@ static void settingsSurvive() {
     CHECK(std::equal(stock, stock + 5, sim::setSector));
     reboot(app);
     CHECK(app.timebase() == 6 && app.range() == range && app.mode() == TrigMode::Normal && app.levelUv() == level && level != 0);
-    CHECK(app.settings().light && app.settings().width == 7 && app.trigX() == trigX && trigX != kWaveW / 2);
+    CHECK(app.settings().light && app.settings().width == 7 && app.settings().pretrigger == 7 && app.trigX() == trigX && trigX != kWaveW / 2);
     runFor(app, 3000);
     CHECK(sim::setPrograms == 1);                          // восстановленное заново не пишем
     toSystem(app, MenuItem::Defaults); app.press(KeyOk);
@@ -2762,7 +2953,9 @@ int main(int argc, char** argv) {
     const T tests[] = {{"adcBits", adcBits}, {"hysteresisRejectsNoise", hysteresisRejectsNoise},
         {"chunksDoNotMatter", chunksDoNotMatter}, {"pairKeysKeepOrder", pairKeysKeepOrder},
         {"fastSearchMatchesSimple", fastSearchMatchesSimple}, {"cellsMatchSamples", cellsMatchSamples}, {"pulseWidth", pulseWidth},
-        {"pretriggerIsExact", pretriggerIsExact}, {"noRareEventMissed", noRareEventMissed},
+        {"pretriggerIsExact", pretriggerIsExact}, {"triggerStaysInMemory", triggerStaysInMemory}, {"autoHoldoffStillTriggers", autoHoldoffStillTriggers},
+        {"autoNeverFreezes", autoNeverFreezes}, {"rareEventKeepsItsRecord", rareEventKeepsItsRecord}, {"normalOddsAreKept", normalOddsAreKept},
+        {"earlyEventFillsTheScreen", earlyEventFillsTheScreen}, {"earlyEventIsKept", earlyEventIsKept}, {"noRareEventMissed", noRareEventMissed},
         {"gapsAreReported", gapsAreReported}, {"lostSamplesAreReported", lostSamplesAreReported},
         {"modes", modes}, {"holdoff", holdoff}, {"triggerPointIsStable", triggerPointIsStable},
         {"timebases", timebases}, {"numbers", numbers}, {"frequency", frequency},
