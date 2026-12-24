@@ -14,6 +14,7 @@ constexpr uint32_t kCyclesPerUs = kCpuHz / 1'000'000;
 constexpr uint32_t kRingSize = 16384;      // самое большое кольцо, отсчётов
 constexpr uint32_t kSmallRing = 4096;
 constexpr uint32_t kCpuPeriod = 6;         // 20 МГц: DMA не успевает, порт читает процессор
+constexpr uint32_t kFastDmaPeriod = 8;     // 15 МГц: предел DMA, включается только после проверки на плате
 constexpr uint32_t kCpuRing = 8192;        // больше процессор за раз не читает
 constexpr uint32_t kStoreBytes = 24576;
 constexpr uint32_t kArenaBytes = kSmallRing * 2 + 30000;

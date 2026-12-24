@@ -41,7 +41,8 @@ def encode_raw(c):                                                   # как в
 class Board:
     """Регистры, которыми пользуется прошивка. Время в тактах идёт примерно: по байтам исполненных команд."""
 
-    def __init__(self, image, spi=None, freq=1000, volts=2.0):
+    def __init__(self, image, spi=None, freq=1000, volts=2.0, bad15=None):
+        self.bad15, self.drew = bad15, False
         self.t = 0
         self.regs = {}
         self.pressed = 0
@@ -81,21 +82,30 @@ class Board:
         v = self.volts * math.sin(2 * math.pi * self.freq * t / HZ) if self.freq else self.volts
         return max(0, min(255, round(zero + v / per_code)))
 
-    def shorted(self, phase):
+    def shorted(self, phase, period):
         """Замкнутый вход: код дрожит между соседними. Данные АЦП меняются через 2...4 такта после фронта,
         а DMA читает на 5 тактов позже запроса: если попал на смену, часть битов уже новая, часть старая."""
-        key = ('шум', phase, self.regs.get(0x40007408, 0))
+        key = ('шум', phase, period, self.regs.get(0x40007408, 0))
         if key not in self.tables:
             rnd, at = random.Random(1), (self.regs.get(0x40007408, 0) - 1310) / 5
             codes = [max(0, min(255, round(at + rnd.uniform(-0.7, 0.7)))) for _ in range(4097)]
-            if (phase + 5) % 12 in (2, 3):
+            if (phase + 5) % period in (2, 3):
                 codes = [a ^ (a ^ b) & rnd.randrange(256) for a, b in zip(codes, codes[1:] + codes[:1])]
             self.tables[key] = struct.pack('<4097H', *map(encode_raw, codes))
         return self.tables[key]
 
+    def clock(self, phase, period):
+        """DMA читает порт A, там на PA0 такт АЦП: первую половину периода высокий."""
+        if self.bad15 == 'phase' and period == 8:                    # чтение гуляет: такт виден и высоким, и низким
+            return struct.pack('<4096H', *(i // 7 & 1 for i in range(4096)))
+        return struct.pack('<H', (phase + 5) % period < self.regs.get(0x40000034, 0)) * 4096
+
     def table(self, period):
-        if not self.freq and not self.volts and period == 12:
-            return self.shorted(self.regs.get(0x4000003C, 0))
+        phase = self.regs.get(0x4000003C, 0)
+        if self.regs.get(0x40020010) == 0x40010808 and self.chan[0] == 0:
+            return self.clock(phase, period)
+        if not self.freq and not self.volts and period in (8, 12):
+            return self.shorted(phase, period)
         wave = round(HZ / self.freq) if self.freq else 120
         key = (period, self.odr['A'] & 6, self.odr['C'] & 0x1C0, self.regs.get(0x40007408, 0))
         if key not in self.tables:
@@ -141,7 +151,7 @@ class Board:
         if on:
             ch = self.dma()
             if ch:
-                self.chan, self.start, self.done = ch, self.t, 0
+                self.chan, self.start, self.done, self.drew = ch, self.t, 0, False
                 if ch[1] < 2 or not ch[3] or not RAM <= ch[2] <= RAM + RAM_SIZE - ch[3] * 2:
                     raise Crash(f'DMA настроен неверно: {ch}')
                 self.next_lap = self.t + ch[1] * ch[3]
@@ -192,7 +202,10 @@ class Board:
             return self.isr
         if a == 0x40000824:
             self.catch_up()
-            return (self.done if self.start is not None else getattr(self, 'last', 0)) & 0xFFFF
+            n = self.done if self.start is not None else getattr(self, 'last', 0)
+            # Короткая проверка момента чтения проходит, длинная нет.
+            lost = (self.bad15 == 'dma' or self.bad15 == 'draw' and self.drew) and self.chan[1] == 8 and n > 10_000
+            return n + lost & 0xFFFF
         if a == 0x40021000:
             v = r.get(a, 0x83)
             return v | (v & 0x01010000) << 1
@@ -259,6 +272,7 @@ class Board:
     def strobe(self):
         if self.odr['C'] & 0x400:
             return
+        self.drew = True
         b = self.odr['B'] >> 8
         if not self.odr['C'] & 0x1000:
             self.lcd_cmd, self.lcd_args, self.hi = b, [], None
@@ -332,6 +346,8 @@ class Board:
     def block(self, uc, address, size, _):
         if not self.fast:
             self.t += size >> 1
+            if self.bad15 == 'find' and self.start is not None and self.chan[1] == 8:
+                self.t += size >> 1                                  # команды идут вдвое дольше
         if self.t >= self.next_lap:
             self.catch_up()
         if self.pending or self.t >= self.until:
@@ -357,6 +373,7 @@ class Board:
             for i in range(h):
                 self.screen[(y + i) * 320 + x:(y + i) * 320 + x + w] = px[i * w:i * w + w]
             self.t += w * h * 20
+            self.drew = True
             uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
 
         def raise_later(text):
@@ -618,10 +635,12 @@ def main():
     p.add_argument('--locked', action='store_true', help='внутренняя flash защищена от чтения, как у стока')
     p.add_argument('--part', choices=['modes', 'save'], help='половина прохода: режимы или запись во флеш')
     p.add_argument('--upset', choices=['jump', 'stack'], help='устроить сбой после включения')
+    p.add_argument('--bad15', choices=['phase', 'dma', 'draw', 'find'],
+                   help='на 15 млн/с: гуляет момент чтения, DMA теряет выборки всегда или только при рисовании, не успевает поиск')
     a = p.parse_args()
     load = lambda path: open(path, 'rb').read() if path else None
     try:
-        s = Session(a.elf, stock=load(a.flash), locked=a.locked, spi=load(a.spi), freq=a.freq, volts=a.volts)
+        s = Session(a.elf, stock=load(a.flash), locked=a.locked, spi=load(a.spi), freq=a.freq, volts=a.volts, bad15=a.bad15)
     except (Error, OSError) as e:
         sys.exit(f'Ошибка: {e}')
     began = time.time()

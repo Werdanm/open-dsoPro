@@ -5,6 +5,7 @@
 //   TIM2 CH3        момент чтения внутри такта: данные АЦП верны через 18..30 нс после фронта
 //     период < 24:  запрос DMA прямо от TIM2 CH3        (DMA1, канал 1)
 //     иначе:        АЦП 10 МГц, TIM3 делит, запрос от TIM3 (DMA1, канал 3)
+//   На 15 МГц момент чтения находит проверка при включении, fastReadInit.
 //   На 20 МГц DMA не успевает: такт тот же, но порт читает процессор (fast_capture.S).
 //   TIM4            считает те же запросы. После остановки сравниваем с числом переносов:
 //                   расхождение = DMA не успел, запись помечается потерянной.
@@ -31,7 +32,9 @@ constexpr uint32_t kReadPhase = 4;             // 33 нс после фронт�
 volatile uint32_t laps = 0;                    // сколько раз DMA прошёл буфер целиком
 volatile bool active = false;
 uint32_t ringSize = hal::kRingSize;
-uint32_t phaseNow = kReadPhase;
+uint32_t testPhase = 0;                        // момент чтения на время проверки, 0 = обычный
+uint32_t fastPhase = 0;                        // то же для 15 МГц, находит fastReadInit
+Gpio* dmaPort = GPIOC;                         // при проверке DMA читает порт A: там такт АЦП
 volatile bool burstMode = false;
 bool direct = true;
 uint32_t requested16 = 0;
@@ -245,7 +248,8 @@ void samplerStart(uint32_t period, bool burst, uint32_t size) {
     TIM2->PSC = 0;
     TIM2->ARR = adc - 1;
     TIM2->CCR1 = adc / 2;
-    TIM2->CCR3 = std::min(phaseNow, adc - 1);
+    const uint32_t phase = testPhase ? testPhase : period == kFastDmaPeriod && fastPhase ? fastPhase : kReadPhase;
+    TIM2->CCR3 = std::min(phase, adc - 1);
     TIM2->CCMR1 = 6u << 4;                     // CH1: PWM1
     TIM2->CCMR2 = 7u << 4;                     // CH3: PWM2, фронт в момент CCR3
     TIM2->CCER = 1;
@@ -273,7 +277,7 @@ void samplerStart(uint32_t period, bool burst, uint32_t size) {
     DMA1->ch[2].CCR = 0;
     DmaChannel& d = channel();
     DMA1->IFCR = 0x0FFFFFFF;
-    d.CPAR = reinterpret_cast<uint32_t>(&GPIOC->IDR);
+    d.CPAR = reinterpret_cast<uint32_t>(&dmaPort->IDR);
     d.CMAR = reinterpret_cast<uint32_t>(ring);
     d.CNDTR = size;
     // Высший приоритет, память 16 бит, периферия 16 бит, инкремент, кольцо, прерывание конца круга.
@@ -521,16 +525,16 @@ uint32_t dmaTest(uint32_t period, bool lcdLoad) {
 }
 
 uint32_t readPhase() { return kReadPhase; }
-bool phaseTest(uint16_t bad[kPhases]) {
+bool phaseTest(uint32_t period, uint16_t bad[kPhases]) {
     constexpr uint32_t n = hal::kSmallRing, skip = dso::Acquisition::kWarmup;
     uint32_t sum[kPhases] = {};
     int low = 255, high = 0;
     hal::setGain(0);
     for (int code = 116; code < 140; ++code) {                  // шум сам перекидывает код между соседними
         hal::setGroundCode(code);
-        for (uint32_t p = 1; p < kPhases; ++p) {
-            phaseNow = p;
-            hal::samplerStart(kPhases, true, n);
+        for (uint32_t p = 1; p < period; ++p) {
+            testPhase = p;
+            hal::samplerStart(period, true, n);
             // Рисуем: худший случай, DMA ждёт процессор и читает позже.
             for (uint32_t line = 0; active && line < 1000; ++line) hal::fill(0, 232 + int(line % 8), 320, 1, 0);
             hal::samplerStop();
@@ -545,10 +549,47 @@ bool phaseTest(uint16_t bad[kPhases]) {
             high = std::max(high, mean);
         }
     }
-    phaseNow = kReadPhase;
+    testPhase = 0;
     for (uint32_t p = 0; p < kPhases; ++p) bad[p] = uint16_t(std::min<uint32_t>(sum[p], 9999));
     return low < 126 && high > 129;
 }
+
+// На 15 МГц период 67 нс, а данные АЦП верны через 18...30 нс после фронта такта и до следующей смены.
+// Такт выведен на PA0, первые 33 нс он высокий. Поэтому DMA читает порт A вместо АЦП: если такт
+// в этот миг всегда низкий, даже при рисовании, то и данные АЦП в нём верны. Сигнал на входе не мешает.
+bool fastReadInit() {
+    constexpr uint32_t n = hal::kSmallRing, P = hal::kFastDmaPeriod;
+    uint32_t good = 0;                                          // бит p: чтение на p тактов позже фронта годится
+    dmaPort = GPIOA;
+    for (uint32_t p = 1; p < P; ++p) {
+        testPhase = p;
+        bool low = true;
+        for (const bool draw : {false, true}) {
+            hal::samplerStart(P, true, n);
+            for (const uint32_t from = DWT_CYCCNT; active && DWT_CYCCNT - from < n * P * 16;)
+                if (draw) hal::fill(0, 232, 320, 1, 0); else hal::samplerRunning();
+            low = low && !active;                               // DMA вообще не работает
+            if (hal::samplerLost()) low = false;
+            for (uint32_t i = dso::Acquisition::kWarmup; i < n; ++i) if (hal::ring[i] & 1) low = false;
+        }
+        good |= uint32_t(low) << p;
+    }
+    dmaPort = GPIOC;
+    testPhase = 0;
+    fastPhase = 0;
+    // Момент 0 таймер не умеет (нет фронта), судим о нём по соседям.
+    if ((good >> 1 & 1) && (good >> (P - 1) & 1)) good |= 1;
+    if (good == (1u << P) - 1) return false;                    // высоким такт не видели ни разу: его нет на ножке
+    // Берём самый далёкий от негодных, из двух равных соседей поздний: ранний край опаснее.
+    uint32_t best = 0;
+    for (uint32_t p = 1; p < P; ++p) {
+        uint32_t room = 0;
+        while ((good >> ((p + room) % P) & 1) && (good >> ((p + P - room) % P) & 1)) ++room;
+        if (room > best || (room && room == best && p == fastPhase + 1)) { best = room; fastPhase = p; }
+    }
+    return fastPhase != 0;
+}
+uint32_t fastReadPhase() { return fastPhase; }
 
 // АЦП выдаёт новые данные через 18...30 нс после фронта такта, а период всего 50 нс, поэтому
 // важно, в какой момент внутри него читать. Такт выведен на PA0: читаем тем же кодом порт A

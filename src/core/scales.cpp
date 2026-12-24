@@ -8,14 +8,14 @@ namespace {
 constexpr uint32_t kRawWindow = 12'000;    // точек на экран: остальное кольцо нужно для поиска
 constexpr uint32_t kMapWindow = 3'000;
 constexpr uint32_t kCpuWindow = 4'500;
-// Поиск без пауз не должен оставить на экране слишком мало точек. Без упаковки это 10 млн/с,
+// Поиск без пауз не должен оставить на экране слишком мало точек. Без упаковки это 15 или 10 млн/с,
 // и другого способа ничего не пропустить нет. С упаковкой 2,5 млн/с, тут уже лучше 10 млн с паузами.
 constexpr uint32_t kLiveWindow = 25, kStreamWindow = 400;
 constexpr uint32_t kPackedWindow = 20'000;
 constexpr uint32_t kCellWindow = 10'000;   // Peak и HD: точка занимает 2 байта
 // До 24 тактов АЦП тактируется с частотой выборки, дальше всегда 10 МГц и прореживание,
 // поэтому большие периоды кратны 12.
-constexpr uint32_t kPeriods[] = {12, 15, 20, 24, 48, 60, 120, 240, 300, 600, 1200, 3000, 6000, 12000, 30000};
+constexpr uint32_t kPeriods[] = {hal::kFastDmaPeriod, 12, 15, 20, 24, 48, 60, 120, 240, 300, 600, 1200, 3000, 6000, 12000, 30000};
 }  // namespace
 
 uint64_t windowCycles(int tb) { return uint64_t(kTimebaseNs[tb]) * kDivsX * hal::kCyclesPerUs / 1000; }

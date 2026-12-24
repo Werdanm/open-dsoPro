@@ -21,8 +21,12 @@ uint32_t dmaTest(uint32_t period, bool lcdLoad);
 // Сигнал не нужен: ноль проходит через середину шкалы, где меняются сразу все восемь бит. Возвращает false,
 // если середина не встретилась. Общий вход лучше замкнуть.
 constexpr uint32_t kPhases = 12;
-bool phaseTest(uint16_t bad[kPhases]);
+// period: 12 или hal::kFastDmaPeriod, во втором случае p = 1...7.
+bool phaseTest(uint32_t period, uint16_t bad[kPhases]);
 uint32_t readPhase();                          // нынешний выбор
+// Можно ли на 15 МГц читать АЦП вовремя, и в какой момент. Сигнал не нужен. false: не вышло.
+bool fastReadInit();
+uint32_t fastReadPhase();                      // выбранный момент, 0 = не нашёлся
 // Проверить чтение АЦП процессором на 20 МГц и выбрать момент чтения. false: не вышло.
 bool cpu20Init();
 uint32_t cpu20CyclesX100();                    // тактов на выборку × 100, должно быть 600

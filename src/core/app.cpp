@@ -22,6 +22,7 @@ constexpr int kZeroCode[2] = {32, 224};     // между ними меряем 
 constexpr int kMemX = 130, kMemW = 74;
 
 constexpr bool isPad(Key k) { return k == KeyUp || k == KeyDown || k == KeyLeft || k == KeyRight; }
+constexpr uint32_t kCalmPeriod = 12;                      // 10 млн/с
 constexpr bool hasLong(Key k) { return k == KeyOk || k == KeyTrig || k == KeyHalf || k == KeyMenu || k == KeyProbe; }
 template <class T> T step(T v, int dir, int count) { return T((int(v) + (dir < 0 ? count - 1 : 1)) % count); }
 const char* eraseQuestion() { return tr("OK again: erase sector", "OK ещё раз: стереть"_ru); }
@@ -137,9 +138,13 @@ SamplePlan App::plan() const {
     const bool usual = auto_ == Auto::Off;  // автонастройке хватает обычного захвата
     // В Auto пропускать нечего, поэтому там всегда самая высокая частота выборки.
     const bool waits = usual && mode_ != TrigMode::Auto;
+    // Поиск по ширине всё время ожидания разбирает каждый фронт. На 15 млн/с на частом сигнале ему не хватило бы
+    // времени, поэтому через DMA он берёт не больше 10. И Normal с Single тоже, если за 15 поиск не успевает.
+    const bool calm = set_.type >= TrigType::PulseHigh || (waits && livePeriod_ != hal::kFastDmaPeriod);
+    const uint32_t least = calm ? kCalmPeriod : 0;
     return planTimebase(auto_ == Auto::Zero ? 11 : tb_,
-                        {minPeriod_, packFrom_, usual ? set_.acquire : Acquire::Normal, usual && set_.phosphor,
-                         cpu20_ && (!waits || set_.fast20), waits, livePeriod_});
+                        {std::max(minPeriod_, least), packFrom_, usual ? set_.acquire : Acquire::Normal, usual && set_.phosphor,
+                         cpu20_ && (!waits || set_.fast20), waits, livePeriod_ ? std::max(livePeriod_, least) : 0});
 }
 
 // На пологом шумном сигнале обычного гистерезиса мало: триггер ловит и фронт, и спад, и среднее

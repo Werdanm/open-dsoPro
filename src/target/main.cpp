@@ -25,7 +25,7 @@ void drawText(int x, int y, int w, const char* s, uint16_t color, uint16_t bg) {
 constexpr uint32_t kTestPeriods[] = {6, 8, 10, 12, 15, 20, 24, 48};
 uint32_t lostQuiet[8], lostBusy[8];               // результаты последней самопроверки
 bool tested = false;
-uint16_t phaseBad[board::kPhases];
+uint16_t phaseBad[board::kPhases], fastBad[board::kPhases];   // на 10 и на 15 МГц
 bool phaseSeen = false;                           // ноль прошёл через середину шкалы
 
 void boardReport(remote::Text& t) {
@@ -41,12 +41,17 @@ void boardReport(remote::Text& t) {
     t.add("cpu20", cpu20);
     t.add("cpu20_x100", board::cpu20CyclesX100());
     t.add("stack_free", board::stackFree());
+    t.add("phase15_now", board::fastReadPhase());
     if (!tested) return;
     char name[80];
-    char* e = name;
-    for (uint32_t p = 1; p < board::kPhases; ++p) e = put(si(e, std::min<int>(phaseBad[p], 999), 0, ""), p + 1 < board::kPhases ? "," : "");
-    t.add("phase_bad", phaseSeen ? name : "no");
+    const auto phases = [&](const uint16_t* bad, uint32_t n) {
+        char* e = name;
+        for (uint32_t p = 1; p < n; ++p) e = put(si(e, std::min<int>(bad[p], 999), 0, ""), p + 1 < n ? "," : "");
+        return phaseSeen ? name : "no";
+    };
+    t.add("phase_bad", phases(phaseBad, board::kPhases));
     t.add("phase_now", board::readPhase());
+    t.add("phase15_bad", phases(fastBad, hal::kFastDmaPeriod));
     for (int i = 0; i < 8; ++i) {
         si(put(name, "lost_idle_"), kTestPeriods[i], 0, "");
         t.add(name, lostQuiet[i]);
@@ -88,9 +93,18 @@ void runSelfTest() {
     e = put(si(e, find10, 0, ""), " NOGAP ");
     if (live) si(e, hal::kCpuHz / live, 0, "SPS"); else put(e, "2.5MSPS");
     drawText(4, y + 2, 312, b, kWhite, 0);
-    phaseSeen = board::phaseTest(phaseBad);
-    const uint32_t wrong = phaseBad[board::readPhase()];
-    if (phaseSeen) si(put(b, "ADC READ ERRORS: "), wrong, 0, ""); else put(b, "ADC READ: SHORT THE INPUT TO TEST");
+    remote::pollKeys();                                   // проверка долгая: пусть ПК видит, что прибор не завис
+    phaseSeen = board::phaseTest(board::kPhases, phaseBad);
+    remote::pollKeys();
+    phaseSeen = board::phaseTest(hal::kFastDmaPeriod, fastBad) && phaseSeen;
+    const uint32_t at15 = chosen == hal::kFastDmaPeriod ? board::fastReadPhase() : 0;   // 0: 15 МГц не используются
+    const uint32_t wrong = phaseBad[board::readPhase()] + (at15 ? fastBad[at15] : 0);
+    if (phaseSeen) {
+        e = put(si(put(b, "ADC READ ERRORS: "), phaseBad[board::readPhase()], 0, ""), ", 15M: ");
+        if (at15) si(e, fastBad[at15], 0, ""); else put(e, "OFF");
+    } else {
+        put(b, "ADC READ: SHORT THE INPUT TO TEST");
+    }
     drawText(4, y + 17, 312, b, phaseSeen && !wrong ? kGood : kBad, 0);
     drawText(4, y + 32, 312, "PRESS KEYS, OK TO EXIT", kWhite, 0);
     tested = true;
@@ -142,10 +156,13 @@ int main() {
     using board::Stage;
     board::init();
     board::stage(Stage::DmaTest);
-    // Самая быстрая выборка без потерь. Быстрее 10 МГц не берём: счётчик ловит потери,
-    // но не чтение данных в момент их смены, это надо смотреть на живом сигнале.
+    // Самая быстрая выборка без потерь.
     for (uint32_t p : {12u, 15u, 20u, 24u})
         if (board::dmaTest(p, false) == 0) { chosen = p; break; }
+    // 15 МГц берём, только если DMA успевает и при рисовании, и читает не в момент смены данных: счётчик потерь
+    // такое чтение не ловит. Не вышло хоть что-то: остаётся 10 МГц.
+    constexpr uint32_t kFast = hal::kFastDmaPeriod;
+    if (chosen == 12 && board::fastReadInit() && !board::dmaTest(kFast, false) && !board::dmaTest(kFast, true)) chosen = kFast;
     // И самая быстрая, при которой можно одновременно рисовать.
     for (uint32_t p : {48u, 60u, 120u})
         if (board::dmaTest(p, true) == 0) { drawSafe = p; break; }
@@ -154,10 +171,10 @@ int main() {
     board::stage(Stage::Benchmark);
     cost10 = board::scanCostX10(48);
     // Самая быстрая выборка, за которой поиск успевает с запасом 12% на остальной цикл.
-    for (uint32_t p : {12u, 15u, 20u, 24u}) {
+    for (const uint32_t p : {kFast, uint32_t(12), uint32_t(15), uint32_t(20), uint32_t(24)}) {
         if (p < chosen) continue;
         find10 = board::searchCostX10(p);
-        if (find10 * 100 <= p * 10 * 88) { live = p; break; }
+        if (hal::samplerLost() == 0 && find10 * 100 <= p * 10 * 88) { live = p; break; }
     }
     board::stage(Stage::SelfTest);
     if (hal::keys() == 1u << (KeyOk - 1)) runSelfTest();

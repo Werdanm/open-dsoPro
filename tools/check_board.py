@@ -66,20 +66,31 @@ def check(d, port, stock):
     runs = [session(d, port, ['--upset', 'jump'], 'crash'),
             session(d, port + 1, ['--upset', 'stack'], 'crash'),
             session(d, port + 2, ['--freq', '0', '--volts', '0'], 'phase', 'crash', 'info'),
+            session(d, port + 8, ['--bad15', 'phase'], 'info'),
+            session(d, port + 9, ['--bad15', 'dma'], 'info'),
+            session(d, port + 10, ['--bad15', 'draw'], 'info'),
+            session(d, port + 11, ['--bad15', 'find'], 'info'),
             session(d, port + 3, ['--flash', 'stock.bin'], 'program', 'info'),
             session(d, port + 4, ['--flash', 'stock.bin'], 'program=text.bin'),
             session(d, port + 5, ['--flash', 'stock.bin', '--locked', '--spi', 'small.bin'], 'spi=copy.bin', 'program'),
             session(d, port + 6, ['--flash', 'stock.bin', '--locked'], 'unlock=nokey.bin'),
             session(d, port + 7, ['--flash', 'stock.bin', '--locked'], 'unlock=key.bin', 'program')]
-    with ThreadPoolExecutor(8) as pool:
-        jump, stack, phase, burn, bad, locked, nokey, freed = pool.map(finish, runs)
+    with ThreadPoolExecutor(len(runs)) as pool:
+        jump, stack, phase, late, lossy, drawing, busy, burn, bad, locked, nokey, freed = pool.map(finish, runs)
     copies = [n for n in os.listdir(d) if n.startswith('before-')]
     assert jump[0] == 0 and 'УПАЛ: сбой процессора' in jump[1] and '0x12345678' in jump[1], jump[1]
     assert 'переход по несуществующему адресу' in jump[1] and 'main+' in jump[1], jump[1]
     assert stack[0] == 0 and 'board::stackOverflow' in stack[1], stack[1]
     assert phase[0] == 0 and '<- сейчас' in phase[1] and 'годится' in phase[1], phase[1]
-    assert phase[1].count('ошибок') == 2 and 'не упал и работает' in phase[1], phase[1]
-    info = dict(x.split(' = ') for x in phase[1].splitlines() if ' = ' in x)
+    assert phase[1].count('ошибок') == 4 and phase[1].count('годится') == 2 and 'не упал и работает' in phase[1], phase[1]
+    table = lambda out: dict(x.split(' = ') for x in out.splitlines() if ' = ' in x)
+    info = table(phase[1])
+    assert info['dma_period'] == '8' and info['phase15_now'] != '0', phase[1]      # 15 млн/с приняты
+    for out in (late[1], lossy[1], drawing[1]):                                              # не прошли проверку: остаётся 10
+        assert table(out)['dma_period'] == '12' and int(table(out)['live_period']) >= 12, out
+    assert table(late[1])['phase15_now'] == '0', late[1]
+    assert table(lossy[1])['phase15_now'] != '0' and table(drawing[1])['phase15_now'] != '0', lossy[1] + drawing[1]
+    assert table(busy[1])['dma_period'] == '8' and int(table(busy[1])['live_period']) >= 12, busy[1]   # не успел только поиск
     assert info['state'] != 'STOP' and int(info['stack_free']) > 1000, phase[1]
     assert burn[0] == 0 and 'прошито и сверено' in burn[1] and 'board = gd32' in burn[1], burn[1]
     assert len(copies) == 1 and open(f(copies[0]), 'rb').read() == stock.ljust(1 << 18, b'\xff'), 'копия стока не сошлась'

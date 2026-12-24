@@ -139,6 +139,10 @@ bool Acquisition::timedOut() const {
 bool Acquisition::scanRange(uint64_t from, uint64_t to) {
     const uint64_t first = std::max(from, minTrig_);      // раньше сработать не может: нет предзаписи
     if (to > first) watched_ += (to - first) * cfg_.period;
+    // Обычному фронту не важно, что было задолго до разрешённого места. Разбор каждого фронта предзаписи на частом
+    // сигнале отставал бы от DMA, начало окна затиралось, и захват начинался бы заново без конца.
+    // Импульсу нужны все фронты: по ним измеряется ширина.
+    if (cfg_.trigger.type <= TrigType::Both && from + kChunk < minTrig_) from = std::min(to, minTrig_ - kChunk);
     while (from < to) {
         const uint32_t at = uint32_t(from) & (ringSize_ - 1);
         const uint32_t n = uint32_t(std::min<uint64_t>(to - from, ringSize_ - at));

@@ -17,7 +17,8 @@
 
 namespace {
 constexpr int kScale = 3, kBtnH = 44, kGap = 4;
-constexpr uint32_t kMinPeriod = 12, kScanCost = 18, kDrawSafe = 48;
+// Как на приборе: DMA до 15 млн/с, поиск 6 тактов на выборку (в симуляторе это половина kScanCost).
+constexpr uint32_t kMinPeriod = hal::kFastDmaPeriod, kScanCost = 12, kDrawSafe = 48;
 struct Btn { int key; const char* name; const wchar_t* label; WPARAM vk; };
 const Btn kButtons[12] = {                   // как на корпусе
     {1, "acdc", L"AC/DC [C]", 'C'},      {2, "up", L"\u25B2", VK_UP},

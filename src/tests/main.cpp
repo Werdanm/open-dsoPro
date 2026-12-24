@@ -308,7 +308,7 @@ static void triggerPointIsStable() {
     CHECK(worst < 0.05);
 }
 static void timebases() {
-    for (uint32_t minP : {12u, 15u, 20u, 24u})
+    for (uint32_t minP : {8u, 12u, 15u, 20u, 24u})
         for (uint32_t pack : {48u, 60u, 72u})
             for (Acquire acq : {Acquire::Normal, Acquire::Peak, Acquire::Hd})
                 for (bool ph : {false, true})
@@ -324,7 +324,7 @@ static void timebases() {
                         const SamplePlan all = planTimebase(i, {minP, pack, acq, ph, false, true});
                         if (kTimebaseNs[i] >= 50'000) CHECK(all.store != Store::Raw && all.period >= pack);
                         if (all.store != Store::Raw) CHECK(uint32_t(all.sppQ16 * kWaveW >> 16) >= 399);
-                        for (uint32_t live : {12u, 24u}) {
+                        for (uint32_t live : {8u, 12u, 24u}) {
                             const SamplePlan l = planTimebase(i, {minP, pack, acq, ph, false, true, live});
                             const SamplePlan on = planTimebase(i, {minP, pack, acq, ph, true, true, live});
                             CHECK((on.period == hal::kCpuPeriod) == cpu && !(cpu && on.live));
@@ -403,12 +403,13 @@ static void autosetFindsSignals() {
     }
 }
 
-static App& freshApp(const char* signal, bool cpu20 = false, uint32_t live = 0) {
+// minPeriod 8: прибор прошёл проверку на 15 млн/с. Поиск там стоит 6 тактов, как измерено на плате.
+static App& freshApp(const char* signal, bool cpu20 = false, uint32_t live = 0, uint32_t minPeriod = 12) {
     static App app;
     sim::reset();
     if (signal) sim::select(signal);
     app = App();
-    app.begin(12, 18, 48, cpu20, live);
+    app.begin(minPeriod, minPeriod < 12 ? 12 : 18, 48, cpu20, live);
     return app;
 }
 static void runFor(App& app, double ms) {
@@ -552,12 +553,12 @@ static void probeKeepsTrigger() {
 }
 // Одиночный импульс в случайный момент. Сколько из них поймал Single и что при этом обещал экран.
 static void setItem(App& app, MenuPage page, MenuItem item, int value);
-struct Odds { int tb; bool cpu20; uint32_t live; bool fast; int shots; bool normal = false; };
+struct Odds { int tb; bool cpu20; uint32_t live; bool fast; int shots; bool normal = false; uint32_t minPeriod = 12; };
 static void singleOdds(const Odds& o, double& caught, double& shown) {
     static double at;
     int got = 0, sum = 0;
     for (int n = 0; n < o.shots; ++n) {
-        App& app = freshApp(nullptr, o.cpu20, o.live);
+        App& app = freshApp(nullptr, o.cpu20, o.live, o.minPeriod);
         at = 1e9;
         if (o.fast) setItem(app, MenuPage::Trigger, MenuItem::Fast20, 1);
         sim::setSignal([](double t) { return t >= at && t < at + 2e-6 ? 3.0 : 0.0; });
@@ -606,6 +607,70 @@ static void singleCatchesAll() {
 static void fallbacksCatchAll() {                               // поиск успевает только на 5 млн или только с упаковкой
     allOf({{5, true, 24, false, 30}, {8, true, 24, false, 30}, {6, true, 0, false, 30}, {9, true, 0, false, 30},
            {5, true, 12, false, 30, true}, {8, true, 12, false, 30, true}, {10, true, 12, false, 30, true}});
+}
+static void fifteenCatchesAll() {
+    allOf({{0, true, 8, false, 30, false, 8}, {3, true, 8, false, 30, false, 8}, {6, true, 8, false, 30, false, 8},
+           {7, true, 8, false, 30, false, 8}, {8, true, 8, false, 30, false, 8}, {9, true, 8, false, 30, false, 8},
+           {3, true, 8, false, 30, true, 8}, {7, true, 8, false, 30, true, 8}, {5, true, 12, false, 30, false, 8}});
+}
+// Где прибор берёт 15 млн/с, а где остаётся на 10: поиск по ширине и плата, на которой поиск не успевает.
+static void fifteenWhereItFits() {
+    const auto period = [](int tb, uint32_t minPeriod, uint32_t live, bool normal, int type, bool phosphor = false) {
+        App& app = freshApp("square", true, live, minPeriod);
+        runFor(app, 200);
+        app.press(KeyHalf);                                     // уровень в середину сигнала
+        while (app.timebase() > tb) app.press(KeyLeft);
+        while (app.timebase() < tb) app.press(KeyRight);
+        if (type) {                                             // импульсы по 15 мкс, ловим короче 20
+            setItem(app, MenuPage::Trigger, MenuItem::Type, type);
+            setItem(app, MenuPage::Trigger, MenuItem::Width, 1);
+        }
+        if (phosphor) setItem(app, MenuPage::Display, MenuItem::Trace, 1);
+        if (normal) app.press(KeyTrig);
+        runFor(app, 400);
+        const Record& r = app.acquisition().record();
+        CHECK(r.length && !r.lost);
+        return r.basePeriod;
+    };
+    const int pulse = int(TrigType::PulseHigh);
+    for (int tb : {3, 6, 7}) CHECK(period(tb, 8, 8, true, 0) == 8);
+    CHECK(period(8, 8, 8, true, 0) == 12);                      // 100 мкс/дел: на 15 млн экран не влез бы в память
+    CHECK(period(7, 8, 8, false, 0) == 8);
+    CHECK(period(6, 8, 8, false, 0) == hal::kCpuPeriod);        // Auto на быстрых развёртках по-прежнему 20
+    CHECK(period(6, 8, 8, false, 0, true) == 8);                // а с люминофором 20 мкс/дел на 20 не помещается
+    for (int tb : {3, 7}) CHECK(period(tb, 8, 8, true, pulse) == 12);
+    CHECK(period(7, 8, 8, false, pulse) == 12);
+    CHECK(period(6, 8, 8, false, pulse) == hal::kCpuPeriod);    // предел 10 только для DMA
+    CHECK(period(5, 8, 12, true, 0) == 12);                     // DMA успевает, а поиск нет
+    CHECK(period(7, 8, 12, false, 0) == 8);
+    CHECK(period(0, 8, 24, true, 0) == 12 && period(3, 8, 0, true, 0) == 12);   // поиск не успевает и на 10: пропуски, но не на 15
+    for (int tb : {3, 7}) CHECK(period(tb, 12, 12, true, 0) == 12);   // проверка не прошла: всё как раньше
+}
+// Частый сигнал: разбор каждого фронта дороже времени между выборками. Захват всё равно не должен начинаться заново без конца.
+static void busySignalIsCaptured() {
+    for (uint32_t find : {21u, 38u}) for (uint32_t period : {8u, 12u}) for (bool right : {false, true})
+        for (TrigType type : {TrigType::Rise, TrigType::Fall, TrigType::Both}) {
+            sim::reset();
+            sim::setSignal([](double t) { return std::fmod(t * 5e5, 1.0) < 0.3 ? 2.5 : 0.0; });
+            const uint32_t points = 60'000 / period;            // экран на 50 мкс/дел
+            CaptureConfig c;
+            c.period = period; c.live = true; c.mode = TrigMode::Normal;
+            c.pre = right ? points - 25 : points / 2;
+            c.post = points - c.pre;
+            c.trigger.level = 135; c.trigger.type = type;
+            Acquisition a;
+            a.setScanCost(find * 2);                            // на поиск идёт половина
+            a.start(c);
+            int records = 0;
+            for (const uint64_t end = hal::now() + 120'000ull * 20; hal::now() < end;)
+                if (a.poll() == Acquisition::State::Done) {
+                    const Record& r = a.record();
+                    CHECK(r.triggered && !r.lost && r.trigQ16 >> 16 >= int64_t(c.pre) - 1);
+                    ++records;
+                    a.start(c);
+                }
+            CHECK(records > 20 && !a.stats().lateStops && !a.stats().scanGaps);
+        }
 }
 // Поиск не успевает за выборкой: 100% обещать нельзя, а записи должны остаться целыми.
 static void slowSearchIsAdmitted() {
@@ -2711,6 +2776,7 @@ int main(int argc, char** argv) {
         {"shortPressIsNeverMissed", shortPressIsNeverMissed},
         {"stopNeverHangs", stopNeverHangs}, {"singleKeepsTheEvent", singleKeepsTheEvent},
         {"missesAreHonest", missesAreHonest}, {"singleCatchesAll", singleCatchesAll},
+        {"fifteenCatchesAll", fifteenCatchesAll}, {"fifteenWhereItFits", fifteenWhereItFits}, {"busySignalIsCaptured", busySignalIsCaptured},
         {"fallbacksCatchAll", fallbacksCatchAll}, {"slowSearchIsAdmitted", slowSearchIsAdmitted}, {"cpuCaptureMeasures", cpuCaptureMeasures},
         {"voltsAreRight", voltsAreRight}, {"probeKeepsTrigger", probeKeepsTrigger}, {"zeroAdjust", zeroAdjust}, {"voltsAdjust", voltsAdjust}, {"calibrationStorage", calibrationStorage},
         {"settingsSurvive", settingsSurvive}, {"settingsWhileWaiting", settingsWhileWaiting}, {"settingsStorage", settingsStorage}, {"rmsAndMean", rmsAndMean},

@@ -679,26 +679,38 @@ def phase(scope):
         raise Error('самопроверка не открылась: выйди из меню и повтори')
     if i['phase_bad'] == 'no':
         raise Error('ноль не прошёл через середину шкалы: замкни вход, сделай Zero adjust и повтори')
-    bad = [int(x) for x in str(i['phase_bad']).split(',')]
-    now, runs, start = i['phase_now'], [], None
-    for p in range(1, len(bad) + 2):
-        good = p <= len(bad) and not bad[p - 1]
-        if good and start is None:
-            start = p
-        if not good and start is not None:
-            runs.append((p - start, start))
-            start = None
+    print('10 млн/с:')
+    phases(i['phase_bad'], i['phase_now'], 'поменять kReadPhase в src/target/hal_gd32.cpp и прошить заново')
+    print('15 млн/с:')
+    used = i['dma_period'] == 8
+    if not used:
+        print('  проверка при включении не прошла, прибор остаётся на 10 млн/с')
+    phases(i['phase15_bad'], i['phase15_now'] if used else 0, 'проверка при включении выбрала неудачно, поправить fastReadInit в src/target/hal_gd32.cpp')
+
+
+def phases(counts, now, advice):
+    """bad[0] это чтение через такт после фронта. Моменты идут по кругу: за последним снова первый."""
+    bad = [int(x) for x in str(counts).split(',')]
     for p, n in enumerate(bad, 1):
         print(f'  {p:2d} тактов после фронта, {p * 1000 / 120:5.1f} нс: {"верно" if not n else f"ошибок {n}"}{"   <- сейчас" if p == now else ""}')
-    if not runs:
+    if all(bad):
         raise Error('ошибки при любом моменте: на входе сигнал или большой шум. Замкни вход')
-    length, start = max(runs)
-    best = start + (length - 1) // 2
-    margin = min(now - start, start + length - 1 - now) if start <= now < start + length else -1
-    if margin >= 1 or best == now:
-        print(f'нынешнее значение {now} годится, запас до края {margin} такт.')
+    size = len(bad) + 1
+    good = [not bad[0] and not bad[-1]] + [not n for n in bad]       # момент 0 таймер не умеет, судим по соседям
+
+    def room(p):                                                     # тактов до ближайшего негодного
+        return next((d for d in range(size) if not good[(p + d) % size] or not good[p - d]), size)
+
+    if not now:
+        return
+    if not any(bad):
+        print('ошибок нет ни при каком моменте: смену данных поймать не удалось, запас неизвестен.')
+        return
+    best = max(range(1, size), key=room)
+    if room(now) >= 2 or room(now) == room(best) > 0:
+        print(f'нынешнее значение {now} годится, запас до края {room(now) - 1} такт.')
     else:
-        print(f'лучше {best}: поменять kReadPhase в src/target/hal_gd32.cpp и прошить заново')
+        print(f'лучше {best}: {advice}')
 
 
 def main():

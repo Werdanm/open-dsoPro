@@ -58,7 +58,7 @@ enum class Acquire : uint8_t { Normal, Peak, Hd };
 
 // Выбор частоты выборки под развёртку: как можно быстрее, но чтобы экран влез в память.
 struct PlanLimits {
-    uint32_t minPeriod = 12;       // самая быстрая выборка без потерь DMA
+    uint32_t minPeriod = 12;       // самая быстрая проверенная выборка через DMA
     uint32_t packFrom = 48;        // с этого периода процессор успевает упаковывать на ходу
     Acquire acquire = Acquire::Normal;
     bool phosphor = false;
