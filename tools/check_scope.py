@@ -5,16 +5,6 @@ SCOPE = os.path.abspath('tools/scope.py')
 SIM = os.path.abspath('.pio/build/sim/program.exe')
 
 
-def pixels(path):
-    raw, at, idat = open(path, 'rb').read(), 8, b''
-    while at < len(raw):
-        n = struct.unpack('>I', raw[at:at + 4])[0]
-        if raw[at + 4:at + 8] == b'IDAT':
-            idat += raw[at + 8:at + 8 + n]
-        at += n + 12
-    return zlib.decompress(idat)
-
-
 def rgb(path):
     """Точки картинки: через Pillow, если он есть, иначе своим разбором."""
     try:
@@ -59,7 +49,7 @@ with tempfile.TemporaryDirectory() as d:
     assert r.returncode == 0, r.stderr
     info = dict(x.split(' = ') for x in r.stdout.splitlines() if ' = ' in x)
     assert info['tb_ns'] == '50000' and info['mode'] == 'normal' and info['state'] == 'STOP', info
-    assert pixels(f('a.png')) == pixels(f('truth.png')), 'снимок отличается от экрана'
+    assert rgb(f('a.png')) == rgb(f('truth.png')), 'снимок отличается от экрана'
     rows = [list(map(float, x.split(','))) for x in open(f('a.csv')).read().splitlines()[1:]]
     assert len(rows) == int(info['rec_points']) and 1.8 < max(v[2] for v in rows) < 2.3
     spi = open(f('spi.bin'), 'rb').read()

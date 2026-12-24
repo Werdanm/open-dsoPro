@@ -9,28 +9,92 @@
   python tools/scope.py run put=dso12.gz     вернуть запись в прибор (захват должен стоять)
   python tools/scope.py csv=dso12.gz         запись в вольтах в dso12.csv, прибор не нужен
   python tools/scope.py --under-reset dump=stock.bin    копия внутренней flash, прошивка любая
+  python tools/scope.py --under-reset spi=spi.bin       копия SPI-флеш, прошивка любая, защита не мешает, ничего не стирает
+  python tools/scope.py --under-reset unlock=spi.bin    снять защиту от чтения. СОТРЁТ прежнюю прошивку, копия SPI-флеш обязательна
+  python tools/scope.py --under-reset program           прошить поверх стока; прежнюю прошивку сначала сохранит
+  python tools/scope.py program=stock.bin               вернуть сохранённую
+  python tools/scope.py crash                прибор завис или упал: где именно. Питание не выключать
+  python tools/scope.py phase                проверить момент чтения АЦП, вход замкнуть
 
 Действия выполняются по порядку. Кнопки: acdc up menu run left ok right auto probe down trig half;
 «ok+» долгое нажатие, «up*5» пять раз, «wait500» пауза в мс по часам прибора.
 Без платы: program.exe --signal sine --remote 6666, затем scope.py --port 6666 ...
 """
-import argparse, csv, gzip, os, re, socket, struct, subprocess, sys, time, zlib
+import argparse, csv, gzip, os, re, socket, struct, subprocess, sys, tempfile, time, zlib
 
 RAM, RAM_SIZE = 0x20000000, 48 * 1024
 MAGIC = (0x4F736444, 0x31786F42)
 # Порядок полей как в src/core/remote.hpp
-FIELDS = ['magic0', 'magic1', 'ticks', 'cmd', 'arg', 'keyMask', 'keyMs', 'full', 'kind', 'x', 'y', 'w', 'h', 'bytes']
+FIELDS = ['magic0', 'magic1', 'ticks', 'cmd', 'arg', 'keyMask', 'keyMs', 'stage', 'full', 'kind', 'x', 'y', 'w', 'h', 'bytes']
 OFFSET = {n: i * 4 for i, n in enumerate(FIELDS)}
 HEAD, DATA_WORDS = len(FIELDS), 640 // 4
 CMD = dict(info=1, shot=2, record=3, flash=4, files=5, get=6, put=7)
 TEXT, PIXELS, FILL, SAMPLES, BYTES, END, NEED = range(1, 8)
 KINDS = {'png': 1, 'gz': 2}                                    # FileKind в src/core/files.hpp
 KEYS = ['acdc', 'up', 'menu', 'run', 'left', 'ok', 'right', 'auto', 'probe', 'down', 'trig', 'half']
+STAGES = ['не начался', 'настройка ножек', 'включение экрана', 'проверка DMA', 'проверка чтения на 20 млн/с', 'замер скорости поиска',
+          'самопроверка', 'первый кадр', 'обычная работа']           # board::Stage
+CRASH = ['magic', 'number', 'cfsr', 'hfsr', 'mmfar', 'bfar', 'sp', 'r0', 'r1', 'r2', 'r3', 'r12', 'lr', 'pc', 'xpsr']
+CFSR = {0: 'исполнение данных как кода', 1: 'обращение к запрещённому адресу', 8: 'переход по несуществующему адресу',
+        9: 'обращение к несуществующему адресу', 10: 'обращение к несуществующему адресу (запись, место приблизительное)',
+        12: 'стек вышел за память', 16: 'неизвестная команда', 17: 'переход по чётному адресу', 18: 'неверный возврат из прерывания',
+        24: 'невыровненный адрес', 25: 'деление на ноль'}
+ELF = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '.pio', 'build', 'dsopro', 'firmware.elf')
+FLASH, FLASH_SIZE = 0x08000000, 256 * 1024
 UNITS = {'ns': 1, 'us': 1000, 'ms': 1000_000, 's': 1000_000_000}
 
 
 class Error(Exception):
     pass
+
+
+PROTECTED = ('внутренняя flash защищена от чтения: сохранить прежнюю прошивку нельзя, а снятие защиты её сотрёт.\n'
+             'Порядок действий в README, «Перед первой прошивкой»')
+# Программа для RAM: r2 байт из SPI1 (r0) в память (r1), затем остановка.
+#   loop: movs r3,#255; str r3,[r0,#12]; wait: ldr r3,[r0,#8]; lsls r3,#31; bpl wait
+#         ldr r3,[r0,#12]; strb r3,[r1]; adds r1,#1; subs r2,#1; bne loop; bkpt
+SPI_READER = [0x60C323FF, 0x07DB6883, 0x68C3D5FC, 0x3101700B, 0xD1F53A01, 0xBF00BE00]
+
+
+class Elf:
+    """Прошивка: содержимое flash и имена функций."""
+
+    def __init__(self, path):
+        with open(path, 'rb') as f:
+            d = f.read()
+        if d[:4] != b'\x7fELF' or struct.unpack_from('<H', d, 18)[0] != 40:
+            raise Error(f'{path}: это не прошивка ARM')
+        phoff, shoff = struct.unpack_from('<2I', d, 28)
+        phsize, phnum, shsize, shnum = struct.unpack_from('<4H', d, 42)
+        image, self.symbols = bytearray(b'\xff' * FLASH_SIZE), {}
+        end = 0
+        for i in range(phnum):
+            kind, off, _, at, size = struct.unpack_from('<5I', d, phoff + i * phsize)
+            if kind == 1 and size:
+                at -= FLASH
+                image[at:at + size] = d[off:off + size]
+                end = max(end, at + size)
+        self.image = bytes(image[:end + -end % 4])
+        sections = [struct.unpack_from('<10I', d, shoff + i * shsize) for i in range(shnum)]
+        for s in sections:
+            if s[1] == 2:
+                names = sections[s[6]][4]
+                for at in range(s[4], s[4] + s[5], 16):
+                    n, value, _, kind, _, index = struct.unpack_from('<3I2BH', d, at)
+                    if index and (kind & 15) < 3:
+                        self.symbols[d[names + n:d.index(b'\0', names + n)].decode()] = value
+        self.code = sorted((v & ~1, n) for n, v in self.symbols.items() if FLASH <= v < FLASH + end and n[:1] != '$')
+
+    def name(self, pc):
+        at, n = max((c for c in self.code if c[0] <= pc), default=(pc, '?'))
+        parts, i = [], 3 if n.startswith('_ZN') else 0            # _ZN3dso3App4tickEv -> dso::App::tick
+        i += n[i:i + 1] in ('K', 'V')
+        while i and (m := re.match(r'\d+', n[i:])):
+            i += len(m[0])
+            parts.append(n[i:i + int(m[0])])
+            i += int(m[0])
+        n = '::'.join(p for p in parts if p != '_GLOBAL__N_1') or n
+        return f'{pc:#010x} {n}+{pc - at:#x}'
 
 
 class OpenOcd:
@@ -46,7 +110,8 @@ class OpenOcd:
                 break
             except OSError:
                 if self.proc and self.proc.poll() is not None:
-                    raise Error('OpenOCD не подключился к прибору, его сообщения выше')
+                    raise Error('OpenOCD не подключился к прибору, его сообщения выше. '
+                                'Если в приборе сток, нужен --under-reset и провод к NRST')
                 time.sleep(0.1)
         else:
             self.close()
@@ -69,7 +134,8 @@ class OpenOcd:
             cmd += ['-c', 'init']
         self.proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL)
 
-    def run(self, command):
+    def run(self, command, limit=30):
+        self.s.settimeout(limit)
         self.s.sendall(('set c [catch {' + command + '} r]; format "%d %s" $c $r').encode() + b'\x1a')
         out = b''
         while not out.endswith(b'\x1a'):
@@ -106,22 +172,46 @@ class OpenOcd:
                 self.proc.kill()
 
 
-class Scope:
-    def __init__(self, ocd):
-        self.ocd = ocd
-        self.box = self.find()
-        self.set('cmd', 0)
-        self.set('full', 0)
+def write_png(path, screen):
+    rows = b''.join(b'\0' + b''.join(
+        bytes((p >> 11 << 3 | p >> 13, (p >> 5 & 63) << 2 | p >> 9 & 3, (p & 31) << 3 | p >> 2 & 7))
+        for p in screen[r * 320:r * 320 + 320]) for r in range(240))
+    chunk = lambda t, d: struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d))
+    with open(path, 'wb') as f:
+        f.write(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>2I5B', 320, 240, 8, 2, 0, 0, 0)) +
+                chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b''))
 
-    def find(self):
-        step = 1024
-        ram = []
+
+def find_box(ocd):
+    for _ in range(6):                                       # сразу после включения ящика ещё нет
+        step, ram = 1024, []
         for a in range(RAM, RAM + RAM_SIZE, step * 4):
-            ram += self.ocd.read(a, step)
+            ram += ocd.read(a, step)
         for i in range(len(ram) - HEAD):
             if (ram[i], ram[i + 1]) == MAGIC:
                 return RAM + i * 4
-        raise Error('в памяти нет ящика: прошита не open-dsoPro или она старая')
+        time.sleep(0.5)
+    raise Error('в памяти нет ящика: прошита не open-dsoPro, она старая или упала раньше, чем начала работать')
+
+
+class Scope:
+    def __init__(self, ocd):
+        self.ocd = ocd
+        self.box = find_box(ocd)
+        for _ in range(600):                                 # запуск с проверками занимает секунду-две
+            if self.ocd.read(self.box + OFFSET['stage'], 1)[0] >= len(STAGES) - 1 or not self.booting():
+                break
+            time.sleep(0.05)
+        else:
+            raise Error('прибор не закончил запуск. Где застрял, покажет scope.py crash')
+        self.set('cmd', 0)
+        self.set('full', 0)
+
+    def booting(self):
+        """У симулятора шагов запуска нет, у открытой самопроверки часы идут: ждать не надо."""
+        first = self.ticks()
+        time.sleep(0.02)
+        return self.ticks() == first
 
     def set(self, field, *values):
         self.ocd.write(self.box + OFFSET[field], *values)
@@ -138,7 +228,7 @@ class Scope:
             if now != seen:
                 seen, stuck = now, time.time()
             elif time.time() - stuck > 10:
-                raise Error('прошивка не отвечает: часы прибора стоят')
+                raise Error('прошивка не отвечает: часы прибора стоят. Где именно, покажет scope.py crash')
             time.sleep(min(0.05, ms / 4000))
 
     def key(self, name, times=1, long=False):
@@ -192,13 +282,7 @@ class Scope:
                 seen[at:at + w] = b'\1' * w
         if not all(seen) or len(screen) != 320 * 240:
             raise Error('снимок пришёл не целиком')
-        rows = b''.join(b'\0' + b''.join(
-            bytes((p >> 11 << 3 | p >> 13, (p >> 5 & 63) << 2 | p >> 9 & 3, (p & 31) << 3 | p >> 2 & 7))
-            for p in screen[r * 320:r * 320 + 320]) for r in range(240))
-        chunk = lambda t, d: struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d))
-        with open(path, 'wb') as f:
-            f.write(b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>2I5B', 320, 240, 8, 2, 0, 0, 0)) +
-                    chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b''))
+        write_png(path, screen)
 
     def record(self, path):
         i = self.info()
@@ -385,15 +469,210 @@ def new_file(path):
 
 def dump(ocd, path):
     new_file(path)
-    if ocd.read(0x4002201C, 1)[0] & 2:                       # FLASH_OBR, бит RDPRT
-        raise Error('внутренняя flash защищена от чтения. Защиту не снимать: это сотрёт её целиком')
-    words = []
-    for a in range(0x08000000, 0x08040000, 4096):
-        words += ocd.read(a, 1024)
-    data = struct.pack(f'<{len(words)}I', *words)
+    data = flash_all(ocd)
     with open(path, 'wb') as f:
         f.write(data)
     print(f'{path}: {len(data)} байт, CRC32 {zlib.crc32(data):08x}')
+
+
+def protected(ocd):
+    return bool(ocd.read(0x4002201C, 1)[0] & 2)              # FLASH_OBR, бит RDPRT
+
+
+def spi_dump(ocd, path):
+    """Копия SPI-флеш без помощи прошивки. Работает из RAM: внутренняя flash не нужна и не меняется."""
+    new_file(path)
+    code, buf, block, spi = RAM, RAM + 0x1000, 0x8000, 0x40013000
+    ocd.run('reset halt')                                    # всё выключено, частота 8 МГц
+    ocd.write(0x40021018, 1 | 1 << 2 | 1 << 4 | 1 << 12)     # питание AFIO, портов A и C, SPI1
+    ocd.write(0x40011010, 1 << 4)                            # PC4 = CS флеш, пока не выбрана
+    ocd.write(0x40011000, 0x44434444)
+    ocd.write(0x40010800, 0xB4B44444)                        # PA5 SCK, PA6 MISO, PA7 MOSI
+    ocd.write(spi, 0x344)                                    # ведущий, 4 МГц
+    ocd.write(code, *SPI_READER)
+
+    def ask(command, size):
+        ocd.write(0x40011014, 1 << 4)
+        for b in command:
+            ocd.write(spi + 12, b)
+            ocd.read(spi + 12, 1)
+        if size:
+            ocd.run(f'reg r0 {spi:#x}; reg r1 {buf:#x}; reg r2 {size}; reg xpsr 0x1000000; reg primask 1; '
+                    f'resume {code:#x}; wait_halt 5000')
+        ocd.write(0x40011010, 1 << 4)
+        words = ocd.read(buf, (size + 3) // 4) if size and size <= 4096 else \
+            [w for a in range(buf, buf + size, 4096) for w in ocd.read(a, 1024)]
+        return struct.pack(f'<{len(words)}I', *words)[:size]
+
+    ask([0xAB], 0)                                           # разбудить, если спит
+    maker, _, power = ask([0x9F], 3)
+    if maker in (0, 0xFF) or not 16 <= power <= 24:
+        raise Error('SPI-флеш не отвечает')
+    if ask([0x05], 1)[0] & 1:
+        raise Error('SPI-флеш занята записью, повтори')
+
+    def whole():
+        return b''.join(ask([3, a >> 16, a >> 8 & 255, a & 255], block) for a in range(0, 1 << power, block))
+    data = whole()
+    if data != whole():
+        raise Error('два чтения не совпали, копия не сохранена. Попробуй --speed 400')
+    with open(path, 'wb') as f:
+        f.write(data)
+    print(f'{path}: {len(data)} байт, CRC32 {zlib.crc32(data):08x}, прочитано дважды')
+    warn_key(data)
+    try:
+        print('номер чипа:', struct.pack('<3I', *ocd.read(0x1FFFF7E8, 3)).hex())
+    except Error as e:
+        print('! номер чипа не прочитался:', e)
+    print('Выключи и включи прибор: после отладчика защищённая прошивка сама не продолжит работу')
+
+
+def warn_key(data):
+    empty = len(data) > 0x191000 and not data[0x190000:0x191000].strip(b'\xff')
+    if empty:
+        print('! ключ активации стока (0x190000) пуст: на сток с этой копией не вернуться')
+    return empty
+
+
+def unlock(ocd, path):
+    """Снять защиту от чтения. Контроллер при этом сам стирает всю внутреннюю flash."""
+    if not protected(ocd):
+        print('защиты от чтения нет, снимать нечего')
+        return
+    with open(path, 'rb') as f:
+        data = f.read()
+    if len(data) < 1 << 21 or not data.strip(b'\xff') or warn_key(data):
+        raise Error(f'{path}: это не полная копия SPI-флеш с ключом. Сначала spi=файл.bin')
+    ocd.run('reset halt')
+    try:
+        ocd.run('flash probe 0; stm32f1x unlock 0', 60)
+    except Error as e:                                       # стирание долгое, отладчик мог не дождаться: судим по итогу
+        print(f'! {e}')
+    time.sleep(2)
+    ocd.run('reset halt')
+    if protected(ocd):
+        raise Error('защита ещё стоит. Выключи и включи прибор и повтори unlock: если она уже снята, команда это скажет')
+    print('защита снята, внутренняя flash стёрта. Теперь program')
+
+
+def flash_all(ocd):
+    if protected(ocd):
+        raise Error(PROTECTED)
+    words = []
+    for a in range(FLASH, FLASH + FLASH_SIZE, 4096):
+        words += ocd.read(a, 1024)
+    return struct.pack(f'<{len(words)}I', *words)
+
+
+def program(ocd, path):
+    """Прошить и сверить. Чужую прошивку сначала сохранить: второй копии может не быть."""
+    if path.lower().endswith('.elf'):
+        if not os.path.exists(path):
+            raise Error(f'нет {path}, сначала собрать: pio run -e dsopro')
+        image = Elf(path).image
+    else:
+        with open(path, 'rb') as f:
+            image = f.read()
+    stack, start = struct.unpack_from('<2I', image.ljust(8, b'\0'))
+    if len(image) > FLASH_SIZE or not RAM < stack <= RAM + RAM_SIZE or not start & 1 or not FLASH <= start < FLASH + len(image):
+        raise Error(f'{path}: это не образ внутренней flash')
+    ocd.run('halt')
+    before = flash_all(ocd)
+    if struct.pack('<2I', *MAGIC) not in before and before.strip(b'\xff'):
+        copy = f'before-{zlib.crc32(before):08x}.bin'
+        if not os.path.exists(copy):
+            with open(copy, 'wb') as f:
+                f.write(before)
+        with open(copy, 'rb') as f:
+            if f.read() != before:
+                raise Error(f'{copy}: копия прежней прошивки не сошлась, не прошиваю')
+        print(f'прежняя прошивка сохранена: {copy}')
+    with tempfile.TemporaryDirectory() as d:
+        name = os.path.join(d, 'image.bin').replace(os.sep, '/')
+        with open(name, 'wb') as f:
+            f.write(image)
+        ocd.run('reset halt')
+        ocd.run(f'flash write_image erase {{{name}}} {FLASH:#x} bin', 180)
+    after = flash_all(ocd)                                   # сверяем сами, а не верим отладчику
+    if after[:len(image)] != image:
+        raise Error('записалось не то. Питание не выключать, повторить program')
+    ocd.run('reset run')
+    print(f'{path}: прошито и сверено, {len(image)} байт')
+
+
+def crash(ocd):
+    """Где остановилась прошивка. Прибор не останавливает и ничего в нём не меняет."""
+    elf = Elf(ELF) if os.path.exists(ELF) else None
+    if elf:
+        same = lambda at: ocd.read(FLASH + at, 256) == list(struct.unpack_from('<256I', elf.image, at))
+        if not all(same(at) for at in (0, len(elf.image) // 8 * 4, len(elf.image) - 1024)):
+            print('! в приборе не та сборка, что в .pio/build/dsopro: имена функций не показываю')
+            elf = None
+    name = (lambda a: elf.name(a & ~1)) if elf else (lambda a: f'{a:#010x}')
+    box = find_box(ocd)
+    at = lambda field: box + OFFSET[field]
+    stage = ocd.read(at('stage'), 1)[0]
+    print('дошёл до шага:', STAGES[stage] if stage < len(STAGES) else stage)
+    c = ocd.read(box + HEAD * 4, len(CRASH) + 16)
+    r = dict(zip(CRASH, c))
+    if r['magic'] == 0x48535243:
+        kind = {2: 'NMI', 3: 'сбой процессора'}.get(r['number'], f'неожиданное прерывание {r["number"] - 16}')
+        print('УПАЛ:', kind)
+        for bit, text in CFSR.items():
+            if r['cfsr'] >> bit & 1:
+                print('  причина:', text)
+        if r['cfsr'] & 0x8000:
+            print(f'  адрес обращения: {r["bfar"]:#010x}')
+        print('  место:  ', name(r['pc']))
+        print('  вызвано:', name(r['lr']))
+        for a in c[len(CRASH):]:
+            if a:
+                print('          ', name(a))
+        print('  ' + ' '.join(f'{k}={r[k]:#x}' for k in ('r0', 'r1', 'r2', 'r3', 'r12', 'sp', 'cfsr', 'hfsr')))
+        return
+    first = ocd.read(at('ticks'), 1)[0]
+    time.sleep(0.5)
+    if ocd.read(at('ticks'), 1)[0] != first:
+        print('не упал и работает: часы идут')
+        return
+    print('не упал, но главный цикл стоит. Где сейчас процессор:')
+    for _ in range(8):                                       # DWT_PCSR: место в программе, читается на ходу
+        pc = ocd.read(0xE000101C, 1)[0]
+        print('  ', name(pc) if FLASH <= pc < FLASH + FLASH_SIZE else f'{pc:#010x} (процессор остановлен или не отвечает)')
+        time.sleep(0.05)
+
+
+def phase(scope):
+    """Самопроверка с подбором момента чтения АЦП: в какой такт после фронта данные ещё верны."""
+    scope.key('menu', long=True)
+    scope.wait(6000)
+    scope.key('ok')
+    scope.wait(300)
+    i = scope.info(True)
+    if 'phase_bad' not in i:
+        raise Error('самопроверка не открылась: выйди из меню и повтори')
+    if i['phase_bad'] == 'no':
+        raise Error('ноль не прошёл через середину шкалы: замкни вход, сделай Zero adjust и повтори')
+    bad = [int(x) for x in str(i['phase_bad']).split(',')]
+    now, runs, start = i['phase_now'], [], None
+    for p in range(1, len(bad) + 2):
+        good = p <= len(bad) and not bad[p - 1]
+        if good and start is None:
+            start = p
+        if not good and start is not None:
+            runs.append((p - start, start))
+            start = None
+    for p, n in enumerate(bad, 1):
+        print(f'  {p:2d} тактов после фронта, {p * 1000 / 120:5.1f} нс: {"верно" if not n else f"ошибок {n}"}{"   <- сейчас" if p == now else ""}')
+    if not runs:
+        raise Error('ошибки при любом моменте: на входе сигнал или большой шум. Замкни вход')
+    length, start = max(runs)
+    best = start + (length - 1) // 2
+    margin = min(now - start, start + length - 1 - now) if start <= now < start + length else -1
+    if margin >= 1 or best == now:
+        print(f'нынешнее значение {now} годится, запас до края {margin} такт.')
+    else:
+        print(f'лучше {best}: поменять kReadPhase в src/target/hal_gd32.cpp и прошить заново')
 
 
 def main():
@@ -414,11 +693,22 @@ def main():
             if name == 'dump' and value:
                 dump(ocd, value)
                 continue
+            if name in ('spi', 'unlock') and value:
+                (spi_dump if name == 'spi' else unlock)(ocd, value)
+                continue
+            if name == 'program':
+                program(ocd, value or ELF)
+                continue
+            if act == 'crash':
+                crash(ocd)
+                continue
             scope = scope or Scope(ocd)
             m = re.fullmatch(r'([a-z]+)(\+?)(?:\*(\d+))?', act)
             if act == 'info':
                 for k, v in {**scope.info(True), **scope.info()}.items():
                     print(f'{k} = {v}')
+            elif act == 'phase':
+                phase(scope)
             elif act == 'files':
                 for number, ext, size in scope.files():
                     print(f'{number}.{ext}  {size}')
@@ -432,6 +722,7 @@ def main():
                 with open(value, 'wb') as f:
                     f.write(first)
                 print(f'{value}: {len(first)} байт, CRC32 {zlib.crc32(first):08x}, прочитано дважды')
+                warn_key(first)
             elif name == 'tb' and (t := re.fullmatch(r'(\d+)(ns|us|ms|s)', value)):
                 scope.timebase(int(t[1]) * UNITS[t[2]])
             elif w := re.fullmatch(r'wait(\d+)', act):

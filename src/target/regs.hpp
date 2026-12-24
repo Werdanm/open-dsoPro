@@ -35,6 +35,10 @@ inline reg& FLASH_ACR = *reinterpret_cast<reg*>(0x40022000);
 inline reg& DWT_CTRL = *reinterpret_cast<reg*>(0xE0001000);
 inline reg& DWT_CYCCNT = *reinterpret_cast<reg*>(0xE0001004);
 inline reg& SCB_DEMCR = *reinterpret_cast<reg*>(0xE000EDFC);
+inline reg& SCB_CFSR = *reinterpret_cast<reg*>(0xE000ED28);
+inline reg& SCB_HFSR = *reinterpret_cast<reg*>(0xE000ED2C);
+inline reg& SCB_MMFAR = *reinterpret_cast<reg*>(0xE000ED34);
+inline reg& SCB_BFAR = *reinterpret_cast<reg*>(0xE000ED38);
 inline reg& NVIC_ISER0 = *reinterpret_cast<reg*>(0xE000E100);
 inline reg& NVIC_ICPR0 = *reinterpret_cast<reg*>(0xE000E280);
 

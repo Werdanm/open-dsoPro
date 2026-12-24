@@ -8,7 +8,7 @@
 #include "core/hal.hpp"
 
 // ПК находит ящик в памяти по этим двум словам, адрес ему знать не нужно.
-extern "C" { volatile remote::Box remoteBox = {{0x4F736444, 0x31786F42}, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {}}; }
+extern "C" { volatile remote::Box remoteBox = {{0x4F736444, 0x31786F42}, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, {}}; }
 
 namespace remote {
 bool mirroring = false;

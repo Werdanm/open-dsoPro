@@ -21,14 +21,17 @@
 extern "C" uint32_t fastCapture(uint16_t* out, Gpio* port, uint32_t entry, reg* timCr1);
 extern "C" const uint8_t fastPairs;
 
+extern "C" volatile remote::Box remoteBox;
+
 namespace {
 constexpr uint32_t kSlowAdcPeriod = 12;        // 10 МГц
 constexpr uint32_t kDirectBelow = 24;
-constexpr uint32_t kReadPhase = 4;             // 33 нс после фронта такта
+constexpr uint32_t kReadPhase = 4;             // 33 нс после фронта такта. Проверяет самопроверка, scope.py phase
 
 volatile uint32_t laps = 0;                    // сколько раз DMA прошёл буфер целиком
 volatile bool active = false;
 uint32_t ringSize = hal::kRingSize;
+uint32_t phaseNow = kReadPhase;
 volatile bool burstMode = false;
 bool direct = true;
 uint32_t requested16 = 0;
@@ -242,7 +245,7 @@ void samplerStart(uint32_t period, bool burst, uint32_t size) {
     TIM2->PSC = 0;
     TIM2->ARR = adc - 1;
     TIM2->CCR1 = adc / 2;
-    TIM2->CCR3 = std::min(kReadPhase, adc - 1);
+    TIM2->CCR3 = std::min(phaseNow, adc - 1);
     TIM2->CCMR1 = 6u << 4;                     // CH1: PWM1
     TIM2->CCMR2 = 7u << 4;                     // CH3: PWM2, фронт в момент CCR3
     TIM2->CCER = 1;
@@ -459,7 +462,10 @@ void delayUs(uint32_t us) {
 }
 bool clockOk() { return RCC->CFGR & (1u << 16); }
 
+void stage(Stage s) { remoteBox.stage = uint32_t(s); }
+
 void init() {
+    stage(Stage::Pins);
     SCB_DEMCR |= 1u << 24;
     DWT_CYCCNT = 0;
     DWT_CTRL |= 1;
@@ -499,6 +505,7 @@ void init() {
     DAC->CR = 1;
     SPI1->CR1 = (1u << 9) | (1u << 8) | (1u << 6) | (2u << 3) | (1u << 2);   // ведущий, 15 МГц
     NVIC_ISER0 = (1u << 11) | (1u << 13);
+    stage(Stage::Lcd);
     lcdInit();
 }
 
@@ -511,6 +518,36 @@ uint32_t dmaTest(uint32_t period, bool lcdLoad) {
         else hal::samplerRunning();
     }
     return hal::samplerLost();
+}
+
+uint32_t readPhase() { return kReadPhase; }
+bool phaseTest(uint16_t bad[kPhases]) {
+    constexpr uint32_t n = hal::kSmallRing, skip = dso::Acquisition::kWarmup;
+    uint32_t sum[kPhases] = {};
+    int low = 255, high = 0;
+    hal::setGain(0);
+    for (int code = 116; code < 140; ++code) {                  // шум сам перекидывает код между соседними
+        hal::setGroundCode(code);
+        for (uint32_t p = 1; p < kPhases; ++p) {
+            phaseNow = p;
+            hal::samplerStart(kPhases, true, n);
+            // Рисуем: худший случай, DMA ждёт процессор и читает позже.
+            for (uint32_t line = 0; active && line < 1000; ++line) hal::fill(0, 232 + int(line % 8), 320, 1, 0);
+            hal::samplerStop();
+            uint32_t total = 0;
+            for (uint32_t i = skip; i < n; ++i) total += dso::decode(hal::ring[i]);
+            const int mean = int(total / (n - skip));
+            for (uint32_t i = skip; i < n; ++i) {
+                const int d = int(dso::decode(hal::ring[i])) - mean;
+                sum[p] += d > 6 || d < -6;
+            }
+            low = std::min(low, mean);
+            high = std::max(high, mean);
+        }
+    }
+    phaseNow = kReadPhase;
+    for (uint32_t p = 0; p < kPhases; ++p) bad[p] = uint16_t(std::min<uint32_t>(sum[p], 9999));
+    return low < 126 && high > 129;
 }
 
 // АЦП выдаёт новые данные через 18...30 нс после фронта такта, а период всего 50 нс, поэтому

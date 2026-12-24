@@ -20,10 +20,20 @@ struct Box {
     uint32_t ticks;                         // время прибора, такты / 4096
     uint32_t cmd, arg;                      // пишет ПК, cmd последним; прибор обнуляет cmd
     uint32_t keyMask, keyMs;                // нажать кнопки на столько мс; keyMs последним
+    uint32_t stage;                         // до какого шага дошёл запуск, board::Stage
     uint32_t full;                          // 1 = кусок готов, 2 = готов и последний; ПК обнуляет
     uint32_t kind, x, y, w, h, bytes;
     uint8_t data[640];
 };
+
+// Сбой процессора: прошивка кладёт это в начало data и останавливается. Читает scope.py crash.
+struct Crash {
+    static constexpr uint32_t kMagic = 0x48535243;                  // «CRSH»
+    uint32_t magic, number, cfsr, hfsr, mmfar, bfar, sp;            // number: номер исключения
+    uint32_t r0, r1, r2, r3, r12, lr, pc, xpsr;                     // кадр, который сохранил процессор
+    uint32_t calls[16];                                             // похожее на адреса возврата, от ближнего
+};
+static_assert(sizeof(Crash) <= sizeof(Box::data));
 
 // Строки вида «имя=число». Не помещается: молча обрезается.
 class Text {

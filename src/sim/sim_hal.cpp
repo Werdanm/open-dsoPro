@@ -268,28 +268,83 @@ bool select(const std::string& name) {
     return false;
 }
 
-bool savePng(const std::string& path) {          // PNG без сжатия, чтобы не тянуть zlib
-    std::vector<uint8_t> raw;
+namespace {
+// deflate с готовой таблицей Хаффмана и поиском повторов: картинка в десятки раз меньше, а zlib не нужен.
+std::vector<uint8_t> deflate(const std::vector<uint8_t>& d) {
+    std::vector<uint8_t> out;
+    uint32_t acc = 0, have = 0;
+    auto bits = [&](uint32_t v, uint32_t n) {
+        acc |= v << have;
+        for (have += n; have >= 8; have -= 8, acc >>= 8) out.push_back(uint8_t(acc));
+    };
+    auto code = [&](uint32_t v, uint32_t n) { for (uint32_t i = n; i-- > 0;) bits(v >> i & 1, 1); };   // старшим битом вперёд
+    auto symbol = [&](uint32_t s) {
+        if (s < 144) code(0x30 + s, 8);
+        else if (s < 256) code(0x190 + s - 144, 9);
+        else if (s < 280) code(s - 256, 7);
+        else code(0xC0 + s - 280, 8);
+    };
+    // Длина или расстояние v (от нуля) -> номер группы и уточняющие биты; в группе 2^k значений.
+    auto group = [](uint32_t v, uint32_t k, uint32_t& extra, uint32_t& n) {
+        n = 0;
+        while (v >> n >= 2u << k) ++n;
+        extra = v & ((1u << n) - 1);
+        return (n << k) + (v >> n);
+    };
+    std::vector<int> head(1 << 15, -1), prev(d.size(), -1);
+    auto hash = [&](size_t i) { return (d[i] * 0x9E3779B1u ^ d[i + 1] * 0x85EBCA6Bu ^ d[i + 2] * 0xC2B2AE35u) >> 17; };
+    auto remember = [&](size_t i) { if (i + 2 < d.size()) { int& h = head[hash(i)]; prev[i] = h; h = int(i); } };
+    bits(3, 3);                                           // последний блок, готовая таблица
+    for (size_t i = 0; i < d.size();) {
+        size_t best = 0, dist = 0;
+        int at = i + 2 < d.size() ? head[hash(i)] : -1;
+        for (int tries = 256; at >= 0 && i - size_t(at) <= 32768 && tries; --tries, at = prev[size_t(at)]) {
+            size_t n = 0;
+            while (n < 258 && i + n < d.size() && d[size_t(at) + n] == d[i + n]) ++n;
+            if (n > best) { best = n; dist = i - size_t(at); }
+        }
+        if (best < 3) { symbol(d[i]); remember(i++); continue; }
+        uint32_t extra = 0, n = 0;
+        const uint32_t g = best == 258 ? 28 : group(uint32_t(best) - 3, 2, extra, n);
+        symbol(257 + g);
+        bits(extra, n);
+        code(group(uint32_t(dist) - 1, 1, extra, n), 5);
+        bits(extra, n);
+        while (best--) remember(i++);
+    }
+    symbol(256);
+    if (have) bits(0, 8 - have);
+    return out;
+}
+}  // namespace
+
+bool savePng(const std::string& path) {          // с палитрой, если цветов не больше 256
+    std::vector<uint16_t> colors(screen, screen + kW * kH);
+    std::sort(colors.begin(), colors.end());
+    colors.erase(std::unique(colors.begin(), colors.end()), colors.end());
+    const bool palette = colors.size() <= 256;
+    auto rgb = [](std::vector<uint8_t>& v, uint16_t p) {
+        const int r = p >> 11, g = p >> 5 & 63, b = p & 31;
+        v.push_back(uint8_t(r << 3 | r >> 2));
+        v.push_back(uint8_t(g << 2 | g >> 4));
+        v.push_back(uint8_t(b << 3 | b >> 2));
+    };
+    std::vector<uint8_t> raw, plte;
+    if (palette) for (uint16_t c : colors) rgb(plte, c);
     for (int y = 0; y < kH; ++y) {
         raw.push_back(0);
         for (int x = 0; x < kW; ++x) {
             const uint16_t p = screen[y * kW + x];
-            const int r = p >> 11, g = p >> 5 & 63, b = p & 31;
-            raw.push_back(uint8_t(r << 3 | r >> 2));
-            raw.push_back(uint8_t(g << 2 | g >> 4));
-            raw.push_back(uint8_t(b << 3 | b >> 2));
+            if (palette) raw.push_back(uint8_t(std::lower_bound(colors.begin(), colors.end(), p) - colors.begin()));
+            else rgb(raw, p);
         }
     }
     auto be = [](std::vector<uint8_t>& v, uint32_t x) { for (int s = 24; s >= 0; s -= 8) v.push_back(uint8_t(x >> s)); };
     std::vector<uint8_t> z = {0x78, 0x01};
     uint32_t a = 1, b = 0;
     for (uint8_t c : raw) { a = (a + c) % 65521; b = (b + a) % 65521; }
-    for (size_t i = 0; i < raw.size(); i += 65535) {
-        const uint16_t n = uint16_t(std::min<size_t>(65535, raw.size() - i));
-        z.push_back(i + n == raw.size());
-        for (uint16_t v : {n, uint16_t(~n)}) { z.push_back(uint8_t(v)); z.push_back(uint8_t(v >> 8)); }
-        z.insert(z.end(), raw.begin() + long(i), raw.begin() + long(i) + n);
-    }
+    const auto packed = deflate(raw);
+    z.insert(z.end(), packed.begin(), packed.end());
     be(z, b << 16 | a);
     std::vector<uint8_t> out = {0x89, 'P', 'N', 'G', 13, 10, 26, 10};
     auto chunk = [&](const char* type, const std::vector<uint8_t>& d) {
@@ -306,8 +361,10 @@ bool savePng(const std::string& path) {          // PNG без сжатия, ч�
     };
     std::vector<uint8_t> h;
     be(h, kW); be(h, kH);
-    h.insert(h.end(), {8, 2, 0, 0, 0});
-    chunk("IHDR", h); chunk("IDAT", z); chunk("IEND", {});
+    h.insert(h.end(), {8, uint8_t(palette ? 3 : 2), 0, 0, 0});
+    chunk("IHDR", h);
+    if (palette) chunk("PLTE", plte);
+    chunk("IDAT", z); chunk("IEND", {});
     FILE* f = std::fopen(path.c_str(), "wb");
     if (!f) return false;
     const bool ok = std::fwrite(out.data(), 1, out.size(), f) == out.size();

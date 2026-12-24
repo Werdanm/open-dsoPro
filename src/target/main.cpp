@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <initializer_list>
 
 #include "core/app.hpp"
@@ -24,6 +25,8 @@ void drawText(int x, int y, int w, const char* s, uint16_t color, uint16_t bg) {
 constexpr uint32_t kTestPeriods[] = {6, 8, 10, 12, 15, 20, 24, 48};
 uint32_t lostQuiet[8], lostBusy[8];               // результаты последней самопроверки
 bool tested = false;
+uint16_t phaseBad[board::kPhases];
+bool phaseSeen = false;                           // ноль прошёл через середину шкалы
 
 void boardReport(remote::Text& t) {
     t.add("board", "gd32");
@@ -37,8 +40,13 @@ void boardReport(remote::Text& t) {
     t.add("live_period", live);
     t.add("cpu20", cpu20);
     t.add("cpu20_x100", board::cpu20CyclesX100());
+    t.add("stack_free", board::stackFree());
     if (!tested) return;
-    char name[24];
+    char name[80];
+    char* e = name;
+    for (uint32_t p = 1; p < board::kPhases; ++p) e = put(si(e, std::min<int>(phaseBad[p], 999), 0, ""), p + 1 < board::kPhases ? "," : "");
+    t.add("phase_bad", phaseSeen ? name : "no");
+    t.add("phase_now", board::readPhase());
     for (int i = 0; i < 8; ++i) {
         si(put(name, "lost_idle_"), kTestPeriods[i], 0, "");
         t.add(name, lostQuiet[i]);
@@ -74,13 +82,17 @@ void runSelfTest() {
             if (cpu20) put(b, "CPU OK"); else si(put(b, "CPU "), board::cpu20CyclesX100(), 0, "");
             drawText(248, y, 70, b, cpu20 ? kGood : kBad, 0);
         }
-        y += 16;
+        y += 15;
     }
     char* e = put(si(put(b, "CYC X10: PACK "), cost10, 0, ""), " FIND ");
     e = put(si(e, find10, 0, ""), " NOGAP ");
     if (live) si(e, hal::kCpuHz / live, 0, "SPS"); else put(e, "2.5MSPS");
-    drawText(4, y + 4, 312, b, kWhite, 0);
-    drawText(4, y + 24, 312, "PRESS KEYS, OK TO EXIT", kWhite, 0);
+    drawText(4, y + 2, 312, b, kWhite, 0);
+    phaseSeen = board::phaseTest(phaseBad);
+    const uint32_t wrong = phaseBad[board::readPhase()];
+    if (phaseSeen) si(put(b, "ADC READ ERRORS: "), wrong, 0, ""); else put(b, "ADC READ: SHORT THE INPUT TO TEST");
+    drawText(4, y + 17, 312, b, phaseSeen && !wrong ? kGood : kBad, 0);
+    drawText(4, y + 32, 312, "PRESS KEYS, OK TO EXIT", kWhite, 0);
     tested = true;
     waitRelease();
     uint16_t old = 0, held = hal::keys();             // held: не отпущены с начала, выходом не считаются
@@ -93,18 +105,43 @@ void runSelfTest() {
         old = k;
         e = put(b, "KEY CODE:");
         for (int i = 0; i < 12; ++i) if (k >> i & 1) { e = put(e, " "); e = si(e, i + 1, 0, ""); }
-        drawText(4, y + 40, 312, b, kGood, 0);
+        drawText(4, y + 48, 312, b, kGood, 0);
         if ((k & ~held) == 1u << (KeyOk - 1)) { waitRelease(); return; }
     }
 }
 }  // namespace
+
+// Без отладчика причину сбоя можно переписать с экрана.
+void board::showCrash(const remote::Crash& c) {
+    hal::tap = nullptr;
+    remote::mirroring = false;
+    auto hex = [](char* p, uint32_t v) {
+        for (int s = 28; s >= 0; s -= 4) *p++ = "0123456789ABCDEF"[v >> s & 15];
+        *p = 0;
+        return p;
+    };
+    char b[48];
+    hal::fill(0, 0, 320, 240, 0);
+    drawText(4, 4, 312, "FIRMWARE CRASHED. PHOTO THIS SCREEN", kBad, 0);
+    auto line = [&](int row, const char* n1, uint32_t v1, const char* n2, uint32_t v2) {
+        hex(put(hex(put(b, n1), v1), n2), v2);
+        drawText(4, 26 + row * 16, 312, b, kWhite, 0);
+    };
+    line(0, "PC   ", c.pc, "  LR    ", c.lr);
+    line(1, "CFSR ", c.cfsr, "  HFSR  ", c.hfsr);
+    line(2, "BFAR ", c.bfar, "  SP    ", c.sp);
+    line(3, "NUM  ", c.number, "  FREE  ", board::stackFree());
+    for (int i = 0; i < 6; ++i) line(5 + i, "CALL ", c.calls[i * 2], "  CALL  ", c.calls[i * 2 + 1]);
+}
 
 void hal::selfTest() { runSelfTest(); }
 
 static App app;
 
 int main() {
+    using board::Stage;
     board::init();
+    board::stage(Stage::DmaTest);
     // Самая быстрая выборка без потерь. Быстрее 10 МГц не берём: счётчик ловит потери,
     // но не чтение данных в момент их смены, это надо смотреть на живом сигнале.
     for (uint32_t p : {12u, 15u, 20u, 24u})
@@ -112,7 +149,9 @@ int main() {
     // И самая быстрая, при которой можно одновременно рисовать.
     for (uint32_t p : {48u, 60u, 120u})
         if (board::dmaTest(p, true) == 0) { drawSafe = p; break; }
+    board::stage(Stage::Cpu20);
     cpu20 = board::cpu20Init();
+    board::stage(Stage::Benchmark);
     cost10 = board::scanCostX10(48);
     // Самая быстрая выборка, за которой поиск успевает с запасом 12% на остальной цикл.
     for (uint32_t p : {12u, 15u, 20u, 24u}) {
@@ -120,7 +159,10 @@ int main() {
         find10 = board::searchCostX10(p);
         if (find10 * 100 <= p * 10 * 88) { live = p; break; }
     }
+    board::stage(Stage::SelfTest);
     if (hal::keys() == 1u << (KeyOk - 1)) runSelfTest();
+    board::stage(Stage::App);
     app.begin(chosen, (cost10 + 9) / 10, drawSafe, cpu20, live);
-    for (;;) { app.tick(); remote::service(app, boardReport); }
+    board::stage(Stage::Running);
+    for (;;) { app.tick(); remote::service(app, boardReport); board::checkStack(); }
 }
