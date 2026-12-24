@@ -147,6 +147,7 @@ pio run -e sim    -t exec        симулятор в окне
 pio run -e dsopro                собрать прошивку
 python tools/check_board.py      прогнать собранную прошивку платы в эмуляторе (pip install unicorn)
 pio run -e dsopro -t upload      прошить через ST-Link; поверх стока нужна другая команда, см. «Перед первой прошивкой»
+pio run -e dsopro -t esp32       собрать и прошить по Wi-Fi через ESP32, см. «ESP32 вместо ST-Link»
 ```
 
 Симулятор без окна, для снимков экрана:
@@ -198,9 +199,35 @@ python tools/scope.py sweep=out
 - Без платы: `program.exe --signal sine --remote 6666`, затем `scope.py --port 6666 ...`.
   На плате управление ещё не проверялось.
 
+## ESP32 вместо ST-Link
+
+Плата ESP32-C3 или S3 с готовой прошивкой [wireless-esp8266-dap](https://github.com/windowsair/wireless-esp8266-dap) заменяет ST-Link
+и работает по Wi-Fi. **На приборе этот способ ещё не проверялся.**
+
+1. **Прошить ESP32** образом `firmware_esp32c3.zip` или `firmware_esp32s3.zip` со [страницы выпусков](https://github.com/windowsair/wireless-esp8266-dap/releases).
+2. **Включить точку доступа 2,4 ГГц** с именем `DAP` и паролем `12345678`: они зашиты в образ. Компьютер должен быть в той же сети.
+3. **Скачать OpenOCD** `elaphurelink-openocd-win32-x64.zip` [отсюда](https://github.com/windowsair/openocd-elaphurelink/releases) и распаковать
+   в `local/openocd-esp32`. OpenOCD из PlatformIO с этой прошивкой по Wi-Fi не работает.
+4. **Соединить провода** при выключенном приборе:
+
+| Прибор | ESP32-C3 | ESP32-S3 |
+|---|---|---|
+| SWCLK (PA14) | GPIO6 | GPIO12 |
+| SWDIO (PA13) | GPIO7 | GPIO11 |
+| NRST, нужен только поверх стока | GPIO5 | GPIO13 |
+| GND | GND | GND |
+
+Прибор питать от его батареи, ESP32 от USB, **линии 3,3 В не соединять**.
+
+Дальше обновлять прошивку одной командой: `pio run -e dsopro -t esp32`. Записанное сверяется. Если имя `dap.local` не находится,
+вписать IP-адрес ESP32 в `custom_esp32` в `platformio.ini`.
+
+Все команды `scope.py` работают так же, нужно добавить `--esp32 dap.local`, например `python tools/scope.py --esp32 dap.local info shot=a.png`.
+Если связь рвётся, добавить `--speed 400`.
+
 ## Перед первой прошивкой
 
-Нужны ST-Link, OpenOCD (`pio pkg install -g -t platformio/tool-openocd`) и **четыре провода: SWDIO, SWCLK, GND и NRST.**
+Нужны ST-Link или [ESP32](#esp32-вместо-st-link) (тогда к каждой команде ниже добавить `--esp32 dap.local`), OpenOCD (для ST-Link `pio pkg install -g -t platformio/tool-openocd`) и **четыре провода: SWDIO, SWCLK, GND и NRST.**
 Стоковая прошивка отключает SWD, поэтому подключиться к ней можно только под сбросом, через NRST. `pio run -t upload` этого не делает.
 
 ⚠ **Внутренняя flash прибора может быть защищена от чтения** (у GD32 это уровень 1). Тогда обычным чтением через отладчик
@@ -218,7 +245,7 @@ python tools/scope.py sweep=out
 Эта прошивка пишет только в секторы калибровки и настроек (0x136000) и в чистые секторы области осциллограмм
 (0x000000...0x12BFFF). Ключ она не трогает.
 
-`spi`, `unlock` и `program` проверены только с эмулятором, а подключение под сбросом (`--under-reset`) не проверялось совсем: для него нужны плата и ST-Link.
+`spi`, `unlock` и `program` проверены только с эмулятором, а подключение под сбросом (`--under-reset`) не проверялось совсем: для него нужны плата и отладчик.
 
 **Если что-то пошло не так**
 

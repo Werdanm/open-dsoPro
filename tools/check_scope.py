@@ -41,6 +41,29 @@ def session(port, signal, truth, *actions, cwd=None):
             sim.kill()
 
 
+def launch(esp32, ocd_dir):
+    """Команда, которой scope.py запускает OpenOCD. Сам OpenOCD не нужен."""
+    sys.path.insert(0, os.path.dirname(SCOPE))
+    import scope
+    scope.ESP32_OCD, got = ocd_dir, []
+    popen, subprocess.Popen = subprocess.Popen, lambda cmd, **_: got.append(cmd)
+    try:
+        scope.OpenOcd.start(scope.OpenOcd.__new__(scope.OpenOcd), 6666, 1000, True, esp32)
+    except scope.Error as e:
+        return str(e)
+    finally:
+        subprocess.Popen = popen
+    return got[0]
+
+
+with tempfile.TemporaryDirectory() as d:
+    assert 'нет OpenOCD для ESP32' in launch('dap.local', d)
+    os.makedirs(os.path.join(d, 'package', 'bin'))
+    open(os.path.join(d, 'package', 'bin', 'openocd.exe' if os.name == 'nt' else 'openocd'), 'w').close()
+    cmd = ' '.join(launch('192.168.1.7', d))
+    assert 'interface/elaphurelink.cfg' in cmd and 'addr 192.168.1.7;' in cmd and 'stlink' not in cmd and 'connect_assert_srst' in cmd, cmd
+    assert 'не IP-адрес' in launch('a; shutdown', d)
+
 with tempfile.TemporaryDirectory() as d:
     f = lambda n: os.path.join(d, n)
     port = 20000 + os.getpid() % 20000

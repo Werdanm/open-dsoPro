@@ -15,12 +15,13 @@
   python tools/scope.py program=stock.bin               вернуть сохранённую
   python tools/scope.py crash                прибор завис или упал: где именно. Питание не выключать
   python tools/scope.py phase                проверить момент чтения АЦП, вход замкнуть
+  python tools/scope.py --esp32 dap.local program       любое действие без ST-Link, по Wi-Fi через ESP32
 
 Действия выполняются по порядку. Кнопки: acdc up menu run left ok right auto probe down trig half;
 «ok+» долгое нажатие, «up*5» пять раз, «wait500» пауза в мс по часам прибора.
 Без платы: program.exe --signal sine --remote 6666, затем scope.py --port 6666 ...
 """
-import argparse, csv, gzip, os, re, socket, struct, subprocess, sys, tempfile, time, zlib
+import argparse, csv, glob, gzip, os, re, socket, struct, subprocess, sys, tempfile, time, zlib
 
 RAM, RAM_SIZE = 0x20000000, 48 * 1024
 MAGIC = (0x4F736444, 0x31786F42)
@@ -40,6 +41,8 @@ CFSR = {0: 'исполнение данных как кода', 1: 'обраще
         12: 'стек вышел за память', 16: 'неизвестная команда', 17: 'переход по чётному адресу', 18: 'неверный возврат из прерывания',
         24: 'невыровненный адрес', 25: 'деление на ноль'}
 ELF = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '.pio', 'build', 'dsopro', 'firmware.elf')
+# OpenOCD, который умеет ESP32 с wireless-esp8266-dap: обычный по Wi-Fi с ней не работает
+ESP32_OCD = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'local', 'openocd-esp32'))
 FLASH, FLASH_SIZE = 0x08000000, 256 * 1024
 UNITS = {'ns': 1, 'us': 1000, 'ms': 1000_000, 's': 1000_000_000}
 
@@ -100,10 +103,10 @@ class Elf:
 class OpenOcd:
     """Текстовый порт OpenOCD: команда и ответ заканчиваются байтом 0x1A."""
 
-    def __init__(self, port, launch, speed, under_reset):
+    def __init__(self, port, launch, speed, under_reset, esp32=None):
         self.proc = None
         if launch:
-            self.start(port, speed, under_reset)
+            self.start(port, speed, under_reset, esp32)
         for _ in range(100):
             try:
                 self.s = socket.create_connection(('127.0.0.1', port), 1)
@@ -111,7 +114,8 @@ class OpenOcd:
             except OSError:
                 if self.proc and self.proc.poll() is not None:
                     raise Error('OpenOCD не подключился к прибору, его сообщения выше. '
-                                'Если в приборе сток, нужен --under-reset и провод к NRST')
+                                'Если в приборе сток, нужен --under-reset и провод к NRST' +
+                                (f'. ESP32 ищу по адресу {esp32}: она должна быть в той же сети' if esp32 else ''))
                 time.sleep(0.1)
         else:
             self.close()
@@ -119,14 +123,25 @@ class OpenOcd:
         self.s.settimeout(30)
         self.s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 
-    def start(self, port, speed, under_reset):
+    def start(self, port, speed, under_reset, esp32):
         root = os.path.join(os.path.expanduser('~'), '.platformio', 'packages', 'tool-openocd')
-        exe = os.path.join(root, 'bin', 'openocd.exe' if os.name == 'nt' else 'openocd')
-        if not os.path.exists(exe):
+        name = 'openocd.exe' if os.name == 'nt' else 'openocd'
+        exe, probe = os.path.join(root, 'bin', name), ['-f', 'interface/stlink.cfg']
+        if esp32:
+            if not re.fullmatch(r'[\w.-]+', esp32):
+                raise Error(f'{esp32}: это не имя и не IP-адрес ESP32')
+            found = glob.glob(os.path.join(glob.escape(ESP32_OCD), '**', 'bin', name), recursive=True)
+            if not found:
+                raise Error('нет OpenOCD для ESP32: скачать elaphurelink-openocd со страницы\n'
+                            f'https://github.com/windowsair/openocd-elaphurelink/releases и распаковать в {ESP32_OCD}')
+            exe = found[0]
+            root = os.path.join(os.path.dirname(os.path.dirname(exe)), 'share', 'openocd')
+            probe = ['-f', 'interface/elaphurelink.cfg', '-c', f'cmsis-dap elaphurelink addr {esp32}; transport select swd']
+        elif not os.path.exists(exe):
             raise Error('нет OpenOCD, поставить: pio pkg install -g -t platformio/tool-openocd')
         cmd = [exe, '-d1', '-s', os.path.join(root, 'openocd', 'scripts'), '-s', os.path.join(root, 'scripts'),
                '-c', f'gdb_port disabled; telnet_port disabled; tcl_port {port}',
-               '-f', 'interface/stlink.cfg', '-c', 'set CPUTAPID 0', '-f', 'target/stm32f1x.cfg',
+               *probe, '-c', 'set CPUTAPID 0', '-f', 'target/stm32f1x.cfg',
                '-c', f'adapter speed {speed}']
         if under_reset:
             cmd += ['-c', 'reset_config srst_only srst_nogate connect_assert_srst', '-c', 'init; reset halt']
@@ -681,6 +696,7 @@ def main():
     p.add_argument('--port', type=int, help='подключиться к уже запущенному OpenOCD или симулятору')
     p.add_argument('--speed', type=int, default=1000, help='частота SWD, кГц')
     p.add_argument('--under-reset', action='store_true', help='подключаться под сбросом: сток отключает SWD')
+    p.add_argument('--esp32', metavar='АДРЕС', help='вместо ST-Link: имя или IP-адрес ESP32 с wireless-esp8266-dap, обычно dap.local')
     a = p.parse_args()
     ocd = scope = None
     try:
@@ -689,7 +705,7 @@ def main():
             if name == 'csv' and value:
                 Raw(value).csv(re.sub(r'\.gz$', '', value) + '.csv')
                 continue
-            ocd = ocd or OpenOcd(a.port or 6666, a.port is None, a.speed, a.under_reset)
+            ocd = ocd or OpenOcd(a.port or 6666, a.port is None, a.speed, a.under_reset, a.esp32)
             if name == 'dump' and value:
                 dump(ocd, value)
                 continue
