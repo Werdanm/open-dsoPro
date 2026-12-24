@@ -105,7 +105,7 @@ class OpenOcd:
     """Текстовый порт OpenOCD: команда и ответ заканчиваются байтом 0x1A."""
 
     def __init__(self, port, launch, speed, under_reset, esp32=None):
-        self.proc = None
+        self.proc, self.retries = None, 0
         if launch:
             self.start(port, speed, under_reset, esp32)
         for _ in range(100):
@@ -175,7 +175,15 @@ class OpenOcd:
         return text[1:].strip()
 
     def read(self, addr, count):
-        words = [int(x, 0) for x in self.run(f'read_memory {addr:#x} 32 {count}').split()]
+        for left in (2, 1, 0):                               # по Wi-Fi срывается одно чтение из ста, повтор ничего не портит
+            try:
+                words = [int(x, 0) for x in self.run(f'read_memory {addr:#x} 32 {count}').split()]
+                break
+            except Error as e:
+                if not left or 'failed to read memory' not in str(e):
+                    raise
+                self.retries += 1
+                time.sleep(0.02)
         if len(words) != count:
             raise Error(f'прочитано {len(words)} слов вместо {count}')
         return words
@@ -293,7 +301,8 @@ class Scope:
             out[k] = int(v) if re.fullmatch(r'-?\d+', v) else v
         return out
 
-    def shot(self, path):
+    def pixels(self):
+        """Экран прибора: 320×240 точек RGB565 по строкам."""
         screen, seen = [0] * (320 * 240), bytearray(320 * 240)
         for kind, x, y, w, h, data in self.ask('shot'):
             if kind == PIXELS:
@@ -308,7 +317,10 @@ class Scope:
                 seen[at:at + w] = b'\1' * w
         if not all(seen) or len(screen) != 320 * 240:
             raise Error('снимок пришёл не целиком')
-        write_png(path, screen)
+        return screen
+
+    def shot(self, path):
+        write_png(path, self.pixels())
 
     def record(self, path):
         i = self.info()

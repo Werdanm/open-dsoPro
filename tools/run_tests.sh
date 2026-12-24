@@ -14,5 +14,6 @@ grep -oE '\{"[a-zA-Z0-9]+", [a-zA-Z0-9]+\}' src/tests/main.cpp | cut -d'"' -f2 |
 CRASH-OR-FAIL {} (exit $c)"; echo "$o" | grep -vE "^[0-9]+ checks, 0 failures"; [ $c -eq 0 ]' > "$D/tests" || BAD=1
 sort "$D/tests" | uniq -c | sort -k2
 wait $SCOPE || BAD=1
+python tools/bench.py --sim > "$D/bench" 2>&1 || { cat "$D/bench"; BAD=1; }
 sed "s/^AssertionError/FAIL scope.py/" "$D/scope"
 exit $BAD

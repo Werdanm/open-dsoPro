@@ -1,0 +1,141 @@
+// Генератор на ESP32: слушает команды по USB (115200) и выдаёт сигнал на GPIO25.
+// Ответ всегда одна строка: «ok ...» или «err ...». Кроме команд из command.hpp есть
+//   id     кто это: «ok dsogen 1»
+//   sent   сколько импульсов выдано и идёт ли выдача: «ok 60 0»
+//
+// Один вывод на всё: щуп не переставлять. GPIO25 выбран потому, что на нём есть ЦАП.
+#include <Arduino.h>
+#include <driver/dac_continuous.h>
+#include <driver/rtc_io.h>
+
+#include <atomic>
+#include <utility>
+
+#include "command.hpp"
+
+namespace {
+constexpr uint8_t kPin = 25;
+constexpr uint32_t kTickNs = 100;           // шаг ширины импульса
+
+uint8_t table[gen::kSamples];
+dac_continuous_handle_t dac = nullptr;
+gen::Command now;
+TaskHandle_t worker = nullptr;
+std::atomic<bool> busy{false}, quit{false};
+std::atomic<uint32_t> sent{0};
+
+// Ширину отмеряет RMT (передатчик импульсов), поэтому прерывания её не портят. Промежуток между импульсами
+// выдерживает процессор: точность там не нужна, важно только, чтобы счёт был верным.
+void pulseTask(void*) {
+    int64_t at = esp_timer_get_time();
+    for (uint32_t n = 1; !quit && (!now.count || n <= now.count); ++n) {
+        at += now.periodUs;
+        for (int64_t left; (left = at - esp_timer_get_time()) > 0 && !quit;) {
+            if (left > 3000) vTaskDelay(1); else delayMicroseconds(uint32_t(left));
+        }
+        if (quit) break;
+        rmt_data_t d{};
+        d.level0 = 1;
+        d.duration0 = (now.width(n) + kTickNs / 2) / kTickNs;
+        d.level1 = 0;
+        d.duration1 = 1;
+        if (!rmtWrite(kPin, &d, 1, 100)) break;            // не выдан: счётчик это покажет
+        sent = n;
+    }
+    busy = false;
+    vTaskDelete(nullptr);
+}
+
+void stopAll() {
+    quit = true;
+    while (busy) delay(1);
+    if (dac) {
+        dac_continuous_disable(dac);
+        dac_continuous_del_channels(dac);
+        dac = nullptr;
+        rtc_gpio_deinit(gpio_num_t(kPin));                 // после ЦАП вывод остаётся аналоговым
+    }
+    if (now.kind == gen::Kind::Square) ledcDetach(kPin);
+    if (now.kind == gen::Kind::Pulses) rmtDeinit(kPin);
+    pinMode(kPin, OUTPUT);
+    digitalWrite(kPin, LOW);
+    now = {};
+    sent = 0;
+}
+
+bool startSine(const gen::Command& c) {
+    gen::sineTable(c, table);
+    // Этот ЦАП берёт отсчёты парами и выдаёт второй раньше первого: видно на записи с прибора. Меняем местами заранее.
+    for (int i = 0; i < gen::kSamples; i += 2) std::swap(table[i], table[i + 1]);
+    dac_continuous_config_t cfg{};
+    cfg.chan_mask = DAC_CHANNEL_MASK_CH0;                  // GPIO25
+    cfg.desc_num = 8;
+    cfg.buf_size = 2048;
+    cfg.freq_hz = c.hz * gen::kPerPeriod;
+    cfg.clk_src = DAC_DIGI_CLK_SRC_DEFAULT;
+    cfg.chan_mode = DAC_CHANNEL_MODE_SIMUL;
+    if (dac_continuous_new_channels(&cfg, &dac) != ESP_OK) { dac = nullptr; return false; }
+    size_t loaded = 0;
+    return dac_continuous_enable(dac) == ESP_OK &&
+           dac_continuous_write_cyclically(dac, table, sizeof table, &loaded) == ESP_OK && loaded == sizeof table;
+}
+
+// Разрядов ШИМ как можно больше, но чтобы частота делилась из 80 МГц.
+bool startSquare(const gen::Command& c) {
+    uint8_t bits = 1;
+    while (bits < 14 && (80'000'000u >> (bits + 1)) >= c.hz) ++bits;
+    return ledcAttach(kPin, c.hz, bits) && ledcWrite(kPin, uint32_t((uint64_t(1u << bits) * c.duty + 500) / 1000));
+}
+
+bool startPulses() {
+    if (!rmtInit(kPin, RMT_TX_MODE, RMT_MEM_NUM_BLOCKS_1, 1'000'000'000 / kTickNs)) return false;
+    quit = false;
+    busy = true;
+    // Ожидание короче 3 мс задача крутит сама, поэтому живёт на отдельном ядре.
+    if (xTaskCreatePinnedToCore(pulseTask, "pulses", 4096, nullptr, 2, &worker, 1) == pdPASS) return true;
+    busy = false;
+    return false;
+}
+
+void run(const char* line) {
+    if (!strcmp(line, "id")) { Serial.println("ok dsogen 1"); return; }
+    if (!strcmp(line, "sent")) { Serial.printf("ok %lu %d\n", (unsigned long)sent.load(), int(busy.load())); return; }
+    gen::Command c;
+    if (!gen::parse(line, c)) { Serial.println("err command"); return; }
+    stopAll();
+    now = c;
+    bool ok = true;
+    switch (c.kind) {
+        case gen::Kind::Off: break;
+        case gen::Kind::Square: ok = startSquare(c); break;
+        case gen::Kind::Sine: ok = startSine(c); break;
+        case gen::Kind::Pulses: ok = startPulses(); break;
+    }
+    if (!ok) stopAll();
+    Serial.println(ok ? "ok" : "err hardware");
+}
+
+void commandTask(void*) {
+    static char line[80];
+    size_t n = 0;
+    for (;; delay(1)) {
+        while (Serial.available()) {
+            const char ch = char(Serial.read());
+            if (ch != '\n' && ch != '\r') { if (n < sizeof line - 1) line[n++] = ch; continue; }
+            line[n] = 0;
+            if (n) run(line);
+            n = 0;
+        }
+    }
+}
+}  // namespace
+
+void setup() {
+    Serial.begin(115200);
+    pinMode(kPin, OUTPUT);
+    digitalWrite(kPin, LOW);
+    // Команды разбирает ядро 0: ядро 1 при частых импульсах целиком занято ими.
+    xTaskCreatePinnedToCore(commandTask, "commands", 8192, nullptr, 1, nullptr, 0);
+}
+
+void loop() { vTaskDelete(nullptr); }

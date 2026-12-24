@@ -6,8 +6,12 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <vector>
 
+#include "../../tools/generator/src/command.hpp"
+#include "core/hal.hpp"
 #include "core/remote.hpp"
+#include "sim/sim.hpp"
 
 extern "C" volatile remote::Box remoteBox;
 
@@ -23,7 +27,47 @@ uint32_t read(uint32_t a) {
     std::memcpy(&v, const_cast<uint8_t*>(reinterpret_cast<volatile uint8_t*>(&remoteBox)) + (a - kBoxAt), 4);
     return v;
 }
+// Вместо ESP32 с tools/generator: те же команды и тот же сигнал. Нужен для tools/bench.py --sim.
+std::string generate(const char* line) {
+    static gen::Command c;
+    static double from = 0;                               // нулевой импульс, его самого нет
+    const double t = double(hal::now()) / hal::kCpuHz;
+    if (!std::strcmp(line, "id")) return "0 ok dsogen 1";
+    if (!std::strcmp(line, "sent")) {
+        uint64_t n = c.kind == gen::Kind::Pulses ? uint64_t((t - from) * 1e6 / c.periodUs) : 0;
+        const bool busy = c.kind == gen::Kind::Pulses && (!c.count || n < c.count);
+        if (c.count && n > c.count) n = c.count;
+        return "0 ok " + std::to_string(n) + (busy ? " 1" : " 0");
+    }
+    gen::Command next;
+    if (!gen::parse(line, next)) return "0 err command";
+    c = next;
+    from = t;
+    switch (c.kind) {
+        case gen::Kind::Off: sim::setSignal([](double) { return 0.0; }); break;
+        case gen::Kind::Square:
+            sim::setSignal([c = c](double at) { const double x = at * c.hz; return (x - std::floor(x)) * 1000 < c.duty ? 3.3 : 0.0; });
+            break;
+        case gen::Kind::Sine: {
+            std::vector<uint8_t> table(gen::kSamples);
+            gen::sineTable(c, table.data());
+            sim::setSignal([table, rate = double(c.hz) * gen::kPerPeriod](double at) {
+                return 0.08 + table[size_t(uint64_t(at * rate) % gen::kSamples)] * 3.1 / 255; });
+            break;
+        }
+        case gen::Kind::Pulses:
+            sim::setSignal([c = c, t0 = from](double at) {
+                const double us = (at - t0) * 1e6;
+                if (us < c.periodUs) return 0.0;
+                const uint64_t n = uint64_t(us / c.periodUs);
+                if (c.count && n > c.count) return 0.0;
+                return (us - double(n) * c.periodUs) * 1000 < c.width(uint32_t(n)) ? 3.3 : 0.0; });
+            break;
+    }
+    return "0 ok";
+}
 std::string run(const std::string& c) {
+    if (c.rfind("gen ", 0) == 0) return generate(c.c_str() + 4);
     char name[32] = {};
     unsigned addr = 0, width = 0;
     int used = 0;
