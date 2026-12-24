@@ -21,7 +21,7 @@
 «ok+» долгое нажатие, «up*5» пять раз, «wait500» пауза в мс по часам прибора.
 Без платы: program.exe --signal sine --remote 6666, затем scope.py --port 6666 ...
 """
-import argparse, csv, glob, gzip, os, re, socket, struct, subprocess, sys, tempfile, time, zlib
+import argparse, csv, glob, gzip, os, re, socket, struct, subprocess, sys, tempfile, threading, time, zlib
 
 RAM, RAM_SIZE = 0x20000000, 48 * 1024
 MAGIC = (0x4F736444, 0x31786F42)
@@ -51,7 +51,8 @@ class Error(Exception):
     pass
 
 
-PROTECTED = ('внутренняя flash защищена от чтения: сохранить прежнюю прошивку нельзя, а снятие защиты её сотрёт.\n'
+PROTECTED = ('внутренняя flash защищена от чтения: этим чтением прежнюю прошивку не сохранить, а снятие защиты её сотрёт.\n'
+             'Снять копию под защитой умеет отдельный инструмент stock-backup/ (используется как есть).\n'
              'Порядок действий в README, «Перед первой прошивкой»')
 # Программа для RAM: r2 байт из SPI1 (r0) в память (r1), затем остановка.
 #   loop: movs r3,#255; str r3,[r0,#12]; wait: ldr r3,[r0,#8]; lsls r3,#31; bpl wait
@@ -147,7 +148,17 @@ class OpenOcd:
             cmd += ['-c', 'reset_config srst_only srst_nogate connect_assert_srst', '-c', 'init; reset halt']
         else:
             cmd += ['-c', 'init']
-        self.proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL)
+        self.proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE if esp32 else None)
+        if esp32:
+            threading.Thread(target=self.messages, args=(self.proc.stderr,), daemon=True).start()
+
+    @staticmethod
+    def messages(pipe):
+        """OpenOCD для ESP32 печатает ответ на каждую команду, начиная его с 0 или 1. Их не показываем, остальное да."""
+        for line in pipe:
+            if not re.match(rb'[01](\s|$)', line):
+                sys.stderr.write(line.decode(errors='replace'))
+                sys.stderr.flush()
 
     def run(self, command, limit=30):
         self.s.settimeout(limit)

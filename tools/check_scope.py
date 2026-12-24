@@ -1,5 +1,5 @@
 """Проверяет tools/scope.py без платы: симулятор изображает отладчик с прибором."""
-import gzip, os, struct, subprocess, sys, tempfile, time, zlib
+import gzip, os, struct, subprocess, sys, tempfile, time, types, zlib
 
 SCOPE = os.path.abspath('tools/scope.py')
 SIM = os.path.abspath('.pio/build/sim/program.exe')
@@ -46,7 +46,7 @@ def launch(esp32, ocd_dir):
     sys.path.insert(0, os.path.dirname(SCOPE))
     import scope
     scope.ESP32_OCD, got = ocd_dir, []
-    popen, subprocess.Popen = subprocess.Popen, lambda cmd, **_: got.append(cmd)
+    popen, subprocess.Popen = subprocess.Popen, lambda cmd, **_: got.append(cmd) or types.SimpleNamespace(stderr=[])
     try:
         scope.OpenOcd.start(scope.OpenOcd.__new__(scope.OpenOcd), 6666, 1000, True, esp32)
     except scope.Error as e:
