@@ -65,6 +65,91 @@ static void hysteresisRejectsNoise() {
     c.type = TrigType::Fall;
     CHECK((events(c, raw({200, 130, 127, 129, 127, 100, 127, 100}), 64) == std::vector<uint64_t>{2}));
 }
+static void pairKeysKeepOrder() {
+    for (int c = 0; c < 256; ++c) {
+        if (c) CHECK(codeKey(uint8_t(c)) > codeKey(uint8_t(c - 1)));
+        for (uint32_t noise : {0u, 0x10u, 0x1FC0u, 0x1FD0u}) {
+            const uint8_t d = uint8_t(c * 37 + 11);
+            const uint32_t two = (encodeRaw(uint8_t(c)) | noise) | (encodeRaw(d) | (noise ^ 0x1FD0u)) << 16;
+            CHECK(pairKeys(two) == (codeKey(uint8_t(c)) << 16 | codeKey(d)));
+        }
+    }
+}
+// Быстрый поиск обязан находить ровно то же, что простой, по одной выборке за раз.
+static void fastSearchMatchesSimple() {
+    uint32_t x = 99;
+    const auto rnd = [&] { x = x * 1664525 + 1013904223; return x >> 16; };
+    uint64_t found = 0;
+    for (int round = 0; round < 3000; ++round) {
+        TriggerConfig c;
+        c.type = TrigType(round % 3);
+        c.hyst = uint8_t(1 + rnd() % 12);
+        c.level = uint8_t(round % 7 ? 20 + rnd() % 216 : rnd());
+        const int step = 1 + int(rnd() % 60);
+        std::vector<uint16_t> s;
+        int v = c.level;
+        for (int i = 0; i < 300; ++i) {
+            v = std::clamp(v + int(rnd() % (2 * step + 1)) - step, 0, 255);
+            s.push_back(uint16_t(encodeRaw(uint8_t(v)) | (rnd() & 0x1FD0)));
+        }
+        Scanner sc;
+        sc.configure(c);
+        const int level = sc.config().level, lo = level - sc.config().hyst, hi = level + sc.config().hyst;
+        std::vector<uint64_t> simple;
+        for (int i = 0, state = 0; i < int(s.size()); ++i) {
+            const int k = decodeSlow(s[i]);
+            const bool rise = state < 0 && k >= level, fall = state > 0 && k <= level;
+            if (rise || fall) {
+                state = 0;
+                if (c.type == TrigType::Both || rise == (c.type == TrigType::Rise)) simple.push_back(uint64_t(i));
+            }
+            if (state == 0) state = k <= lo ? -1 : k >= hi ? 1 : 0;
+        }
+        found += simple.size();
+        CHECK(events(c, s, 1 + rnd() % 70) == simple);
+        CHECK(events(c, s, 300) == simple);
+    }
+    CHECK(found > 10'000);
+}
+// Точки Peak и HD складываются из тех же выборок, что видит Normal.
+static void cellsMatchSamples() {
+    const auto roll = [](Store st, uint32_t decim) {
+        sim::reset();
+        sim::noiseCodes = 0;
+        sim::setSignal([](double t) { return 15 * std::sin(6.283185307 * 90'000 * t) * std::sin(6.283185307 * 700 * t); });
+        Acquisition a;
+        CaptureConfig c;
+        c.period = 48; c.store = st; c.decim = decim; c.roll = true;
+        a.start(c);
+        const uint64_t end = hal::now() + 8 * 120'000;
+        while (hal::now() < end) a.poll();
+        const Record r = a.rollStop();
+        std::vector<int> v;
+        for (uint32_t i = 0; i < r.length; ++i) {
+            const uint32_t k = (r.start + i) % r.capacity;
+            if (st == Store::Packed) v.push_back(hal::store()[k]);
+            else if (st == Store::Hd) v.push_back(hal::ring[hal::kSmallRing + k]);
+            else v.push_back(hal::store()[2 * k] | hal::store()[2 * k + 1] << 8);
+        }
+        CHECK(r.first == 0);
+        return v;
+    };
+    const std::vector<int> all = roll(Store::Packed, 1);
+    CHECK(all.size() > 15'000);
+    for (Store st : {Store::Peak, Store::Hd})
+        for (uint32_t d : {2u, 3u, 7u, 40u, 700u}) {
+            const std::vector<int> cells = roll(st, d);
+            const size_t n = std::min(cells.size(), all.size() / d);
+            CHECK(n >= 15'000 / d - 1 || n >= 12'288);
+            size_t bad = 0;
+            for (size_t i = 0; i < n; ++i) {
+                int lo = 255, hi = 0, sum = 0;
+                for (size_t k = i * d; k < (i + 1) * d; ++k) { lo = std::min(lo, all[k]); hi = std::max(hi, all[k]); sum += all[k]; }
+                bad += cells[i] != (st == Store::Peak ? lo | hi << 8 : (sum * 16 + int(d) / 2) / int(d));
+            }
+            CHECK(bad == 0);
+        }
+}
 static void chunksDoNotMatter() {
     std::vector<int> s;
     uint32_t x = 7;
@@ -2537,7 +2622,8 @@ static void blindPartIsShaded() {
 int main(int argc, char** argv) {
     struct T { const char* name; void (*fn)(); };
     const T tests[] = {{"adcBits", adcBits}, {"hysteresisRejectsNoise", hysteresisRejectsNoise},
-        {"chunksDoNotMatter", chunksDoNotMatter}, {"pulseWidth", pulseWidth},
+        {"chunksDoNotMatter", chunksDoNotMatter}, {"pairKeysKeepOrder", pairKeysKeepOrder},
+        {"fastSearchMatchesSimple", fastSearchMatchesSimple}, {"cellsMatchSamples", cellsMatchSamples}, {"pulseWidth", pulseWidth},
         {"pretriggerIsExact", pretriggerIsExact}, {"noRareEventMissed", noRareEventMissed},
         {"gapsAreReported", gapsAreReported}, {"lostSamplesAreReported", lostSamplesAreReported},
         {"modes", modes}, {"holdoff", holdoff}, {"triggerPointIsStable", triggerPointIsStable},

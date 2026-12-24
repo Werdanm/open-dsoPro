@@ -6,6 +6,30 @@ namespace dso {
 namespace {
 constexpr uint32_t kChunk = 512;
 constexpr uint32_t kGuard = 256;    // ближе к голове DMA не подпускаем
+
+// Точка Peak: младший байт минимум, старший максимум. Точка HD: среднее × 16.
+inline uint16_t peakCell(uint32_t lo, uint32_t hi) { return uint16_t(lo | hi << 8); }
+inline uint16_t hdCell(uint32_t sum, uint32_t decim) { return uint16_t((sum * 16 + decim / 2) / decim); }
+
+// Горячий цикл Peak и HD: точки, все выборки которых уже здесь.
+void foldCells(const uint16_t* p, uint32_t cells, uint32_t decim, bool peak, uint16_t* out) {
+    for (uint16_t* const end = out + cells; out != end;) {
+        const uint16_t* const next = p + decim;
+        uint32_t c = decode(*p++);
+        if (peak) {
+            uint32_t lo = c, hi = c;
+            while (p != next) {
+                c = decode(*p++);
+                if (c < lo) lo = c;
+                if (c > hi) hi = c;
+            }
+            *out++ = peakCell(lo, hi);
+        } else {
+            while (p != next) c += decode(*p++);
+            *out++ = hdCell(c, decim);
+        }
+    }
+}
 }  // namespace
 
 void Acquisition::start(const CaptureConfig& c) {
@@ -44,6 +68,7 @@ uint32_t Acquisition::benchmark(Store store, uint32_t period) {
     c.mode = TrigMode::Normal;
     c.trigger.type = TrigType::PulseHigh;
     c.trigger.width = 0;                               // не сработает: импульсов короче нуля нет
+    c.trigger.level = 250;                             // иначе итог зависел бы от шума на входе при включении
     start(c);
     const uint64_t t0 = hal::now();
     for (int i = 0; i < 8; ++i) {
@@ -201,6 +226,7 @@ void Acquisition::append(const uint16_t* p, uint32_t n) {
         points_ += n;
         while (n) {
             const uint32_t k = std::min(n, cap - head);
+#pragma GCC unroll 8
             for (uint32_t i = 0; i < k; ++i) out[head + i] = decode(p[i]);
             p += k;
             n -= k;
@@ -211,7 +237,18 @@ void Acquisition::append(const uint16_t* p, uint32_t n) {
         return;
     }
     const bool peak = cfg_.store == Store::Peak;
+    uint16_t* const out = hal::ring + hal::kSmallRing;  // обе точки по 2 байта
     while (n) {
+        if (cellN_ == 0 && n >= cfg_.decim) {
+            const uint32_t cells = std::min(n / cfg_.decim, cap - head);
+            foldCells(p, cells, cfg_.decim, peak, out + head);
+            p += cells * cfg_.decim;
+            n -= cells * cfg_.decim;
+            points_ += cells;
+            head += cells;
+            if (head == cap) head = 0;
+            continue;
+        }
         const uint32_t k = std::min(n, cfg_.decim - cellN_);
         if (peak) {
             uint32_t lo = cellLo_, hi = cellHi_;
@@ -231,12 +268,7 @@ void Acquisition::append(const uint16_t* p, uint32_t n) {
         n -= k;
         cellN_ += k;
         if (cellN_ < cfg_.decim) break;
-        if (peak) {
-            hal::store()[2 * head] = cellLo_;
-            hal::store()[2 * head + 1] = cellHi_;
-        } else {
-            hal::ring[hal::kSmallRing + head] = uint16_t((cellSum_ * 16 + cfg_.decim / 2) / cfg_.decim);
-        }
+        out[head] = peak ? peakCell(cellLo_, cellHi_) : hdCell(cellSum_, cfg_.decim);
         cellN_ = cellSum_ = 0;
         cellLo_ = 255;
         cellHi_ = 0;

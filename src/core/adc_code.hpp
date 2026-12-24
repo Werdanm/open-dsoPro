@@ -30,4 +30,26 @@ constexpr std::array<uint8_t, 512> makeLut() {
 inline constexpr auto kLut = makeLut();
 inline uint8_t decode(uint16_t raw) { return kLut[rawIndex(raw)]; }
 
+// Две выборки сразу, для поиска триггера. Собирать код АЦП не нужно: достаточно числа, которое растёт
+// вместе с кодом. Перевёрнутые биты порта почти в нужном порядке, остаётся поменять местами две группы.
+// Ключ занимает биты 6..14 своей половины слова, бит 15 свободен: в нём окажется итог сравнения.
+constexpr uint32_t codeKey(uint8_t c) { return uint32_t(c >> 1) << 8 | uint32_t(c & 1) << 6; }
+constexpr uint32_t bothHalves(uint32_t x) { return x << 16 | x; }
+inline uint32_t reverseBits(uint32_t x) {
+#ifdef __arm__
+    asm("rbit %0, %1" : "=r"(x) : "r"(x));
+#else
+    x = (x >> 1 & 0x55555555) | (x & 0x55555555) << 1;
+    x = (x >> 2 & 0x33333333) | (x & 0x33333333) << 2;
+    x = (x >> 4 & 0x0F0F0F0F) | (x & 0x0F0F0F0F) << 4;
+    x = x >> 24 | (x >> 8 & 0xFF00) | (x & 0xFF00) << 8 | x << 24;
+#endif
+    return x;
+}
+// Первая выборка попадает в старшую половину. Чужие ножки, и PC4 тоже, отбрасываются.
+inline uint32_t pairKeys(uint32_t two) {
+    const uint32_t r = reverseBits(two);
+    return (r >> 4 & 0x0F400F40) + ((r & 0x00070007) << 12);
+}
+
 }  // namespace dso
