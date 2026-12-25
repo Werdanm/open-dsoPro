@@ -2,6 +2,7 @@
 
 #include <algorithm>
 
+#include "core/acquisition.hpp"
 #include "core/font/font_data.hpp"
 #include "core/hal.hpp"
 
@@ -13,6 +14,9 @@ constexpr int kBase[] = {11, 12, 14};                // строка клетк�
 constexpr int kCaps2[] = {16, 19, 22};               // высота прописных, в половинах пикселя
 constexpr int textTop(int h, Font f) { return (2 * h + kCaps2[int(f)] + 2) / 4 - kBase[int(f)]; }
 }  // namespace
+
+Acquisition* drawFeed = nullptr;
+void feedWhileDrawing() { if (drawFeed) drawFeed->poll(); }
 
 const Theme kDark = {
     .bg = rgb(8, 9, 16), .grid = rgb(62, 66, 86), .axis = rgb(98, 104, 132), .frame = rgb(96, 128, 160),
@@ -43,6 +47,7 @@ void textColumn(uint16_t* buf, int y0, int h, int x, const TextItem& t) {
     const int w = fontW(t.font), gh = fontH(t.font);
     const int cell = (x - t.x) / w, col = (x - t.x) % w;
     for (int i = 0; i <= cell; ++i) if (!t.text[i]) return;
+    hal::spent(700);
     const int c = std::min<int>(uint8_t(t.text[cell]), int(sizeof kFontSmall / sizeof kFontSmall[0]) - 1);
     const uint8_t* g = (t.font == Font::Small ? kFontSmall[c] : t.font == Font::Medium ? kFontMedium[c] : kFontBig[c]) + col * (gh / 2);
     for (int r = 0; r < gh; ++r) {
@@ -97,7 +102,9 @@ void drawPlaque(const Plaque& p, const char* text, const char* right, uint16_t r
             textColumn(buf, p.y, p.h, p.x + i, main);
             if (right) textColumn(buf, p.y, p.h, p.x + i, side);
         }
+        hal::spent(700);
         hal::blit(p.x + i, p.y, 1, p.h, buf);
+        if (i % 8 == 7) feedWhileDrawing();
     }
 }
 

@@ -234,7 +234,7 @@ void drawField(const Scene& s, int from, int to) {
     if (s.map) s.map->alphas(levels);
     const uint16_t veil = blend(t.bg, t.muted, 7);        // чего АЦП не видит
     for (int sx = from; sx < to; ++sx) {
-        hal::spent(3000 + 20 * uint32_t(s.seenTop + kWaveH - s.seenBottom));
+        hal::spent(6300 + 20 * uint32_t(s.seenTop + kWaveH - s.seenBottom));   // вместе с выводом 12 200 тактов, измерено на приборе
         const int x = sx - kFieldX;
         uint16_t* buf = plot + 1;                         // строка 0 поля
         if (x < 0 || x >= kWaveW) {
@@ -307,11 +307,13 @@ void drawField(const Scene& s, int from, int to) {
             if (sx < it.x - 1 || sx > it.x + textW(it.text, it.font)) continue;
             // Слегка приглушаем то, что под текстом: показания читаются и поверх луча.
             const int y0 = it.y - kPlotY;
+            hal::spent(800);
             for (int r = std::max(y0, 0); r < std::min(y0 + fontH(it.font), kPlotH); ++r) plot[r] = blend(plot[r], t.bg, 17);
             textColumn(plot, kPlotY, kPlotH, sx, it);
         }
         if (s.popup) popupColumn(plot, *s.popup, sx, t);
         hal::blit(sx, kPlotY, 1, kPlotH, plot);
+        feedWhileDrawing();                               // столбец с текстом рисуется до 0,2 мс
     }
 }
 

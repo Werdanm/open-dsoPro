@@ -34,6 +34,7 @@ void foldCells(const uint16_t* p, uint32_t cells, uint32_t decim, bool peak, uin
 
 void Acquisition::start(const CaptureConfig& c) {
     hal::samplerStop();
+    if (c.period != cfg_.period) pace_ = 0;           // иначе цена разбора с прошлого захвата ещё верна
     cfg_ = c;
     ringSize_ = cfg_.store == Store::Raw ? cfg_.ring : hal::kSmallRing;
     // Запас нужен, чтобы было где искать триггер.
@@ -162,6 +163,7 @@ void Acquisition::resync(uint64_t at) {
     minTrig_ = std::max(minTrig_, chained() ? at : preAt_);   // удержанию нужны и события, которым ещё не хватает предзаписи
     fullAt_ = at + uint64_t(deepPre_) * cfg_.decim;
     spare_ = false;
+    blind_ = false;
     stretchTo_ = 0;
 }
 
@@ -177,10 +179,14 @@ bool Acquisition::scanRange(uint64_t from, uint64_t to) {
     if (to > first) watched_ += (to - first) * cfg_.period;
     // Обычному фронту не важно, что было задолго до разрешённого места. Разбор каждого фронта предзаписи на частом
     // сигнале отставал бы от DMA, начало окна затиралось, и захват начинался бы заново без конца.
-    // Импульсу «короче N» хватает N выборок до него: начавшийся раньше уже длиннее. Для «длиннее» нужны все фронты.
+    // Импульсу хватает N выборок до разрешённого места: начавшийся раньше уже длиннее. Для «длиннее» поиск начинается заново
+    // и помнит, с какой выборки видит уровень: держится дольше N, значит подходит, даже если начала не видели.
     const bool pulse = cfg_.trigger.type >= TrigType::PulseHigh;
     const uint64_t lead = kChunk + (pulse ? cfg_.trigger.width : 0);
-    if ((!pulse || cfg_.trigger.cond == WidthCond::Shorter) && from + lead < minTrig_) from = std::min(to, minTrig_ - lead);
+    if (from + lead < minTrig_) {
+        from = std::min(to, minTrig_ - lead);
+        if (pulse && cfg_.trigger.cond == WidthCond::Longer) scanner_.reset();
+    }
     while (from < to) {
         const uint32_t at = uint32_t(from) & (ringSize_ - 1);
         const uint32_t n = uint32_t(std::min<uint64_t>(to - from, ringSize_ - at));
@@ -480,24 +486,59 @@ void Acquisition::pollStream() {
     uint64_t w = hal::samplerWritten();
     const uint64_t post = uint64_t(deepPost_) * cfg_.decim;
     const bool single = cfg_.mode == TrigMode::Single;
-    for (int budget = 16; budget > 0 && pos_ < w; --budget) {
+    // В маленьком кольце нельзя уходить рисовать экран, не догнав DMA: вместе с рисованием она сделала бы полный круг.
+    const auto behind = [&] { return cfg_.store != Store::Raw && w - pos_ > kChunk; };
+    for (int budget = 16; pos_ < w && (budget > 0 || (budget > -16 && behind())); --budget) {
         if (w - pos_ <= 2 * kChunk) edgesFrom_ = scanner_.edges();
         const uint32_t at = uint32_t(pos_) & (ringSize_ - 1);
         uint32_t n = uint32_t(std::min<uint64_t>({kChunk, w - pos_, ringSize_ - at}));
         // Запись кончается ровно там, где надо: лишнее вытеснило бы начало предзаписи.
-        // Single не ищет замену, если отстаёт: разрыв потока стоил бы ему первого события.
-        if (single && spare_ && w - pos_ > ringSize_ / 2) spare_ = false;
+        // Single не ищет замену, если отстаёт: разрыв потока стоил бы ему первого события. В кольце важно и место DMA:
+        // от конца записи до затирания её начала всего kStopSlack, и отставший поиск остановил бы её слишком поздно.
+        const bool raw = cfg_.store == Store::Raw;
+        const uint64_t lag = w - pos_;
+        if (single && spare_ && (lag > ringSize_ / 2 || (raw && lag > kChunk && w + 4 * kChunk >= stretchTo_))) spare_ = false;
+        // Частые фронты разобрать не успеваем. Ждать разрыва нельзя: он выбросил бы всю предзапись, и если она копится дольше,
+        // чем поиск идёт от разрыва до разрыва, кадра не было бы никогда. Поэтому пропускаем просмотр, а не данные: догоняем DMA,
+        // складывая выборки не глядя, и честно считаем пропуск. В большом кольце отставать можно, пока цело окно до события,
+        // в маленьком почти нельзя: разбор ещё одного куска и шаг рисования вместе занимают больше половины круга.
+        const uint32_t room = ringSize_ - std::min(ringSize_, cfg_.pre + kGuard + 4 * kChunk);
+        const uint32_t limit = raw ? std::clamp(room, 2 * kChunk, ringSize_ / 2) : 2 * kChunk;
+        const bool wanted = (state_ == State::Search || spare_) && !gaveUp(), heavy = pace_ > kChunk;
+        if (blind_) {
+            blind_ = lag > kChunk;
+        } else if (wanted && lag > kChunk) {
+            // Отставание от рисования поиску не помеха, он его наверстает. Поэтому смотрим, виноваты ли фронты,
+            const bool edgy = lag > limit && uint64_t(scanner_.edges() - edgesFrom_) * Scanner::kEdgeCost * 4 > lag * cfg_.period;
+            // хватит ли до полного круга места ещё на один такой же кусок
+            const bool tight = heavy && lag > limit && lag + pace_ + kGuard > ringSize_;
+            // и не пора ли догонять, чтобы отпустить рисование.
+            const bool leaving = heavy && !raw && budget <= 0;
+            if (edgy || tight || leaving) {
+                blind_ = true;
+                ++stats_.scanGaps;
+                ++watchBreaks_;
+                scanner_.reset();               // удержание заново не отсчитываем: на частом фоне кадров стало бы в разы меньше
+            }
+        }
+        const bool search = wanted && !blind_;
+        // Целый кусок с частыми фронтами разбирается почти столько же, сколько маленькое кольцо идёт по кругу.
+        // Пока цена неизвестна или высока, берём понемногу.
+        if (search && ringSize_ <= hal::kSmallRing && (heavy || !pace_)) n = std::min(n, kChunk / 4);
         const bool tail = state_ == State::Tail && (!spare_ || single);
         const bool keep = spare_ && cfg_.mode == TrigMode::Normal;
         if (keep && pos_ < spareEnd()) n = uint32_t(std::min<uint64_t>(n, spareEnd() - pos_));
         if (tail && cfg_.pretrigger >= 0 && pos_ < tailEnd()) n = uint32_t(std::min<uint64_t>(n, tailEnd() - pos_));
         bool torn = w - pos_ > ringSize_ - kGuard;
+        const uint64_t before = w;
         if (!torn) {
             const uint64_t from = pos_;
-            const bool found = (state_ == State::Search || spare_) && !gaveUp() && look(from, from + n);
+            const bool found = search && look(from, from + n);
             if (cfg_.store != Store::Raw) append(hal::ring + at, n); else points_ += n;
             pos_ += n;
             w = hal::samplerWritten();
+            // Убывает понемногу: лёгкий кусок бывает и посреди удержания, где фронты не разбираются.
+            if (search && n >= kChunk / 4) pace_ = std::max(uint32_t((w - before) * kChunk / n), pace_ - pace_ / 8);
             torn = w - from > ringSize_;               // кусок затёрли прямо во время чтения
             if (found || spare_) state_ = State::Tail;  // запасное событие тоже нельзя бросать ради экрана
         }
@@ -515,7 +556,11 @@ void Acquisition::pollStream() {
             finishStream(true);
             return;
         }
-        if (spare_ && cfg_.mode == TrigMode::Normal && pos_ >= spareEnd()) {
+        // Частые фронты тормозят поиск, и DMA уходит вперёд дальше обычного запаса. Ждать, пока до конца дойдёт сам поиск, нельзя:
+        // начало окна затёрлось бы, запись пропала, и без срабатываний всё повторялось бы без конца. Поэтому в кольце смотрим
+        // и на DMA: успеет ли он затереть окно, пока разбирается ещё один такой же кусок.
+        const bool closing = cfg_.store == Store::Raw && spare_ && w + (w - before) + kGuard >= trigAt_ - cfg_.pre + ringSize_;
+        if (spare_ && cfg_.mode == TrigMode::Normal && (pos_ >= spareEnd() || closing)) {
             if (!repeating()) { finishStream(true); return; }
             if (skipped_) ++watchBreaks_;              // событие ради удержания брошено: обещать 100% уже нельзя
             spare_ = false;

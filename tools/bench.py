@@ -24,7 +24,7 @@ MIDDLE_X, MIDDLE_Y = W // 2, H // 2                                  # посл�
 US, MS = 1000, 1000_000
 # Место раздела в Menu и строки в разделе, src/core/menu.cpp
 TRIGGER, DISPLAY, SYSTEM = 1, 2, 3
-TYPE, WIDTH, NOISE, PRETRIGGER = 2, 4, 5, 7
+TYPE, CONDITION, WIDTH, NOISE, HOLDOFF, PRETRIGGER = 2, 3, 4, 5, 6, 7
 TRACE, PERSIST, REFERENCE = 1, 2, 3
 
 
@@ -496,9 +496,75 @@ def edges(b):
     b.screen('pauses')
 
 
+def flows(b, what, need, ms=1000):
+    """Кадры идут, и ни одна запись не сорвана. Успевает ли поиск, зависит от настоящей скорости процессора."""
+    before = b.info()
+    b.scope.wait(ms)
+    i = b.info()
+    got, late = i['records'] - before['records'], i['late_stops'] - before['late_stops']
+    lost = i['lost_records'] - before['lost_records']
+    b.check(got >= need and not late and not lost,
+            f'{what}: кадров {got} (нужно {need}), поздних остановок {late}, пропусков {i["scan_gaps"] - before["scan_gaps"]}' +
+            (f', потеряно записей {lost}' if lost else ''))
+
+
+def holdoff(b):
+    """Удержание и импульсы каждые 10 мкс: после любых нажатий кадры идут, прибор не застревает в WAIT.
+    В симуляторе поиск быстрее, исходный сбой она ловит только на приборе. Там его ловит тест holdoffSurvivesBusySignal."""
+    b.signal('square 1000 500')
+    b.level()
+    b.signal('train 60x2000/8000 25x3000/7000 10x4000/6000 4x6000/4000 1x8000/2000')
+    b.scope.timebase(10 * US)
+    b.menu(TRIGGER, (TYPE, 'right*3'), (CONDITION, 'right'), (WIDTH, 'left'), (HOLDOFF, 'right*3'))   # PulseHigh, длиннее 5 мкс, 5 мс
+    b.keys('trig')                                                   # Normal
+    # Застревал он через раз: важно, в какой миг сигнала попало нажатие. Паузы поэтому разные.
+    for n in range(12 if b.full else 6):
+        b.keys(('left right', 'right left', 'probe*2')[n % 3])
+        b.scope.wait(300 + 37 * n)
+        flows(b, f'5 мс, нажатие {n + 1}', 8, 700)
+    b.screen('holdoff')
+    b.menu(TRIGGER, (HOLDOFF, 'right'))
+    b.scope.wait(500)
+    flows(b, '20 мс', 10)
+
+
+def busy(b):
+    """Фронты чаще, чем успевает поиск: он обязан пропускать просмотр, а не терять запись."""
+    b.signal('square 1000 500')
+    b.level()
+    b.menu(TRIGGER, (HOLDOFF, 'right'))                              # 100 мкс
+    b.keys('trig')                                                   # Normal
+    for hz in (500_000, 1_000_000):
+        b.signal(f'square {hz} 500')
+        for tb, need in ((500 * US, 10), (2 * MS, 8), (10 * MS, 3)) if b.full else ((2 * MS, 8),):
+            b.scope.timebase(tb)
+            b.scope.wait(500)
+            flows(b, f'фронт {hz // 1000} кГц, {tb / MS:g} мс/дел', need)
+    b.menu(TRIGGER, (TYPE, 'right*3'), (CONDITION, 'right'), (WIDTH, 'left'))   # PulseHigh, длиннее 5 мкс
+    b.signal('train 1x8000/4000 494x1000/1000')                      # нужный раз в 1 мс, вокруг меандр 500 кГц
+    for tb in (200 * US, 500 * US) if b.full else (500 * US,):
+        b.scope.timebase(tb)
+        b.scope.wait(500)
+        flows(b, f'8 мкс среди 500 кГц, {tb // US} мкс/дел', 5)
+    # Single: событие приходит раньше, чем накоплена предзапись, а сразу за ним частые фронты.
+    b.menu(TRIGGER, (PRETRIGGER, 'right*6'))                         # 90%
+    b.signal('train 1x8000/6000 162x1500/1500')
+    b.scope.timebase(10 * US)
+    b.keys('trig')                                                   # Single
+    before, caught, shots = b.info(), 0, 12 if b.full else 6
+    for n in range(shots):
+        if not b.info()['running']:
+            b.keys('run')
+        b.scope.wait(400 + 7 * n)
+        i = b.info()
+        caught += not i['running'] and i['rec_triggered']
+    b.check(caught == shots, f'Single поймал {caught} из {shots}')
+    b.check(i['late_stops'] == before['late_stops'], f'поздних остановок {i["late_stops"] - before["late_stops"]}')
+
+
 # На приборе только то, чего нет в симуляторе: скорость процессора, остановка DMA, шум, вход. Рисование и расчёты там те же самые.
 # Остальное на приборе запускается по имени.
-DEVICE = [link, trigger, edges, pretrigger, tape, peak, autoset, slope]
+DEVICE = [link, trigger, edges, holdoff, busy, pretrigger, tape, peak, autoset, slope]
 CHECKS = [*DEVICE, phosphor, average, reference]
 
 

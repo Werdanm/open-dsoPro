@@ -4,6 +4,12 @@
 #include <cstdint>
 
 namespace dso {
+class Acquisition;
+
+// Этот захват идёт, пока мы рисуем: его надо обслуживать и посреди куска экрана. Плашка рисуется до 3 мс,
+// а маленькое кольцо проходит по кругу за 1,6 мс (измерено на приборе).
+extern Acquisition* drawFeed;
+void feedWhileDrawing();
 
 constexpr uint16_t rgb(int r, int g, int b) {
     return uint16_t(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));

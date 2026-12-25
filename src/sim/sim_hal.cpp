@@ -53,7 +53,7 @@ namespace hal {
 alignas(4) uint16_t ring[kArenaBytes / 2];
 
 uint64_t now() { clk += 20; return clk; }
-void spent(uint32_t c) { sim::advance(c); }
+void spent(uint32_t c) { sim::advance(uint64_t(c * sim::slower)); }
 void idle() { sim::advance(kCpuHz / 1000); if (sim::onIdle) sim::onIdle(); }
 uint32_t flashId() { return 0xEF4010; }                      // говорим «64 КБ», чтобы копия снималась быстро
 void flashRead(uint32_t a, uint8_t* to, uint32_t n) {
@@ -137,14 +137,14 @@ void blit(int x, int y, int w, int h, const uint16_t* px) {
         for (int c = 0; c < w; ++c)
             if (x + c >= 0 && x + c < sim::kW && y + r >= 0 && y + r < sim::kH)
                 sim::screen[(y + r) * sim::kW + x + c] = px[r * w + c];
-    sim::advance(uint64_t(w) * h * 24 + 150);
+    sim::advance(uint64_t((w * h * 24 + 150) * sim::slower));
     if (remote::mirroring) remote::sendPixels(x, y, w, h, px);
 }
 void fill(int x, int y, int w, int h, uint16_t color) {
     if (tap && tap(x, y, w, h, nullptr, color)) return;
     for (int r = std::max(y, 0); r < std::min(y + h, sim::kH); ++r)
         for (int c = std::max(x, 0); c < std::min(x + w, sim::kW); ++c) sim::screen[r * sim::kW + c] = color;
-    sim::advance(uint64_t(w) * h * 18 + 150);
+    sim::advance(uint64_t((w * h * 18 + 150) * sim::slower));
     if (remote::mirroring) remote::sendFill(x, y, w, h, color);
 }
 uint16_t keys() { return uint16_t(sim::keysDown | remote::keys()); }
@@ -167,6 +167,7 @@ void selfTest() {                                            // на ПК про
 namespace sim {
 uint16_t screen[kW * kH];
 uint16_t keysDown = 0;
+double slower = 1;
 double noiseCodes = 0.7, offsetCodes = 0, gainOffset[5] = {}, gainError[5] = {1, 1, 1, 1, 1}, dacOffset = 1310, dacScale = 5000;
 uint8_t calSector[4096], setSector[4096], fileArea[300 * 4096];
 int fileErases = 0;
@@ -184,7 +185,7 @@ bool charging = false;
 void reset() {
     batteryCode = 2322; charging = false; batteryReads = batteryBadReads = 0;
     clk = 0; running = false; lost = 0; asked = written = 0;
-    gain = 0; ground = 128; coupledAc = false; keysDown = 0; loseEvery = 0; noiseCodes = 0.7; offsetCodes = 0; rng = 1;
+    gain = 0; ground = 128; coupledAc = false; keysDown = 0; loseEvery = 0; noiseCodes = 0.7; offsetCodes = 0; rng = 1; slower = 1;
     zeroOffset = 1310; zeroScale = 5000; dacOffset = 1310; dacScale = 5000; calWrites = 0; flashBroken = false;
     for (int i = 0; i < 5; ++i) { gainOffset[i] = 0; gainError[i] = 1; }
     std::fill(std::begin(calSector), std::end(calSector), uint8_t(0xFF));

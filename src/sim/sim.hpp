@@ -19,6 +19,7 @@ void setSignal(std::function<double(double)> f);
 void reset();                       // время, буфер, вход в исходное состояние
 void advance(uint64_t cycles);
 extern double noiseCodes;           // шум, среднеквадратичный, в кодах АЦП
+extern double slower;                     // во сколько раз расчёты и рисование дольше обычных: на приборе часть цен выше, чем здесь
 extern double offsetCodes;          // сдвиг нуля входа, коды АЦП
 extern double gainOffset[5];        // добавка к нему на каждой ступени
 extern double gainError[5];         // во сколько раз ступень усиливает сильнее расчётного

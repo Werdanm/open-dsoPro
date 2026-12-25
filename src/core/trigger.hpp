@@ -40,6 +40,7 @@ private:
     State state_ = State::Between;
     bool haveEdge_ = false, lastRising_ = false;
     uint64_t lastEdge_ = 0, pulse_ = 0;
+    uint64_t seen_ = 0;                     // пока фронтов не было: с какой выборки виден нынешний уровень
     uint32_t edges_ = 0;
 };
 

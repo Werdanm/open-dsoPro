@@ -86,7 +86,9 @@ bool Scanner::onEdge(bool rising, uint64_t at, uint64_t minIndex) {
     hal::spent(kEdgeCost);
     ++edges_;
     const bool pair = haveEdge_ && lastRising_ != rising;
-    const uint64_t width = at - lastEdge_;
+    // Начала импульса не видели, но он и без него длиннее: для «длиннее» этого достаточно.
+    const bool open = !haveEdge_ && cfg_.cond == WidthCond::Longer;
+    const uint64_t width = at - (open ? seen_ : lastEdge_);
     haveEdge_ = true;
     lastRising_ = rising;
     lastEdge_ = at;
@@ -99,7 +101,7 @@ bool Scanner::onEdge(bool rising, uint64_t at, uint64_t minIndex) {
         case TrigType::PulseHigh:
         case TrigType::PulseLow:
             // Импульс заканчивается фронтом, обратным его началу.
-            if (!pair || rising != (cfg_.type == TrigType::PulseLow)) return false;
+            if ((!pair && !open) || rising != (cfg_.type == TrigType::PulseLow)) return false;
             return cfg_.cond == WidthCond::Shorter ? width < cfg_.width : width > cfg_.width;
     }
     return false;
@@ -119,6 +121,7 @@ bool Scanner::scan(const uint16_t* p, uint32_t n, uint64_t base, uint64_t minInd
                     c = decode(p[i]);
                 }
                 state_ = c <= lo ? State::Low : State::High;
+                if (!haveEdge_) seen_ = base + i;
                 // Сигнал пересёк уровень и вернулся, не дойдя до дальнего порога. Для ширины это законченный импульс:
                 // иначе следующий фронт остался бы без пары, и длинная пауза после низкой вершины пропала бы.
                 // Только для «длиннее»: для «короче» такими вершинами был бы и шум на пологом фронте.

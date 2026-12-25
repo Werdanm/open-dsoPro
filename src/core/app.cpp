@@ -84,11 +84,10 @@ void App::restore(const Saved& s) {
 // сразу: через две секунды это был бы разрыв, о котором надпись WATCHING 100% не знает.
 bool App::settingsWritten(uint64_t t) {
     if (!touched_ || mode_ == TrigMode::Auto || auto_ != Auto::Off || plan().period >= drawSafe_) return true;
-    if (!flushFrom_) {
-        store_.offer(toSave());
-        store_.flush();
-        flushFrom_ = t | 1;
-    }
+    // Каждый раз, а не только первый: нажатие во время записи снова отложило бы её на две секунды.
+    store_.offer(toSave());
+    store_.flush();
+    if (!flushFrom_) flushFrom_ = t | 1;
     if (store_.working() && t - flushFrom_ < 1000 * kMs) return false;   // микросхема молчит: ждать вечно не станем
     flushFrom_ = 0;
     touched_ = false;
@@ -1273,8 +1272,9 @@ void App::updateWatch(uint64_t t) {
         const bool wait = watchShown_ >= 0 && t - watchAt_ < (fast_ && pulseNs_ ? 10'000 : 2000) * kMs;
         if (!pulse || wait || std::llabs(pulse - pulseNs_) <= step) pulse = pulseNs_;
     }
-    const bool same = pulse == pulseNs_ && (now == watchShown_ || (now >= 0 && watchShown_ >= 0 && now != 100 && watchShown_ != 100 &&
-                                             (t - watchAt_ < 2000 * kMs || std::abs(now - watchShown_) < 3)));
+    // Со 100% вниз сразу, обратно не чаще раза в две секунды: каждая перерисовка прерывает поиск, и надпись мигала бы сама от себя.
+    const bool same = pulse == pulseNs_ && (now == watchShown_ || (now >= 0 && watchShown_ >= 0 && watchShown_ != 100 &&
+                                             (t - watchAt_ < 2000 * kMs || (now != 100 && std::abs(now - watchShown_) < 3))));
     if (same) return;
     pulseNs_ = pulse;
     watchShown_ = now;
@@ -1602,11 +1602,12 @@ const char* App::stateLabel(uint16_t& color) const {
 int App::fieldEnd() const { return menu_.open() ? kMenuX : 320; }
 
 void App::redrawAll() {
-    // Лента пишется и во время заливки: в Peak и HD кольцо проходит за 1,6 мс, поэтому красим полосами.
-    const int rows = rolling() ? 8 : 240;
+    // Медленный захват идёт и во время заливки: в Peak и HD кольцо проходит за 1,6 мс, поэтому красим полосами.
+    const bool feed = running_ && !startAfterDraw_ && !fast_;
+    const int rows = feed ? 8 : 240;
     for (int y = 0; y < 240; y += rows) {
         hal::fill(0, y, 320, rows, theme().bar);
-        if (rolling()) acq_.poll();
+        if (feed) acq_.poll();
     }
     dirty_ = PBars | (menu_.open() ? uint32_t(PMenuAll) : 0u);
     fieldDirty_ = textDirty_ = true;
@@ -1735,6 +1736,13 @@ void App::drawColumns() {
 
 // Один небольшой кусок экрана за вызов, чтобы поиск триггера не отставал.
 bool App::drawStep() {
+    drawFeed = running_ && !startAfterDraw_ ? &acq_ : nullptr;
+    const bool drawn = drawNext();
+    drawFeed = nullptr;
+    return drawn;
+}
+
+bool App::drawNext() {
     if (dirty_) {
         const uint32_t part = dirty_ & (~dirty_ + 1);
         dirty_ &= ~part;

@@ -146,6 +146,7 @@ private:
 
     void startDrawing();
     bool drawStep();
+    bool drawNext();
     void drawColumns();
     void drawMemory();
     void drawBattery();
