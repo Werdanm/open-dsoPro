@@ -288,6 +288,7 @@ void App::lookFaster() {
 
 // Частота из быстрой проверки, если по самой записи её не узнать.
 void App::trueFrequency() {
+    borrowed_ = false;
     if (viewing_ || !quick_.valid) return;
     const int seen = meas_.max - meas_.min, was = quick_.max - quick_.min;
     const bool peak = last_.store == Store::Peak, hd = last_.store == Store::Hd;
@@ -307,6 +308,7 @@ void App::trueFrequency() {
     if (stale_ || (peak && other)) return;
     // С четырёх точек на период запись точнее: она длиннее. А при двух-трёх выборки не каждый раз достают до порога счёта.
     if (!peak && quick_.freqMilliHz * 4 * last_.period <= hal::kCpuHz * 1000ull) return;
+    borrowed_ = true;
     meas_.periodic = true;
     meas_.freqMilliHz = quick_.freqMilliHz;
     meas_.periodPs = quick_.periodPs;
@@ -1915,6 +1917,8 @@ void App::layoutText() {
         // В Peak от выборок остались только крайние значения, среднее по ним приблизительное.
         if ((last_.store == Store::Peak || (last_.store == Store::Hd && quick_.valid && !stale_)) && (1 << i & (MRms | MAvg))) v = put(v, "~");
         if (!meas_.valid || (cyclic && !meas_.periodic)) { put(v, "--"); continue; }
+        // И ширина импульса там известна только до точки: импульс 1 мкс в точке 8 мкс выглядит шире.
+        if (last_.store == Store::Peak && !borrowed_ && 1 << i == MDuty) v = put(v, "~");
         const int g = recGround_;
         switch (1 << i) {
             case MFreq: si(v, int64_t(1'000'000'000'000'000'000ull / meas_.periodPs), -6, "Hz", true); break;

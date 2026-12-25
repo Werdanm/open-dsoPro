@@ -2,8 +2,8 @@
 """Проверка прибора на настоящих сигналах. Сигнал выдаёт ESP32 DevKit с прошивкой tools/generator.
 
   pio run -d tools/generator -t upload --upload-port COM7      один раз прошить генератор
-  python tools/bench.py --gen COM7 --esp32 dap.local           всё, прибор подключён через ESP32
-  python tools/bench.py --gen COM7 --esp32 dap.local phosphor  только названное
+  python tools/bench.py --gen COM7 --esp32 dap.local           короткий набор, прибор подключён через ESP32
+  python tools/bench.py --gen COM7 --esp32 dap.local phosphor  только названное и подробнее
   python tools/bench.py --sim                                  без железа: проверить сам скрипт и ядро
 
 Провода: щуп X1 на GPIO25 (D25), его земля на GND той же платы. Прибор питать от батареи,
@@ -69,9 +69,10 @@ class SimGenerator:
 
 
 class Bench:
-    def __init__(self, ocd, gen, out, events):
+    def __init__(self, ocd, gen, out, events, full):
         self.scope, self.gen, self.out, self.events = dso.Scope(ocd), gen, out, events
         self.notes, self.bad, self.name = [], [], ''
+        self.full = full                                             # все случаи, а не только те, где важно железо
 
     def signal(self, line):
         answer = self.gen.ask(line)
@@ -341,6 +342,7 @@ def trigger(b):
     counted(b, f'pulses 2000 80000 {n} 0 0', n, 'фронт, 2 мкс')
     b.menu(TRIGGER, (TYPE, 'right*3'), (WIDTH, 'left*3'))            # PulseHigh, короче 1 мкс
     counted(b, f'pulses 5000 2000 {n * 40} 500 40', n, 'короче 1 мкс среди 5 мкс')
+    b.screen('rare')                                                 # на экране последний пойманный короткий импульс
 
 
 def pretrigger(b):
@@ -374,7 +376,8 @@ def pretrigger(b):
             b.check(max(v[at - 20:at - 5]) < middle < min(v[at + 5:at + 20]), 'фронт в записи там же')
             b.keys('run')
 
-    for percent in (30, 60):                                         # 30 стоит после сброса
+    # Место в памяти на всех развёртках проверяют тесты симулятора. Прибору остаётся то, что зависит от скорости остановки.
+    for percent in (30, 60) if b.full else (30,):                    # 30 стоит после сброса
         if percent == 60:
             b.menu(TRIGGER, (PRETRIGGER, 'right*3'))
         b.signal('square 20000 500')
@@ -383,12 +386,16 @@ def pretrigger(b):
         b.signal('square 3000 500')
         b.scope.timebase(50 * US)                                    # 15 млн/с, без пауз
         steady('Auto 50 мкс', percent, stop=True)
+        if not b.full:
+            break
         b.keys('trig')
         steady('Normal 50 мкс', percent)
         b.keys('trig*2')                                             # через Single снова Auto
         b.signal('square 1000 500')
         b.scope.timebase(500 * US)                                   # с упаковкой
         steady('Auto 500 мкс', percent)
+    if not b.full:
+        b.menu(TRIGGER, (PRETRIGGER, 'right*3'))
     b.signal('square 20000 500')
     b.scope.timebase(20 * US)
     b.menu(DISPLAY, (TRACE, 'right'))                                # маленькое кольцо: запас на остановку самый тесный
@@ -407,14 +414,17 @@ def peak(b):
     i = b.info()
     b.check(i['rec_store'] == 2, 'режим Peak' if i['rec_store'] == 2 else 'режим Peak не включился')
     b.check(i['max_uv'] > 2.2e6, f'вершина {i["max_uv"] / 1e6:.2f} В')
+    b.screen('peak')
 
 
 def autoset(b):
     """AUTO находит сигнал: верная частота, от двух до пяти периодов на экране, сигнал не мельче полутора клеток."""
     # У пологого синуса на двух периодах одно показание гуляет на 0,2% (одно отклонение): это шум, а не ошибка.
-    for line, hz, most in (('sine 1000 900 0', 1000, 0.012), ('square 10 500', 10, 0.003), ('square 50000 300', 50_000, 0.003),
-                          ('square 200000 50', 200_000, 0.003), ('square 300000 100', 300_000, 0.003),
-                          ('square 300000 900', 300_000, 0.003)):
+    signals = [('sine 1000 900 0', 1000, 0.012), ('square 300000 100', 300_000, 0.003)]
+    if b.full:
+        signals += [('square 10 500', 10, 0.003), ('square 50000 300', 50_000, 0.003), ('square 200000 50', 200_000, 0.003),
+                    ('square 300000 900', 300_000, 0.003)]
+    for line, hz, most in signals:
         b.signal(line)
         b.scope.wait(200)
         b.keys('auto')
@@ -434,12 +444,13 @@ def slope(b):
     b.level()
     b.keys('ok*2 up*5')                                              # крестовина двигает уровень
     wrong = total = 0
-    for n in range(20):
+    shots = 20 if b.full else 10
+    for n in range(shots):
         # Захват повторяется через одну и ту же длину записи. На постоянной частоте он всякий раз начинал бы искать
         # в одной фазе синуса, и спад мог бы ни разу не попасть под поиск.
         hz = 1000 + 37 * n
         b.signal(f'sine {hz} 900 0')
-        if n % 2:                                                    # ошибка зависит от кода уровня: проходим десять
+        if n % 2 or not b.full:                                      # ошибка зависит от кода уровня: проходим десять
             b.keys('down')
         b.scope.wait(150)
         b.keys('run')                                                # STOP
@@ -450,22 +461,44 @@ def slope(b):
             total += 1
             wrong += sum(v[at + step - 20:at + step + 20]) < sum(v[at - step - 20:at - step + 20])
         b.keys('run')
-    b.check(total >= 15, f'записей с триггером {total}')
+    b.check(total >= shots * 3 // 4, f'записей с триггером {total}')
     b.check(wrong == 0, f'на спаде {wrong}' + (': шум входа больше, чем рассчитан Noise rej. = Medium' if wrong else ''))
 
 
-def frequency(b):
-    """Частотомер и заполнение от 100 Гц до 500 кГц."""
-    for hz, tb in ((100, 5 * MS), (10_000, 50 * US), (500_000, 1 * US)):
-        b.signal(f'square {hz} 300')
-        b.scope.timebase(tb)
-        b.scope.wait(900)
-        i = b.info()
-        b.check(abs(i['freq_mhz'] / 1000 / hz - 1) < 0.003 and abs(i['duty_permille'] - 300) < (60 if hz > 100_000 else 15),
-                f'{hz} Гц: {i["freq_mhz"] / 1000:.1f}, {i["duty_permille"] / 10:.1f}%')
+def tape(b):
+    """Лента на самой высокой своей выборке идёт без разрывов: процессор успевает за DMA."""
+    b.signal('sine 1000 900 0')
+    b.scope.timebase(100 * MS)
+    b.scope.wait(500)                                                # сразу после смены развёртки бывает пропуск
+    gaps = b.info()['scan_gaps']
+    b.scope.wait(2500)
+    i = b.info()
+    b.check(i['state'] == 'ROLL', f'состояние {i["state"]}')
+    b.check(i['scan_gaps'] == gaps, f'разрывов {i["scan_gaps"] - gaps}')
+    b.check(abs(i['freq_mhz'] / 1e6 - 1) < 0.02, f'{i["freq_mhz"] / 1000:.1f} Гц вместо 1000')
 
 
-CHECKS = [link, phosphor, average, reference, trigger, pretrigger, slope, peak, autoset, frequency]   # важное раньше: на остальное может не хватить времени
+def edges(b):
+    """Триггер по ширине на частых фронтах: самый тяжёлый случай для поиска, он разбирает каждый фронт."""
+    b.signal('square 300000 900')                                    # паузы 330 нс
+    b.level()
+    b.scope.timebase(1 * US)
+    b.menu(TRIGGER, (TYPE, 'right*4'), (WIDTH, 'left*4'))            # PulseLow, короче 500 нс
+    b.keys('trig')                                                   # Normal
+    b.scope.wait(300)
+    before = b.info()
+    b.scope.wait(1500)
+    i = b.info()
+    got = i['records'] - before['records']
+    b.check(i['mode'] == 'normal' and got > 5, f'кадров {got} за 1,5 с')
+    b.check(i['lost_records'] == before['lost_records'], f'потеряно записей {i["lost_records"] - before["lost_records"]}')
+    b.screen('pauses')
+
+
+# На приборе только то, чего нет в симуляторе: скорость процессора, остановка DMA, шум, вход. Рисование и расчёты там те же самые.
+# Остальное на приборе запускается по имени.
+DEVICE = [link, trigger, edges, pretrigger, tape, peak, autoset, slope]
+CHECKS = [*DEVICE, phosphor, average, reference]
 
 
 def run(b, check):
@@ -494,7 +527,7 @@ def simulated(n, check, out, events):
     ocd = None
     try:
         ocd = dso.OpenOcd(port, False, 0, False)
-        return run(Bench(ocd, SimGenerator(ocd), out, events), check)
+        return run(Bench(ocd, SimGenerator(ocd), out, events or 60, True), check)
     except (Error, OSError) as e:
         print(f'FAIL {check.__name__}: {e}')
         return False
@@ -515,7 +548,7 @@ def real(a, checks):
     try:
         gen = SerialGenerator(a.gen)
         ocd = dso.OpenOcd(a.port or 6666, a.port is None, a.speed, False, a.esp32)
-        b = Bench(ocd, gen, a.out, a.events)
+        b = Bench(ocd, gen, a.out, a.events or (60 if a.checks else 30), bool(a.checks))
         if link not in checks:
             checks = [link, *checks]                                 # без связи остальное ничего не значит
         for check in checks:
@@ -544,7 +577,7 @@ def main():
     p.add_argument('--gen', metavar='ПОРТ', help='порт DevKit, например COM7')
     p.add_argument('--sim', action='store_true', help='на симуляторе: pio run -e sim')
     p.add_argument('--out', default=os.path.join(ROOT, '.pio', 'bench'), help='куда класть снимки экрана')
-    p.add_argument('--events', type=int, default=60, help='импульсов на каждую проверку триггера')
+    p.add_argument('--events', type=int, help='импульсов на каждую проверку триггера: 30, а в --sim и по имени 60')
     p.add_argument('--limit', type=int, default=280, help='после стольких секунд новых проверок не начинать')
     p.add_argument('--port', type=int, help='порт уже запущенного OpenOCD')
     p.add_argument('--speed', type=int, default=1000, help='частота SWD, кГц')
@@ -552,7 +585,7 @@ def main():
     a = p.parse_args()
     if unknown := [n for n in a.checks if n not in names]:
         p.error(f'нет проверок: {", ".join(unknown)}')
-    checks = [names[n] for n in a.checks] or CHECKS
+    checks = [names[n] for n in a.checks] or (CHECKS if a.sim else DEVICE)
     if a.sim and not a.checks:                                       # известная ошибка: при шуме симулятора, 0,7 кода, она иногда падает
         checks = [c for c in CHECKS if c is not slope]
         print('slope на симуляторе запускается только по имени')

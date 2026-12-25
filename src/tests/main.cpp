@@ -3703,6 +3703,28 @@ static void hdAliasKeepsRms() {
     CHECK(std::fabs(acRms(app) / 1.65 - 1) < 0.05);
     CHECK(app.measurement().max - app.measurement().min > 3'000'000 / kUvPerCode[kRanges[app.range()].gain]);
 }
+static void peakDutyIsMarked() {
+    // Заполнение по точкам Peak приблизительное, это видно на экране. Из быстрой проверки и из обычных выборок оно точное.
+    static double hz, duty;
+    struct Case { double hz, duty; Acquire acq; bool marked; };
+    for (const Case& c : {Case{333, 0.000333, Acquire::Peak, true}, Case{333, 0.3, Acquire::Peak, true}, Case{333, 0.3, Acquire::Normal, false},
+                          Case{1.0003e6, 0.3, Acquire::Peak, false}, Case{0, 0, Acquire::Peak, false}}) {
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        hz = c.hz;
+        duty = c.duty;
+        sim::setSignal([](double t) { return hz > 0 && std::fmod(t * hz, 1.0) < duty ? 3.3 : 0.0; });
+        levelTo(app, 1'600'000);
+        setAcquire(app, c.acq);
+        toTimebase(app, 14);
+        runFor(app, 2000);
+        const Scene& s = app.scene();
+        const char* shown = nullptr;
+        for (int i = 0; i + 1 < s.texts; ++i) if (!std::strcmp(s.text[i].text, "Duty")) shown = s.text[i + 1].text;
+        CHECK(shown && (shown[0] == '~') == c.marked);
+        CHECK(app.measurement().periodic == (c.hz > 0));
+        if (shown && !c.hz) CHECK(!std::strcmp(shown, "--"));
+    }
+}
 static void idleModeIsExplained() {
     // HD и Peak на быстрой развёртке ничего не меняют: прибор обязан сказать, откуда они работают.
     App& app = freshApp("sine", true, 8, 8);
@@ -3773,7 +3795,7 @@ int main(int argc, char** argv) {
         {"strongFilterFollowsTheNoise", strongFilterFollowsTheNoise}, {"lowTipEndsThePulse", lowTipEndsThePulse}, {"holdoffFindsTheStart", holdoffFindsTheStart},
         {"autosetFindsSlowSignals", autosetFindsSlowSignals}, {"fastSignalIsNotFaked", fastSignalIsNotFaked}, {"rollSurvivesTheShift", rollSurvivesTheShift},
         {"idleModeIsExplained", idleModeIsExplained}, {"normalTapeKeepsSamples", normalTapeKeepsSamples}, {"aliasCheckIsSeparate", aliasCheckIsSeparate},
-        {"narrowPulsesKeepTheirRate", narrowPulsesKeepTheirRate}, {"tapeForgetsTheOldSignal", tapeForgetsTheOldSignal}, {"fewPointsKeepTheRate", fewPointsKeepTheRate}, {"averageLeavesPeak", averageLeavesPeak}, {"idlePeakWarns", idlePeakWarns}, {"quickMeanTakesWholePeriods", quickMeanTakesWholePeriods}, {"hdAliasKeepsRms", hdAliasKeepsRms},
+        {"narrowPulsesKeepTheirRate", narrowPulsesKeepTheirRate}, {"tapeForgetsTheOldSignal", tapeForgetsTheOldSignal}, {"fewPointsKeepTheRate", fewPointsKeepTheRate}, {"averageLeavesPeak", averageLeavesPeak}, {"idlePeakWarns", idlePeakWarns}, {"quickMeanTakesWholePeriods", quickMeanTakesWholePeriods}, {"hdAliasKeepsRms", hdAliasKeepsRms}, {"peakDutyIsMarked", peakDutyIsMarked},
         {"tapeKeepsTheEnvelope", tapeKeepsTheEnvelope}, {"autoShowsWhatItCannotTrigger", autoShowsWhatItCannotTrigger}, {"strongFilterLetsGo", strongFilterLetsGo},
         {"levelStaysAtTheEdge", levelStaysAtTheEdge}, {"holdoffKeepsTheOnlyEvent", holdoffKeepsTheOnlyEvent}, {"aliasIsNotInvented", aliasIsNotInvented}, {"lastPulseFollows", lastPulseFollows},
         {"randomKeysAreSafe", randomKeysAreSafe}};
