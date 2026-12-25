@@ -1605,6 +1605,66 @@ static void slowPeriodIsPrecise() {
     const double dt = std::abs(app.scene().cursorX[1] - app.scene().cursorX[0]) * 50.0 / kDivX;
     CHECK(dt > 100 && std::fabs(shownValue(app, "1/\x05t ") * dt - 1) < 0.01);
 }
+// ПК забирает кусок снимка не сразу: по Wi-Fi обмен занимает десятки миллисекунд. Возвращает true, если забрал.
+static bool slowPcTakes() {
+    static uint64_t since = 0;
+    if (!remoteBox.full) { since = 0; return false; }
+    if (!since) since = hal::now();
+    if (hal::now() - since < uint64_t(hal::kCpuHz) / 50) return false;
+    since = 0;
+    remoteBox.full = 0;
+    return true;
+}
+// Распакованный снимок точка в точку равен экрану, а кусков в нём мало: каждый стоит обмена с ПК.
+static void shotIsTheScreen() {
+    static std::vector<uint8_t> stream;
+    static int parts;
+    static bool done;
+    for (const char* signal : {"sine", "runt"})
+        for (int menu : {0, 1}) {
+            App& app = freshApp(signal);
+            runFor(app, 300);
+            app.press(KeyRun);                                // STOP: после снимка экран не меняется
+            if (menu) app.press(KeyMenu);
+            runFor(app, 300);
+            stream.clear();
+            parts = 0;
+            done = false;
+            const auto take = [] {
+                if (!remoteBox.full) return;
+                if (remoteBox.kind == uint32_t(remote::Kind::Picture))
+                    for (uint32_t i = 0; i < remoteBox.bytes; ++i) stream.push_back(uint8_t(remoteBox.data[i]));
+                ++parts;
+                done = remoteBox.full == 2;
+                remoteBox.full = 0;
+            };
+            sim::onIdle = take;
+            remoteBox.arg = 0;
+            remoteBox.cmd = uint32_t(remote::Cmd::Shot);
+            for (const uint64_t end = hal::now() + uint64_t(hal::kCpuHz) * 4; !done && hal::now() < end;) {
+                app.tick();
+                remote::service(app, [](remote::Text&) {});
+                take();
+            }
+            sim::onIdle = nullptr;
+            CHECK(done && parts < 100);
+            std::vector<int> got(320 * 240, -1);
+            size_t at = 0;
+            const auto byte = [&] { return at < stream.size() ? int(stream[at++]) : 0; };
+            const auto word = [&] { const int lo = byte(); return lo | byte() << 8; };
+            bool fits = true;
+            while (fits && at < stream.size()) {
+                const int x = word(), y = byte(), w = word(), h = byte();
+                fits = w > 0 && h > 0 && x + w <= 320 && y + h <= 240;
+                for (int i = 0; fits && i < w * h;) {
+                    const int count = byte(), n = count ? count : w * h - i, color = word();
+                    fits = i + n <= w * h && at <= stream.size();
+                    for (int k = 0; fits && k < n; ++k, ++i) got[size_t((y + i / w) * 320 + x + i % w)] = color;
+                }
+            }
+            CHECK(fits && std::equal(got.begin(), got.end(), sim::screen));
+        }
+}
 static void shotKeepsTheRoll() {
     for (int acquire : {0, 1, 2}) {
         App& app = freshApp("slow");
@@ -1616,11 +1676,11 @@ static void shotKeepsTheRoll() {
         remoteBox.cmd = uint32_t(remote::Cmd::Shot);
         static uint32_t parts;
         parts = 0;
-        sim::onIdle = [] { if (remoteBox.full) { ++parts; remoteBox.full = 0; } };   // ПК забирает куски с задержкой
+        sim::onIdle = [] { if (slowPcTakes()) ++parts; };
         const uint64_t end = hal::now() + uint64_t(hal::kCpuHz) * 4;
         while (hal::now() < end) { app.tick(); remote::service(app, [](remote::Text&) {}); if (remoteBox.full) hal::idle(); }
         sim::onIdle = nullptr;
-        CHECK(parts > 300 && !remote::mirroring);
+        CHECK(parts > 20 && !remote::mirroring);
         setItem(app, MenuPage::Display, MenuItem::Theme, 1);      // полная перерисовка тоже
         runFor(app, 300);
         CHECK(app.shown().length > before && app.acquisition().stats().scanGaps == 0);
@@ -1687,7 +1747,7 @@ static void slowShotKeepsEvents() {
             remoteBox.cmd = uint32_t(remote::Cmd::Shot);
             static uint64_t first, last;
             first = last = 0;
-            sim::onIdle = [] { if (remoteBox.full) { last = hal::now(); if (!first) first = last; remoteBox.full = 0; } };
+            sim::onIdle = [] { if (slowPcTakes()) { last = hal::now(); if (!first) first = last; } };
             a = double(hal::now()) / hal::kCpuHz + 0.1;
             b = a + later;
             const uint64_t end = hal::now() + uint64_t(hal::kCpuHz) * 4;
@@ -3697,7 +3757,7 @@ int main(int argc, char** argv) {
         {"atMostSixMeasures", atMostSixMeasures}, {"stopBeforeFirstRecord", stopBeforeFirstRecord},
         {"impossibleWidthIsAdmitted", impossibleWidthIsAdmitted}, {"selfTestDoesNotSpoilPhosphor", selfTestDoesNotSpoilPhosphor},
         {"interruptedEraseOfSettings", interruptedEraseOfSettings}, {"interruptedEraseOfCalibration", interruptedEraseOfCalibration}, {"failedWriteKeepsStockNumbers", failedWriteKeepsStockNumbers},
-        {"slowPeriodIsPrecise", slowPeriodIsPrecise}, {"shotKeepsTheRoll", shotKeepsTheRoll}, {"shotAtAnyDrawSpeed", shotAtAnyDrawSpeed}, {"slowShotKeepsEvents", slowShotKeepsEvents}, {"voltsRowFollowsProbe", voltsRowFollowsProbe},
+        {"slowPeriodIsPrecise", slowPeriodIsPrecise}, {"shotIsTheScreen", shotIsTheScreen}, {"shotKeepsTheRoll", shotKeepsTheRoll}, {"shotAtAnyDrawSpeed", shotAtAnyDrawSpeed}, {"slowShotKeepsEvents", slowShotKeepsEvents}, {"voltsRowFollowsProbe", voltsRowFollowsProbe},
         {"reportFits", reportFits},
         {"fileStorage", fileStorage}, {"filePowerLoss", filePowerLoss}, {"compression", compression},
         {"savedRecordComesBack", savedRecordComesBack}, {"pictureIsTheScreen", pictureIsTheScreen}, {"saveQuestion", saveQuestion},

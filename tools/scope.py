@@ -30,7 +30,7 @@ FIELDS = ['magic0', 'magic1', 'ticks', 'cmd', 'arg', 'keyMask', 'keyMs', 'stage'
 OFFSET = {n: i * 4 for i, n in enumerate(FIELDS)}
 HEAD, DATA_WORDS = len(FIELDS), 640 // 4
 CMD = dict(info=1, shot=2, record=3, flash=4, files=5, get=6, put=7)
-TEXT, PIXELS, FILL, SAMPLES, BYTES, END, NEED = range(1, 8)
+TEXT, OLD_PIXELS, OLD_FILL, SAMPLES, BYTES, END, NEED, PICTURE = range(1, 9)
 KINDS = {'png': 1, 'gz': 2}                                    # FileKind в src/core/files.hpp
 KEYS = ['acdc', 'up', 'menu', 'run', 'left', 'ok', 'right', 'auto', 'probe', 'down', 'trig', 'half']
 STAGES = ['не начался', 'настройка ножек', 'включение экрана', 'проверка DMA', 'проверка чтения на 20 млн/с', 'замер скорости поиска',
@@ -216,6 +216,33 @@ def write_png(path, screen):
                 chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b''))
 
 
+def unpack(data):
+    """Снимок из потока Kind::Picture, формат описан в src/core/remote.hpp."""
+    screen, seen, at = [0] * (320 * 240), bytearray(320 * 240), 0
+    try:
+        while at < len(data):
+            x, y, w, h = struct.unpack_from('<HBHB', data, at)
+            at += 6
+            if not w or not h or x + w > 320 or y + h > 240:
+                raise Error('снимок испорчен по дороге')
+            px = []
+            while len(px) < w * h:
+                n, color = struct.unpack_from('<BH', data, at)
+                at += 3
+                px += [color] * (n or w * h - len(px))
+            if len(px) != w * h:
+                raise Error('снимок испорчен по дороге')
+            for r in range(h):
+                to = (y + r) * 320 + x
+                screen[to:to + w] = px[r * w:(r + 1) * w]
+                seen[to:to + w] = b'\1' * w
+    except struct.error:
+        raise Error('снимок пришёл не целиком')
+    if not all(seen):
+        raise Error('снимок пришёл не целиком')
+    return screen
+
+
 def find_box(ocd):
     for _ in range(6):                                       # сразу после включения ящика ещё нет
         step, ram = 1024, []
@@ -303,21 +330,13 @@ class Scope:
 
     def pixels(self):
         """Экран прибора: 320×240 точек RGB565 по строкам."""
-        screen, seen = [0] * (320 * 240), bytearray(320 * 240)
-        for kind, x, y, w, h, data in self.ask('shot'):
-            if kind == PIXELS:
-                px = struct.unpack(f'<{w * h}H', data)
-            elif kind == FILL:
-                px = struct.unpack('<H', data) * (w * h)
-            else:
-                continue
-            for r in range(h):
-                at = (y + r) * 320 + x
-                screen[at:at + w] = px[r * w:(r + 1) * w]
-                seen[at:at + w] = b'\1' * w
-        if not all(seen) or len(screen) != 320 * 240:
-            raise Error('снимок пришёл не целиком')
-        return screen
+        data = b''
+        for kind, *_, part in self.ask('shot'):
+            if kind in (OLD_PIXELS, OLD_FILL):
+                raise Error('прошивка в приборе старая и отдаёт снимки несжатыми: прошить свежую')
+            if kind == PICTURE:
+                data += part
+        return unpack(data)
 
     def shot(self, path):
         write_png(path, self.pixels())

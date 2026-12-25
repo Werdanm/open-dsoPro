@@ -19,6 +19,7 @@ constexpr uint64_t kPatience = uint64_t(hal::kCpuHz) * 2;     // ПК пропа
 bool aborted = false;
 uint16_t keyMask = 0;
 uint64_t keyUntil = 0;
+uint32_t packed = 0;                                       // байт снимка в data, ещё не отданных
 
 bool taken() {                                             // ждём, пока ПК заберёт прошлый кусок
     if (aborted) return false;
@@ -30,17 +31,31 @@ bool taken() {                                             // ждём, пока
     return true;
 }
 
-bool send(Kind kind, int x, int y, int w, int h, const void* data, uint32_t bytes, bool last = false) {
-    if (!taken()) return false;
+void publish(Kind kind, uint32_t bytes, bool last) {       // данные уже в data
     remoteBox.kind = uint32_t(kind);
-    remoteBox.x = uint32_t(x); remoteBox.y = uint32_t(y);
-    remoteBox.w = uint32_t(w); remoteBox.h = uint32_t(h);
     remoteBox.bytes = bytes;
-    if (bytes) std::memcpy(const_cast<uint8_t*>(remoteBox.data), data, bytes);
     asm volatile("" ::: "memory");            // компилятор не должен поставить full раньше данных
     remoteBox.full = last ? 2 : 1;
+}
+
+bool send(Kind kind, int x, int y, int w, int h, const void* data, uint32_t bytes, bool last = false) {
+    if (!taken()) return false;
+    remoteBox.x = uint32_t(x); remoteBox.y = uint32_t(y);
+    remoteBox.w = uint32_t(w); remoteBox.h = uint32_t(h);
+    if (bytes) std::memcpy(const_cast<uint8_t*>(remoteBox.data), data, bytes);
+    publish(kind, bytes, last);
     return true;
 }
+
+// Снимок пишется прямо в ящик: пока full = 0, data принадлежит прибору, и своего буфера не нужно.
+void pack(uint32_t byte) {
+    if (!packed && !taken()) return;
+    remoteBox.data[packed++] = uint8_t(byte);
+    if (packed == sizeof(Box::data)) { packed = 0; publish(Kind::Picture, sizeof(Box::data), false); }
+}
+void pack16(uint32_t v) { pack(v & 0xFF); pack(v >> 8); }
+void packRect(int x, int y, int w, int h) { pack16(uint32_t(x)); pack(uint32_t(y)); pack16(uint32_t(w)); pack(uint32_t(h)); }
+void packRun(uint32_t count, uint16_t color) { pack(count); pack16(color); }
 
 void sendRecord(const dso::App& app) {
     if (app.running() || !app.inMemory()) return;             // при работе запись затирается
@@ -131,14 +146,21 @@ void Text::add(const char* name, int64_t value) {
 }
 
 void sendPixels(int x, int y, int w, int h, const uint16_t* px) {
-    const int rows = std::max(1, int(sizeof(Box::data) / 2) / w);
-    for (int r = 0; r < h; r += rows) {
-        const int n = std::min(rows, h - r);
-        send(Kind::Pixels, x, y + r, w, n, px + r * w, uint32_t(w * n * 2));
+    packRect(x, y, w, h);
+    for (const uint16_t* const end = px + w * h; px < end;) {
+        const uint16_t color = *px;
+        uint32_t n = 1;
+        while (n < 255 && px + n < end && px[n] == color) ++n;
+        packRun(n, color);
+        px += n;
     }
 }
-void sendFill(int x, int y, int w, int h, uint16_t color) { send(Kind::Fill, x, y, w, h, &color, 2); }
-void finish() { send(Kind::End, 0, 0, 0, 0, nullptr, 0, true); }
+void sendFill(int x, int y, int w, int h, uint16_t color) { packRect(x, y, w, h); packRun(0, color); }
+void finish() {
+    if (packed) publish(Kind::Picture, packed, true);     // остаток снимка, он же последний кусок
+    else send(Kind::End, 0, 0, 0, 0, nullptr, 0, true);
+    packed = 0;
+}
 
 uint16_t keys() {
     if (keyMask && hal::now() >= keyUntil) keyMask = 0;
