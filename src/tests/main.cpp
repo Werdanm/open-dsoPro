@@ -58,6 +58,7 @@ static void setAcquire(App& app, Acquire want) {
 }
 static void toTimebase(App& app, int tb);
 static void runFor(App& app, double ms);
+static void levelTo(App& app, int64_t uv);
 static App& freshApp(const char* signal, bool cpu20 = false, uint32_t live = 0, uint32_t minPeriod = 12);
 // С окном кадры рисуются дольше, а доля наблюдения появляется, только когда оно исчезнет. Здесь это мешало бы.
 static App& withoutPopup(App& app) { const_cast<Settings&>(app.settings()).popup = false; return app; }
@@ -286,8 +287,11 @@ static void earlyEventIsKept() {
         CHECK(capture(a, 100));
         const Record& r = a.record();
         const double at = double(r.first) + double(r.trigQ16) / 65536;
-        // Single берёт первый. Normal ждёт второго, только пока первый цел в памяти, Auto дольше.
-        const bool wait = mode == TrigMode::Auto || (mode == TrigMode::Normal && second < 20'000);
+        // Normal ждёт второго, только пока первый цел в памяти, Auto дольше. Single берёт второй, если он ближе к месту
+        // предзаписи и первый остаётся в той же записи.
+        const bool single = mode == TrigMode::Single;
+        const bool wait = mode == TrigMode::Auto || (second < 20'000 && (!single || period == 48));
+        if (single) CHECK(r.first + c.pre <= 1000 && r.length >= storeCapacity(c.store) - (period == 8 ? Acquisition::kStopSlack : 0));
         CHECK(r.triggered && std::fabs(at - (wait ? second : 1000)) < 100);   // запуск тоже занимает время
         CHECK(!r.lost && a.stats().lateStops == 0);
     }
@@ -309,6 +313,64 @@ static void earlyEventIsKept() {
         a.start(c);
     }
     CHECK(first == 19);
+}
+// Single дописывает запись до полной глубины и на частом сигнале ставит триггер на место предзаписи.
+static void singleFillsTheRecord() {
+    struct Case { int tb; bool fast20, phosphor; uint32_t least; };
+    for (const Case k : {Case{2, false, false, 15360}, Case{6, false, false, 15360}, Case{9, false, false, 15360}, Case{11, false, false, 24575},
+                         Case{2, false, true, 3072}, Case{2, true, false, 8184}}) for (int shot = 0; shot < 4; ++shot) {
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        sim::setSignal([](double t) { return std::fmod(t * 50e3, 1.0) < 0.5 ? 3.3 : 0.0; });
+        levelTo(app, 1'600'000);
+        if (k.fast20) setItem(app, MenuPage::Trigger, MenuItem::Fast20, 1);
+        if (k.phosphor) setItem(app, MenuPage::Display, MenuItem::Trace, 1);
+        toTimebase(app, k.tb);
+        app.press(KeyTrig);
+        runFor(app, 200 + shot * 7.3);
+        app.press(KeyTrig);
+        runFor(app, 400);
+        const Record& r = app.shown();
+        CHECK(!app.running() && r.triggered && r.length >= k.least);
+        // Точность места: период сигнала, 20 мкс. Левее половины экрана триггер стоять не может.
+        const double at = double(r.trigQ16) / 65536, period = 20e-6 * 120e6 / r.period;
+        const double half = double(windowCycles(k.tb)) / r.period / 2, depth = k.phosphor ? 3072 : k.fast20 ? 8184 : k.least;
+        CHECK(at > depth * 0.3 - 2 && at < std::max(depth * 0.3, half) + period + 6);
+    }
+}
+// Одно событие со звоном: триггер остаётся на первом фронте, хотя за ним есть и другие.
+static void singleKeepsTheFirstEdge() {
+    static double from;
+    for (uint32_t period : {8u, 48u}) {
+        sim::reset();
+        sim::noiseCodes = 0;
+        from = double(hal::now()) / hal::kCpuHz;
+        static double unit;
+        unit = period / 120e6;
+        sim::setSignal([](double t) { const double s = (t - from) / unit; return s > 1000 && s < 3000 && std::fmod(s - 1000, 200) < 100 ? 30.0 : -30.0; });
+        CaptureConfig c;
+        c.period = period; c.store = storeFor(period); c.live = period == 8; c.pre = c.post = 400; c.pretrigger = 30; c.mode = TrigMode::Single;
+        Acquisition a;
+        a.setScanCost(12);
+        a.start(c);
+        CHECK(capture(a, 100));
+        const Record& r = a.record();
+        CHECK(r.triggered && std::fabs(double(r.first) + double(r.trigQ16) / 65536 - 1000) < 100 && r.length >= 15'360);
+    }
+}
+// Без 20MSa/s глубина не зависит от режима, с ней везде одинаково меньше.
+static void depthSurvivesTheMode() {
+    for (bool fast20 : {false, true}) for (int tb : {0, 2, 6}) {
+        App& app = withoutPopup(freshApp("square", true, 8, 8));
+        sim::setSignal([](double t) { return std::fmod(t * 300e3, 1.0) < 0.9 ? 3.3 : 0.0; });
+        levelTo(app, 1'600'000);
+        if (fast20) setItem(app, MenuPage::Trigger, MenuItem::Fast20, 1);
+        toTimebase(app, tb);
+        for (int i = 0; i < 6; ++i) {
+            runFor(app, 300);
+            if (app.mode() != TrigMode::Single) CHECK(app.shown().length == (fast20 ? 6144 : 15'360));
+            app.press(KeyTrig);
+        }
+    }
 }
 static void noRareEventMissed() {
     // Импульс 2 мкс раз в 50 мс, непрерывный поиск при 2.5 МГц: должны поймать каждый.
@@ -802,11 +864,11 @@ static void fifteenWhereItFits() {
     for (int tb : {3, 6, 7}) CHECK(period(tb, 8, 8, true, 0) == 8);
     CHECK(period(8, 8, 8, true, 0) == 12);                      // 100 мкс/дел: на 15 млн экран не влез бы в память
     CHECK(period(7, 8, 8, false, 0) == 8);
-    CHECK(period(6, 8, 8, false, 0) == hal::kCpuPeriod);        // Auto на быстрых развёртках по-прежнему 20
+    CHECK(period(6, 8, 8, false, 0) == 8);                      // без настройки 20MSa/s Auto тоже на 15
     CHECK(period(6, 8, 8, false, 0, true) == 8);                // а с люминофором 20 мкс/дел на 20 не помещается
     for (int tb : {3, 7}) CHECK(period(tb, 8, 8, true, pulse) == 12);
     CHECK(period(7, 8, 8, false, pulse) == 12);
-    CHECK(period(6, 8, 8, false, pulse) == hal::kCpuPeriod);    // предел 10 только для DMA
+    CHECK(period(6, 8, 8, false, pulse) == 12);
     CHECK(period(5, 8, 12, true, 0) == 12);                     // DMA успевает, а поиск нет
     CHECK(period(7, 8, 12, false, 0) == 8);
     CHECK(period(0, 8, 24, true, 0) == 12 && period(3, 8, 0, true, 0) == 12);   // поиск не успевает и на 10: пропуски, но не на 15
@@ -950,6 +1012,7 @@ static void slowSearchIsAdmitted() {
 }
 static void cpuCaptureMeasures() {
     App& app = freshApp("sine1m", true);
+    setItem(app, MenuPage::Trigger, MenuItem::Fast20, 1);
     app.press(KeyAuto);
     runFor(app, 3000);
     CHECK(app.acquisition().record().basePeriod == hal::kCpuPeriod);
@@ -1382,6 +1445,31 @@ static int litAbove(const Phosphor& p, int row) {
     int n = 0;
     for (int x = 0; x < kWaveW; ++x) for (int y = 0; y < row; ++y) n += p.level(x, y) > 0;
     return n;
+}
+// Следы тускнеют понемногу: за шаг гаснет малая часть, за полный круг каждый пиксель теряет ровно уровень.
+static void phosphorFadesSmoothly() {
+    std::memset(hal::store(), 0x21, Phosphor::kBytes);
+    Phosphor p;
+    auto count = [&](int level) { int n = 0; for (int x = 0; x < kWaveW; ++x) for (int y = 0; y < kWaveH; ++y) n += p.level(x, y) == level; return n; };
+    const int all = count(1);
+    CHECK(all == kWaveW * kWaveH / 2 && count(2) == all);
+    int was = all * 2;
+    for (int i = 0; i < Phosphor::kFadeSteps; ++i) {
+        p.fade(1);
+        const int now = kWaveW * kWaveH - count(0);
+        CHECK(was - now > all / 32 && was - now < all / 8);
+        was = now;
+    }
+    CHECK(count(0) == all && count(1) == all);
+    p.fade(5);
+    p.fade(11);
+    CHECK(count(0) == all * 2 && p.empty());
+    // Добавленное посреди круга к его концу потускнело не везде: пока горит хоть один пиксель, карта не пуста.
+    std::memset(hal::store(), 0, Phosphor::kBytes);
+    p.fade(8);
+    hal::store()[1234] = 0x03;
+    for (int i = 0; i < 80; ++i) { p.fade(1); if (i % 16 == 7) CHECK(p.empty() == (count(0) == kWaveW * kWaveH)); }
+    CHECK(p.empty());
 }
 static void phosphorKeepsRareEvents() {
     // Каждый 100-й импульс вдвое выше. В Hold он остаётся на экране, в Short гаснет.
@@ -2849,9 +2937,9 @@ static void batteryIsNeverStale() {
     CHECK(!flash);
     CHECK(sim::batteryReads == was + 1 && fast.battery() == batteryPercent(2230) && !gray() && sim::batteryBadReads == 0);
 }
-static void batterySparesTheCapture() {
-    // Во всех режимах меряем только между захватами. Ленту и ожидание события ради батареи не прерываем.
-    for (int mode : {0, 1, 2}) for (int tb = 0; tb < kTimebases; tb += 2) {
+static void batterySpares(int mode) {
+    // Во всех режимах меряем только между захватами. Режимы отдельными тестами: вместе они шли бы дольше всех остальных.
+    for (int tb = 0; tb < kTimebases; tb += 2) {
         App& app = freshApp("square", true, 12);
         toTimebase(app, tb);
         for (int i = 0; i < mode; ++i) app.press(KeyTrig);
@@ -2859,6 +2947,11 @@ static void batterySparesTheCapture() {
         CHECK(sim::batteryReads >= 1 && sim::batteryBadReads == 0);
         CHECK(app.acquisition().stats().lateStops == 0 && app.acquisition().stats().scanGaps == 0);
     }
+}
+static void batterySparesAuto() { batterySpares(0); }
+static void batterySparesNormal() { batterySpares(1); }
+static void batterySparesSingle() { batterySpares(2); }
+static void batterySparesWaiting() {                            // ленту и ожидание события ради батареи не прерываем
     App& wait = freshApp("dc", true, 12);
     toTimebase(wait, 8);
     wait.press(KeyTrig); wait.press(KeyTrig);
@@ -2950,6 +3043,7 @@ static void averageKeepsFastSignals() {
     for (const double hz : {4.3e6, 6.1e6, 9.1e6}) {
         App& app = freshApp(nullptr, true, 12);
         sim::setSignal([hz](double t) { return 2 * std::sin(6.283185307 * hz * t); });
+        setItem(app, MenuPage::Trigger, MenuItem::Fast20, 1);
         setItem(app, MenuPage::Display, MenuItem::Trace, 4);
         toTimebase(app, 4);
         runFor(app, 3000);
@@ -3592,6 +3686,120 @@ static void narrowPulsesKeepTheirRate() {
         CHECK(app.shown().store == Store::Peak && rateIs(app, f));
     }
 }
+// ALIAS появляется раньше настоящего наложения: на 500 мкс/дел у 1 МГц 2,5 точки на период, и Rms по ним уже занижен.
+static void aliasWarnsEarly() {
+    for (int tb : {9, 10, 11, 12}) {
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        sim::setSignal([](double t) { return std::fmod(t * 1.0003e6, 1.0) < 0.5 ? 3.3 : 0.0; });
+        levelTo(app, 1'600'000);
+        toTimebase(app, tb);
+        runFor(app, 1500);
+        CHECK(says(app, "ALIAS") == (tb >= 10) && says(app, "PEAK ON") == (tb >= 11));
+        CHECK(rateIs(app, 1.0003e6));
+    }
+    App& app = withoutPopup(freshApp(nullptr, true, 8, 8));     // пять точек на период: ещё не предупреждаем
+    sim::setSignal([](double t) { return std::sin(6.283185307 * 500.3e3 * t); });
+    toTimebase(app, 10);
+    runFor(app, 1500);
+    CHECK(!says(app, "ALIAS"));
+}
+// Надписи поверх графика не накладываются друг на друга и не выходят за поле.
+static void textsDoNotOverlap() {
+    for (bool menu : {false, true}) for (bool cursors : {false, true}) for (int trace : {0, 3}) for (int kind : {0, 1, 2, 3, 4}) {   // 3, 4: быстрый сигнал пропал, Normal ждёт, 4 ещё и сообщение
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        static double hz;
+        hz = kind == 1 || kind > 2 ? 1.0003e6 : 1e3;
+        sim::setSignal([](double t) { return std::fmod(t * hz, 1.0) < 0.5 ? 3.3 : 0.0; });
+        levelTo(app, 1'600'000);
+        for (const MenuItem m : {MenuItem::Period, MenuItem::Avg}) setItem(app, MenuPage::Measure, m, 1);
+        if (trace) setItem(app, MenuPage::Display, MenuItem::Trace, trace);
+        toTimebase(app, kind == 1 || kind > 2 ? 14 : 11);
+        if (cursors) app.longPress(KeyOk);
+        if (kind == 2) { sim::setSignal([](double) { return 0.0; }); app.press(KeyTrig); }
+        if (kind > 2) {
+            app.press(KeyTrig);
+            runFor(app, 1500);
+            sim::setSignal([](double) { return 0.0; });
+        }
+        if (menu && kind != 4) app.press(KeyMenu);
+        runFor(app, 3000);
+        if (kind == 4) {                                        // седьмой замер: прибор ответит сообщением
+            setItem(app, MenuPage::Measure, MenuItem::Max, 1);
+            if (menu) app.press(KeyMenu);
+            runFor(app, 700);
+            CHECK(says(app, "6 values"));
+        }
+        const Scene& s = app.scene();
+        if (kind > 2) CHECK(says(app, "ALIAS") && says(app, "WATCHING"));
+        int rows = 0;
+        for (int i = 0; i < s.texts; ++i) {
+            const TextItem& a = s.text[i];
+            const int aw = textW(a.text, a.font), ah = fontH(a.font);
+            rows += a.y > kFieldY + kWaveH / 2;
+            CHECK(a.x >= kFieldX && a.x + aw <= kFieldX + kWaveW && a.y >= kFieldY && a.y + ah <= kFieldY + kWaveH);
+            for (int j = 0; j < i; ++j) {
+                const TextItem& b = s.text[j];
+                const bool over = a.x < b.x + textW(b.text, b.font) && b.x < a.x + aw && a.y < b.y + fontH(b.font) && b.y < a.y + ah;
+                if (over) std::printf("  menu %d, cursors %d, trace %d, kind %d: '%s' over '%s'\n", menu, cursors, trace, kind, a.text, b.text);
+                CHECK(!over);
+            }
+        }
+        CHECK(rows >= 6);                                       // замеры внизу
+    }
+}
+// У предела счёта прибор показывает прочерк, а не треть частоты выборки. AUTO такие сигналы всё равно находит.
+static void limitOfCountingIsAdmitted() {
+    static double hz;
+    for (bool fast20 : {false, true}) for (double f : {4.6e6, 5.53e6, 6.2e6, 7.03e6, 9.03e6}) {
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        hz = f;
+        sim::setSignal([](double t) { return 1.5 * std::sin(6.283185307 * hz * t); });
+        if (fast20) setItem(app, MenuPage::Trigger, MenuItem::Fast20, 1);
+        app.press(KeyAuto);
+        runFor(app, 3000);
+        const double limit = (fast20 ? 20e6 : 15e6) / 3.1;
+        CHECK(app.timebase() == 0);
+        CHECK(f < limit ? rateIs(app, f) : !app.measurement().periodic);
+    }
+    for (double f : {2.9e6, 4.1e6}) {                          // то же у быстрой проверки перед медленной развёрткой: у неё 10 млн/с
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        hz = f;
+        sim::setSignal([](double t) { return 1.5 * std::sin(6.283185307 * hz * t); });
+        toTimebase(app, 14);
+        runFor(app, 2000);
+        CHECK(f < 3.2e6 ? says(app, "ALIAS") && rateIs(app, f) : !app.measurement().periodic);   // выше ALIAS не обещан
+    }
+}
+// STOP, пока Single дописывает запись: пойманное событие остаётся на экране и в памяти.
+static void stopKeepsTheCaughtEvent() {
+    static double at;
+    for (int tb : {14, 16, 19}) {
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        at = 1e9;
+        sim::setSignal([](double t) { return t >= at ? 3.0 : 0.0; });
+        levelTo(app, 1'500'000);
+        toTimebase(app, tb);
+        app.press(KeyTrig); app.press(KeyTrig);
+        const double window = double(windowCycles(tb)) / hal::kCpuHz;
+        runFor(app, window * 700);
+        at = double(hal::now()) / hal::kCpuHz;
+        runFor(app, window * 200);
+        CHECK(app.running());
+        app.press(KeyRun);
+        runFor(app, 300);
+        const Record& r = app.shown();
+        CHECK(!app.running() && r.length && r.triggered && !r.lost);
+        const uint32_t trig = uint32_t(r.trigQ16 >> 16);
+        CHECK(trig > 10 && trig + 10 < r.length && code(r, trig - 5) + 20 < code(r, trig + 5));
+    }
+    App& app = withoutPopup(freshApp("dc", true, 8, 8));       // события не было: сохранять нечего
+    levelTo(app, 3'000'000);
+    app.press(KeyTrig); app.press(KeyTrig);
+    runFor(app, 300);
+    app.press(KeyRun);
+    runFor(app, 100);
+    CHECK(!app.running());
+}
 static void tapeForgetsTheOldSignal() {
     // Проверка на ленте одна, при запуске. Если размах стал другим, её частота уже ни о чём не говорит.
     const auto fast = [](double t) { return std::fmod(t * 1.0053e6, 1.0) < 0.5 ? 3.3 : 0.0; };
@@ -3758,7 +3966,8 @@ int main(int argc, char** argv) {
         {"fastSearchMatchesSimple", fastSearchMatchesSimple}, {"cellsMatchSamples", cellsMatchSamples}, {"pulseWidth", pulseWidth},
         {"pretriggerIsExact", pretriggerIsExact}, {"triggerStaysInMemory", triggerStaysInMemory}, {"autoHoldoffStillTriggers", autoHoldoffStillTriggers},
         {"autoNeverFreezes", autoNeverFreezes}, {"rareEventKeepsItsRecord", rareEventKeepsItsRecord}, {"normalOddsAreKept", normalOddsAreKept},
-        {"earlyEventFillsTheScreen", earlyEventFillsTheScreen}, {"earlyEventIsKept", earlyEventIsKept}, {"noRareEventMissed", noRareEventMissed},
+        {"earlyEventFillsTheScreen", earlyEventFillsTheScreen}, {"earlyEventIsKept", earlyEventIsKept},
+        {"singleFillsTheRecord", singleFillsTheRecord}, {"singleKeepsTheFirstEdge", singleKeepsTheFirstEdge}, {"depthSurvivesTheMode", depthSurvivesTheMode}, {"aliasWarnsEarly", aliasWarnsEarly}, {"textsDoNotOverlap", textsDoNotOverlap}, {"limitOfCountingIsAdmitted", limitOfCountingIsAdmitted}, {"stopKeepsTheCaughtEvent", stopKeepsTheCaughtEvent}, {"phosphorFadesSmoothly", phosphorFadesSmoothly}, {"noRareEventMissed", noRareEventMissed},
         {"gapsAreReported", gapsAreReported}, {"lostSamplesAreReported", lostSamplesAreReported},
         {"modes", modes}, {"holdoff", holdoff}, {"triggerPointIsStable", triggerPointIsStable},
         {"timebases", timebases}, {"numbers", numbers}, {"frequency", frequency},
@@ -3790,7 +3999,7 @@ int main(int argc, char** argv) {
         {"screenAverage", screenAverage}, {"averageCutsNoise", averageCutsNoise}, {"averageKeepsFastSignals", averageKeepsFastSignals}, {"averageKeepsItsPlace", averageKeepsItsPlace}, {"averageSkipsStrayFrames", averageSkipsStrayFrames},
         {"referenceStaysPut", referenceStaysPut}, {"referenceIsOnlyDrawing", referenceIsOnlyDrawing},
         {"blindPartIsShaded", blindPartIsShaded},
-        {"batteryScale", batteryScale}, {"batteryOnScreen", batteryOnScreen}, {"batteryIsNeverStale", batteryIsNeverStale}, {"batterySparesTheCapture", batterySparesTheCapture},
+        {"batteryScale", batteryScale}, {"batteryOnScreen", batteryOnScreen}, {"batteryIsNeverStale", batteryIsNeverStale}, {"batterySparesAuto", batterySparesAuto}, {"batterySparesNormal", batterySparesNormal}, {"batterySparesSingle", batterySparesSingle}, {"batterySparesWaiting", batterySparesWaiting},
         {"curveStyles", curveStyles}, {"dotsFillThePhosphor", dotsFillThePhosphor}, {"curveIsOnlyDrawing", curveIsOnlyDrawing}, {"curveKeepsThePhosphor", curveKeepsThePhosphor},
         {"strongFilterFollowsTheNoise", strongFilterFollowsTheNoise}, {"lowTipEndsThePulse", lowTipEndsThePulse}, {"holdoffFindsTheStart", holdoffFindsTheStart},
         {"autosetFindsSlowSignals", autosetFindsSlowSignals}, {"fastSignalIsNotFaked", fastSignalIsNotFaked}, {"rollSurvivesTheShift", rollSurvivesTheShift},

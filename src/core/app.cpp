@@ -143,7 +143,8 @@ bool App::tape() const { return mode_ == TrigMode::Auto && tb_ >= kRollFrom && a
 
 SamplePlan App::plan() const {
     const bool usual = auto_ == Auto::Off;  // автонастройке хватает обычного захвата
-    // В Auto пропускать нечего, поэтому там всегда самая высокая частота выборки.
+    // 20 млн/с снимает процессор: выборка чаще, но запись вдвое короче и с паузами. Решает настройка, одна на все режимы,
+    // иначе при смене режима прыгала бы глубина. Автонастройке нужна сама частота, она берёт 20 всегда.
     const bool waits = usual && mode_ != TrigMode::Auto;
     // Поиск по ширине всё время ожидания разбирает каждый фронт. На 15 млн/с на частом сигнале ему не хватило бы
     // времени, поэтому через DMA он берёт не больше 10. И Normal с Single тоже, если за 15 поиск не успевает.
@@ -154,7 +155,7 @@ SamplePlan App::plan() const {
     const Acquire acquire = usual ? (alias_ ? Acquire::Peak : set_.acquire) : auto_ == Auto::Slow ? Acquire::Peak : Acquire::Normal;
     return planTimebase(auto_ == Auto::Zero ? 11 : tb_,
                         {std::max(minPeriod_, least), packFrom_, acquire, usual && set_.phosphor,
-                         cpu20_ && (!waits || set_.fast20), waits, livePeriod_ ? std::max(livePeriod_, least) : 0,
+                         cpu20_ && (!usual || set_.fast20), waits, livePeriod_ ? std::max(livePeriod_, least) : 0,
                          usual && set_.type < TrigType::PulseHigh,   // разбор каждого фронта на частом сигнале отстал бы от DMA
                          tape() && !alias_});
 }
@@ -217,6 +218,12 @@ static bool steady(const Record& r, const Measurement& m) {
     return most && most <= least + least / 4 + 2 && (last - first) * 2 > r.length;
 }
 
+// Подъём засчитывается, если перед ним выборка попала в нижнюю четверть размаха. Синус там треть периода, поэтому при трёх
+// выборках на период часть подъёмов пропадает, и любой сигнал быстрее показывал бы одну и ту же частоту: треть частоты выборки.
+static bool tooFewToCount(const Measurement& m, uint32_t period) {
+    return m.periodic && m.freqMilliHz * 31 * period > hal::kCpuHz * 10'000ull;          // меньше 3,1 выборки
+}
+
 // На медленной развёртке выборка редкая. Быстрый сигнал притворился бы медленным или постоянным, а при нескольких точках
 // на период они попадали бы всё в одни места волны, и по экрану ползли бы полосы. Поэтому перед захватом коротко смотрим
 // на вход быстрой выборкой. Начало кольца свободно: запись лежит в хранилище. В Single не смотрим: там дорого каждое мгновение.
@@ -264,7 +271,12 @@ void App::lookFaster() {
         if (fewer(8, slow.period * slow.decim)) now = Look::Coarse;
         // Peak размах не теряет, неверной в нём бывает только частота. HD такой сигнал усреднил бы до прямой линии.
         // А где Peak выбран, но складывать ещё нечего, это обычные выборки.
-        if (!(set_.acquire == Acquire::Peak && slow.store == Store::Peak) && fewer(2, slow.store == Store::Peak ? slow.period : slow.period * slow.decim)) now = Look::Fake;
+        if (!(set_.acquire == Acquire::Peak && slow.store == Store::Peak)) {
+            // От двух до четырёх точек частота ещё настоящая, но выборки уже не достают до вершин: размах и Rms занижены.
+            // Точка Peak собрана из многих выборок, ей хватает и двух на период.
+            if (slow.store != Store::Peak && fewer(4, slow.period * slow.decim)) now = Look::Few;
+            if (fewer(2, slow.store == Store::Peak ? slow.period : slow.period * slow.decim)) now = Look::Fake;
+        }
         if (now != Look::Fine) {
             // Среднее по нецелому числу периодов зависело бы от того, с какого места волны начали.
             const uint64_t cycle = std::max<uint64_t>(256, hal::kCpuHz * 256'000ull / found.freqMilliHz / r.period);   // Q8
@@ -272,6 +284,7 @@ void App::lookFaster() {
             const Measurement even = measure(r, 0, int64_t(whole), nullptr, false);
             if (even.valid) { found.meanQ8 = even.meanQ8; found.meanSqQ8 = even.meanSqQ8; }
         }
+        if (tooFewToCount(found, r.period)) found.periodic = false;   // размах и среднее верны и тогда
     }
     // Одна проверка могла попасть на край пачки. Без второй такой же режим мигал бы от кадра к кадру.
     if (fresh || now == looked_) verdict_ = now;
@@ -283,7 +296,12 @@ void App::lookFaster() {
     // а не на прошлую запись: она уже могла быть Peak, и прибор остался бы в нём навсегда.
     const bool samples = set_.average && !set_.phosphor;
     alias_ = set_.acquire == Acquire::Auto && (tape() ? verdict_ == Look::Fake
-        : (verdict_ == Look::Fake || (verdict_ == Look::Coarse && !samples)) && set_.type < TrigType::PulseHigh);
+        : (verdict_ == Look::Fake || (verdict_ != Look::Fine && !samples)) && set_.type < TrigType::PulseHigh);
+}
+
+// Автонастройке хватает и такой частоты: ей надо знать лишь то, что периодов на экране достаточно.
+void App::hideDoubtful() {
+    if (auto_ == Auto::Off && !borrowed_ && last_.store != Store::Peak && tooFewToCount(meas_, last_.period)) meas_.periodic = false;
 }
 
 // Частота из быстрой проверки, если по самой записи её не узнать.
@@ -309,7 +327,7 @@ void App::trueFrequency() {
     // С четырёх точек на период запись точнее: она длиннее. А при двух-трёх выборки не каждый раз достают до порога счёта.
     if (!peak && quick_.freqMilliHz * 4 * last_.period <= hal::kCpuHz * 1000ull) return;
     borrowed_ = true;
-    meas_.periodic = true;
+    meas_.periodic = quick_.periodic;
     meas_.freqMilliHz = quick_.freqMilliHz;
     meas_.periodPs = quick_.periodPs;
     meas_.dutyPermille = quick_.dutyPermille;
@@ -399,6 +417,8 @@ void App::stop() {
         rebuild();
         return;
     }
+    // Single уже поймал событие и дописывает запись: показываем её такой, какая есть, а не выбрасываем.
+    if (mode_ == TrigMode::Single && !startAfterDraw_ && !pending_ && acq_.finishNow()) { onRecord(); return; }
     if (stopping_ || startAfterDraw_ || mode_ == TrigMode::Single) {
         acq_.stop();
         running_ = stopping_ = pending_ = startAfterDraw_ = false;
@@ -450,6 +470,7 @@ void App::rebuild() {
             meas_.dutyPermille = all.dutyPermille;
         }
         trueFrequency();
+        hideDoubtful();
         if (avgShown_) average_.measure(meas_, view_);
         remeasure_ = false;
         measured();
@@ -474,9 +495,13 @@ void App::accumulate() {
         if (lastTrig_ && t - lastTrig_ < 400 * kMs) return;
         phosphor_.clear();
     }
-    if (const uint32_t ms = kFadeMs[set_.persist]; ms && t - lastFade_ > ms * kMs) {
-        lastFade_ = t;
-        phosphor_.fade();
+    // Шаги копим до 20 мс: проход по карте стоит одинаково, сколько бы их ни было.
+    if (const uint32_t ms = kFadeMs[set_.persist]; ms && t - lastFade_ >= 20 * kMs) {
+        const uint64_t step = ms * kMs / Phosphor::kFadeSteps, due = (t - lastFade_) / step;
+        if (due) {
+            phosphor_.fade(int(std::min<uint64_t>(due, Phosphor::kFadeSteps)));
+            lastFade_ += due * step;
+        }
     }
     // Другой вид линии: старую карту держим до первого захвата в новом, иначе накопленное пропало бы зря.
     if (mapCurve_ != set_.curve && spp() < 65536) phosphor_.clear();
@@ -1538,7 +1563,7 @@ void App::tick() {
             avgShown_ = false;
             viewTb_ = tb_;
             viewTrigX_ = kWaveW;
-            if (measureDue()) { meas_ = measure(last_, 0, last_.length, &acq_); trueFrequency(); remeasure_ = false; measured(); }
+            if (measureDue()) { meas_ = measure(last_, 0, last_.length, &acq_); trueFrequency(); hideDoubtful(); remeasure_ = false; measured(); }
             startDrawing();
         } else if (stopping_ && t > stopAt_) {
             stop();
@@ -1905,11 +1930,15 @@ void App::layoutText() {
     constexpr int kW = fontW(Font::Big), kStep = fontH(Font::Big) + 1;
     constexpr int kName = 4 * kW + 4, kValue = 9 * kW;     // подпись и самое длинное значение
     const int right = narrow ? kMenuX - 5 : 306;
+    // Замеры внизу, последняя строка у самого края. Всё остальное наверху.
+    const int top = kFieldY + 5, low = kFieldY + kWaveH - kStep - 1;
+    const int count = std::popcount(uint32_t(set_.measures & ((1u << kMeasureCount) - 1)));
+    const int firstY = low - ((narrow ? count : (count + 1) / 2) - 1) * kStep;
     int shown = 0;
     for (int i = 0; i < kMeasureCount; ++i) {
         if (!(set_.measures >> i & 1)) continue;
         const int x = narrow || shown % 2 == 0 ? kFieldX + 6 : 312 - kName - kValue;
-        const int y = kFieldY + 5 + (narrow ? shown : shown / 2) * kStep;
+        const int y = firstY + (narrow ? shown : shown / 2) * kStep;
         ++shown;
         put(add(x, y, t.muted), name[i]);
         char* v = add(x + kName, y, t.text);
@@ -1936,53 +1965,53 @@ void App::layoutText() {
             case MRate: si(v, hal::kCpuHz / last_.basePeriod, 0, "Sa/s"); break;
         }
     }
-    // Внизу слева курсоры, справа сведения о записи. Рядом с меню вместе они не помещаются:
+    // Вверху слева курсоры, справа сведения о записи. Рядом с меню вместе они не помещаются:
     // остаются курсоры и предупреждения, обычные сведения ждут, пока меню закроют.
-    const int low = kFieldY + kWaveH - kStep - 1;
     const bool tight = narrow && cursors_;
     if (cursors_) {
         const Font f = tight ? Font::Medium : Font::Big;
         const int64_t ps = int64_t(std::abs(curX_[1] - curX_[0])) * kTimebaseNs[tb_] * 1000 / kDivX;
         const int64_t uv = int64_t(std::abs(curY_[0] - curY_[1])) * uvPerDiv() / kDivY;
-        si(put(add(kFieldX + 6, low - kStep, t.cursor, f), "\x05t "), ps, -12, "s", true);
-        si(put(add(kFieldX + 6, low, t.cursor, f), "\x05V "), uv, -6, "V", true);
-        if (ps && !narrow) si(put(add(kFieldX + 6 + 10 * kW, low - kStep, t.cursor), "1/\x05t "), 1'000'000'000'000'000'000 / ps, -6, "Hz", true);
+        si(put(add(kFieldX + 6, top, t.cursor, f), "\x05t "), ps, -12, "s", true);
+        si(put(add(kFieldX + 6, top + kStep, t.cursor, f), "\x05V "), uv, -6, "V", true);
+        if (ps && !narrow) si(put(add(kFieldX + 6 + 10 * kW, top, t.cursor), "1/\x05t "), 1'000'000'000'000'000'000 / ps, -6, "Hz", true);
     }
     auto toRight = [&] { items_[n - 1].x = int16_t(right - textW(items_[n - 1].text, items_[n - 1].font)); };
     const char* const bad = last_.lost ? tr("DATA LOST", "ПОТЕРИ"_ru)
                           : meas_.valid && (meas_.min == 0 || meas_.max == 255) ? tr("CLIP", "ЗАШКАЛ"_ru) : nullptr;
     if (bad) {
-        put(add(0, low, t.bad, tight ? Font::Small : Font::Big), bad);
+        put(add(0, top, t.bad, tight ? Font::Small : Font::Big), bad);
         toRight();
     } else if (!tight) {
         // Точек во всей записи: на ходу сколько поместится, после STOP сколько есть.
-        char* p = add(0, low, t.muted);
+        char* p = add(0, top, t.muted);
         if (last_.length && last_.decim() > 1) p = put(p, last_.store == Store::Peak ? "Peak " : "HD ");
         // Память делится на степени двойки, поэтому k = 1024: выходит ровно 16k и 24k.
         const bool kilo = capPoints_ >= 1024;
         if (capPoints_) si(p, kilo ? (capPoints_ + 512) / 1024 : capPoints_, 0, kilo ? "k" : "");
         toRight();
     }
-    if (averaged() > 1 && !tight) {                       // сколько кадров уже накоплено
-        char* e = si(put(add(0, low - kStep, t.muted), tr("Avg ", "Сред "_ru)), averaged(), 0, "");
+    // Под ALIAS уходит вторая строка. Если третью занимает ожидание, число кадров уступает ему место: предупреждение важнее.
+    const bool alias = running_ && verdict_ >= Look::Few && !stale_;
+    const bool frames = averaged() > 1 && !tight && !(alias && watchShown_ != -1);
+    if (frames) {                       // сколько кадров уже накоплено
+        char* e = si(put(add(0, top + kStep, t.muted), tr("Avg ", "Сред "_ru)), averaged(), 0, "");
         if (averaged() < kAverages[set_.average]) si(put(e, "/"), kAverages[set_.average], 0, "");
         toRight();
     }
-    if (running_ && verdict_ == Look::Fake && !stale_) {   // выборка этой развёртки слишком редкая для сигнала
-        // Не на строках курсоров, усреднения и ожидания.
-        const int up = cursors_ && watchShown_ != -1 ? 3 : cursors_ || averaged() > 1 ? 2 : 1;
-        put(add(0, low - up * kStep, t.bad, tight ? Font::Small : Font::Big),
-            last_.store == Store::Peak ? tr("ALIAS: PEAK ON", "НАЛОЖЕНИЕ: PEAK"_ru) : tr("ALIAS", "НАЛОЖЕНИЕ"_ru));
+    if (alias) {                                          // выборка этой развёртки слишком редкая для сигнала
+        put(add(0, top + (frames ? 2 : 1) * kStep, t.bad, tight ? Font::Small : Font::Big),
+            last_.store == Store::Peak && !tight ? "ALIAS: PEAK ON" : "ALIAS");
         toRight();
     }
     if (watchShown_ == kBlind && minWidthNs_) {
-        char* const s = add(0, kFieldY + 143, t.bad, Font::Medium);
+        char* const s = add(0, kFieldY + 43, t.bad, Font::Medium);
         si(put(s, narrow ? tr("MIN WIDTH ", "МИН. ШИРИНА "_ru) : tr("WIDTH TOO LOW! MIN ", "ШИРИНА МАЛА! МИН. "_ru)), minWidthNs_, -9, "s");
         items_[n - 1].x = int16_t(std::max(kFieldX + 2, kFieldX + (fieldEnd() - kFieldX - textW(s, Font::Medium)) / 2));
     }
     if (watchShown_ >= 0) {
         const bool all = watchShown_ == 100;
-        char* const s = add(0, kFieldY + 143, all ? t.run : t.bad, Font::Medium);
+        char* const s = add(0, kFieldY + 43, all ? t.run : t.bad, Font::Medium);
         char* const e = put(si(put(s, all ? tr("WATCHING ", "ВИЖУ "_ru) : narrow ? tr("MISS! SEES ", "ПРОПУСКИ! ВИЖУ "_ru) : tr("CAN MISS! WATCHING ", "ПРОПУСКИ! ВИЖУ "_ru)), watchShown_, 0, ""), "%");
         // Цена непрерывного поиска: частота выборки может быть ниже обычной для этой развёртки.
         if (all && !narrow) si(put(e, ", "), hal::kCpuHz / plan().period, 0, "Sa/s");
@@ -1990,13 +2019,13 @@ void App::layoutText() {
     }
     // Событий нет, а импульсы идут: показываем их ширину, иначе не понять, что не так с условием.
     if (watchShown_ >= 0 && !toast_ && pulseNs_) {
-        char* const s = add(0, kFieldY + 122, t.trigger, Font::Medium);
+        char* const s = add(0, kFieldY + 64, t.trigger, Font::Medium);
         si(put(s, narrow ? tr("PULSE ", "ИМПУЛЬС "_ru) : tr("LAST PULSE ", "ПОСЛ. ИМПУЛЬС "_ru)), pulseNs_, -9, "s");
         items_[n - 1].x = int16_t(std::max(kFieldX + 2, kFieldX + (fieldEnd() - kFieldX - textW(s, Font::Medium)) / 2));
     }
     if (toast_) {
         const Font f = fontFor(textW(toast_, Font::Small) / fontW(Font::Small), fieldEnd() - kFieldX - 12);
-        add(std::max(kFieldX + 2, (fieldEnd() - textW(toast_, f)) / 2), kFieldY + 122, t.focus, f);
+        add(std::max(kFieldX + 2, (fieldEnd() - textW(toast_, f)) / 2), kFieldY + 64, t.focus, f);
         items_[n - 1].text = toast_;                      // без копии: сообщение длиннее обычной надписи
     }
     scene_.text = items_;

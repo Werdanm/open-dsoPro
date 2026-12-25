@@ -97,6 +97,7 @@ private:
     void setScale();
     SamplePlan plan() const;
     void lookFaster();                      // нет ли на входе сигнала быстрее, чем выборка этой развёртки
+    void hideDoubtful();                    // у предела счёта частота неверна: лучше прочерк
     void trueFrequency();                   // и тогда частоту берём оттуда
     void acquireHint();
     bool tape() const;                      // на этой развёртке сигнал идёт лентой
@@ -276,7 +277,7 @@ private:
     bool stale_ = false;                    // на ленте сигнал с начальной проверки сменился, quick_ уже не о нём
     bool swung_ = false;                    // лента уже показала полный размах быстрого сигнала
     bool alias_ = false;                    // вместо обычной выборки включён Peak: точек на период у неё слишком мало
-    enum class Look : uint8_t { Fine, Coarse, Fake };   // точек на период: хватает, мало, меньше двух
+    enum class Look : uint8_t { Fine, Coarse, Few, Fake };   // точек на период: хватает, меньше 8, меньше 4 (уже ALIAS), меньше двух
     Look looked_ = Look::Fine, verdict_ = Look::Fine;   // последняя проверка и решение: меняем его после двух одинаковых
     uint32_t lookKey_ = ~0u;                // с какими настройками решали
     int64_t pulseNs_ = 0;                   // LAST PULSE на экране, 0 = не показан

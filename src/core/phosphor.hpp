@@ -42,7 +42,10 @@ public:
     void clear();
     bool empty() const { return max_ == 0; }
     void add(const Record& r, const Horizontal& h, const Vertical& v);
-    void fade();                            // всем минус один уровень
+    // Минус один уровень, но не всем сразу: за 16 шагов каждому пикселю по разу, вразброс. Иначе бледные следы,
+    // у которых уровень последний, пропадали бы с экрана разом. steps: сколько шагов сделать сейчас.
+    static constexpr int kFadeSteps = 16;
+    void fade(int steps);
     int level(int x, int row) const {
         const uint8_t b = hal::store()[x * (kWaveH / 2) + row / 2];
         return row & 1 ? b >> 4 : b & 15;
@@ -51,7 +54,8 @@ public:
 
 private:
     void halve();
-    int max_ = 0;
+    int brightest() const;
+    int max_ = 0, phase_ = 0;
     uint32_t random_ = 1;
 };
 static_assert(Phosphor::kBytes <= hal::kArenaBytes - hal::kSmallRing * 2);

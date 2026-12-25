@@ -135,11 +135,32 @@ void Phosphor::halve() {
     max_ = std::max(max_ / 2, 1);
 }
 
-void Phosphor::fade() {
+// Самый высокий уровень карты. Просто отнять единицу после круга нельзя: добавленное посреди него потускнело не везде.
+int Phosphor::brightest() const {
+    const uint32_t* w = hal::storeWords();
+    hal::spent(kBytes / 4 * 14);
+    int m = 0;
+    for (uint32_t i = 0; i < kBytes / 4; ++i) {
+        const uint32_t even = w[i] & 0x0F0F0F0Fu, odd = w[i] >> 4 & 0x0F0F0F0Fu;
+        // Бит 7 байта встаёт, если уровень больше m.
+        while (((even + (0x7Fu - uint32_t(m)) * 0x01010101u) | (odd + (0x7Fu - uint32_t(m)) * 0x01010101u)) & 0x80808080u) ++m;
+    }
+    return m;
+}
+
+void Phosphor::fade(int steps) {
+    // В слове 8 пикселей, а мест 16: на каждом шаге тускнеет один пиксель в половине слов, в каких, решает номер слова.
+    uint32_t mask[kFadeSteps] = {};
+    bool round = false;
+    for (int s = 0; s < std::min(steps, kFadeSteps); ++s) {
+        for (int i = 0; i < kFadeSteps; ++i)
+            if (const int at = (i + phase_) % kFadeSteps; at < 8) mask[i] |= 1u << at * 4;
+        if (++phase_ == kFadeSteps) { phase_ = 0; round = true; }
+    }
     uint32_t* w = hal::storeWords();
-    hal::spent(kBytes / 4 * 10);
-    for (uint32_t i = 0; i < kBytes / 4; ++i) w[i] -= nonzero(w[i]);
-    max_ = std::max(max_ - 1, 0);
+    hal::spent(kBytes / 4 * 16);
+    for (uint32_t i = 0, mix = 0; i < kBytes / 4; ++i, mix += 0x9E3779B1u) w[i] -= nonzero(w[i]) & mask[mix >> 28];
+    if (round) max_ = brightest();
 }
 
 void Phosphor::add(const Record& r, const Horizontal& h, const Vertical& v) {

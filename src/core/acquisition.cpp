@@ -162,6 +162,7 @@ void Acquisition::resync(uint64_t at) {
     minTrig_ = std::max(minTrig_, chained() ? at : preAt_);   // удержанию нужны и события, которым ещё не хватает предзаписи
     fullAt_ = at + uint64_t(deepPre_) * cfg_.decim;
     spare_ = false;
+    stretchTo_ = 0;
 }
 
 // С начала ожидания, а с удержанием с его конца, прошло время полной записи и ещё us.
@@ -217,7 +218,12 @@ bool Acquisition::skipForHoldoff() {
 bool Acquisition::look(uint64_t from, uint64_t to) {
     while (scanRange(from, to)) {
         if (skipForHoldoff()) { from = trigAt_; continue; }
-        if (trigAt_ >= fullAt_ || cfg_.mode == TrigMode::Single) { spare_ = false; return true; }
+        if (cfg_.mode == TrigMode::Single) {
+            if (settleSingle()) return true;
+            from = trigAt_;
+            continue;
+        }
+        if (trigAt_ >= fullAt_) { spare_ = false; return true; }
         // Экран занимает почти всё кольцо: отложенное событие затёрлось бы раньше, чем допишется правый край.
         const bool fits = spareEnd() >= trigAt_ + uint64_t(cfg_.post) * cfg_.decim;
         spare_ = fits || cfg_.mode == TrigMode::Auto;
@@ -228,6 +234,34 @@ bool Acquisition::look(uint64_t from, uint64_t to) {
         from = trigAt_;
     }
     return false;
+}
+
+// Single. Раннее событие остаётся в запасе, пока запись не заполнится. Следующее ищем сразу от места предзаписи: звон
+// одиночного события туда обычно не дотягивается, а повторяющийся сигнал попадёт с точностью до периода.
+// true: найдено окончательное.
+bool Acquisition::settleSingle() {
+    const uint64_t n = cfg_.decim, depth = uint64_t(deepPre_ + deepPost_) * n;
+    if (!spare_) {
+        if (trigAt_ >= fullAt_) return true;
+        spare_ = true;
+        firstAt_ = trigAt_;
+        firstFracQ16_ = trigFracQ16_;
+        stretchTo_ = base_ + depth;
+        minTrig_ = fullAt_;
+        return false;
+    }
+    spare_ = false;
+    // Дальше этого места писать нельзя: первое событие с его окном вышло бы из записи.
+    const uint64_t most = firstAt_ + depth - uint64_t(cfg_.pre) * n;
+    const uint64_t end = std::min(trigAt_ + uint64_t(deepPost_) * n, most);
+    const uint64_t off = trigAt_ + uint64_t(deepPost_) * n - end;   // насколько новое событие правее своего места
+    if (trigAt_ + uint64_t(cfg_.post) * n <= most && off < fullAt_ - firstAt_) {
+        stretchTo_ = end;
+    } else {
+        trigAt_ = firstAt_;
+        trigFracQ16_ = firstFracQ16_;
+    }
+    return true;
 }
 
 // Auto: ждать замену раннему событию бесполезно.
@@ -312,6 +346,17 @@ void Acquisition::pollBurst() {
         }
     }
     if (!found) found = scanRange(oldest, w - cfg_.post);
+    // Single: запись уже снята, первое событие в ней останется. Точку триггера ставим на то, что ближе к предзаписи.
+    if (found && cfg_.mode == TrigMode::Single && cfg_.pretrigger >= 0) {
+        const uint64_t size = w - oldest, first = trigAt_, seen = watched_;
+        const uint64_t place = oldest + std::clamp<uint64_t>(size * uint32_t(cfg_.pretrigger) / 100, cfg_.pre, size - cfg_.post);
+        const int32_t frac = trigFracQ16_;
+        if (first < place) {
+            minTrig_ = place;
+            if (!scanRange(first, w - cfg_.post) || trigAt_ - place >= place - first) { trigAt_ = first; trigFracQ16_ = frac; }
+            watched_ = seen;
+        }
+    }
     if (!found) {
         if (cfg_.mode != TrigMode::Auto || !waited(cfg_.pretrigger < 0 ? 40'000 : 60'000)) { restartHardware(); return; }
         trigAt_ = oldest + deepPre_;
@@ -343,7 +388,18 @@ void Acquisition::finishStream(bool triggered) {
         restartHardware();
         return;
     }
+    // Single переставил триггер, а остановка опоздала: начало окна первого события затёрто. Начинать заново нельзя, пропало бы
+    // и второе. Запись оставляем, но опоздание считаем.
+    if (stretchTo_ && trigAt_ != firstAt_ && firstAt_ < r.first + cfg_.pre) ++stats_.lateStops;
     finish(triggered, r, 0);
+}
+
+bool Acquisition::finishNow() {
+    if (state_ == State::Tail && stream()) {
+        pollStream();                                  // что уже снято, но ещё не разобрано
+        if (state_ == State::Tail) finishStream(true);
+    }
+    return state_ == State::Done && rec_.triggered;
 }
 
 // Складывает кусок выборок в хранилище.
@@ -423,15 +479,18 @@ void Acquisition::append(const uint16_t* p, uint32_t n) {
 void Acquisition::pollStream() {
     uint64_t w = hal::samplerWritten();
     const uint64_t post = uint64_t(deepPost_) * cfg_.decim;
+    const bool single = cfg_.mode == TrigMode::Single;
     for (int budget = 16; budget > 0 && pos_ < w; --budget) {
         if (w - pos_ <= 2 * kChunk) edgesFrom_ = scanner_.edges();
         const uint32_t at = uint32_t(pos_) & (ringSize_ - 1);
         uint32_t n = uint32_t(std::min<uint64_t>({kChunk, w - pos_, ringSize_ - at}));
         // Запись кончается ровно там, где надо: лишнее вытеснило бы начало предзаписи.
-        const bool tail = state_ == State::Tail && !spare_;
+        // Single не ищет замену, если отстаёт: разрыв потока стоил бы ему первого события.
+        if (single && spare_ && w - pos_ > ringSize_ / 2) spare_ = false;
+        const bool tail = state_ == State::Tail && (!spare_ || single);
         const bool keep = spare_ && cfg_.mode == TrigMode::Normal;
         if (keep && pos_ < spareEnd()) n = uint32_t(std::min<uint64_t>(n, spareEnd() - pos_));
-        if (tail && cfg_.pretrigger >= 0 && pos_ < trigAt_ + post) n = uint32_t(std::min<uint64_t>(n, trigAt_ + post - pos_));
+        if (tail && cfg_.pretrigger >= 0 && pos_ < tailEnd()) n = uint32_t(std::min<uint64_t>(n, tailEnd() - pos_));
         bool torn = w - pos_ > ringSize_ - kGuard;
         if (!torn) {
             const uint64_t from = pos_;
@@ -452,7 +511,7 @@ void Acquisition::pollStream() {
             resync(w);
             continue;
         }
-        if (state_ == State::Tail && !spare_ && pos_ >= trigAt_ + post) {
+        if (state_ == State::Tail && (!spare_ || single) && pos_ >= tailEnd()) {
             finishStream(true);
             return;
         }
