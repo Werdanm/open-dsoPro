@@ -54,6 +54,8 @@ static void setItem(App& app, MenuPage page, MenuItem item, int times);
 static void toTimebase(App& app, int tb);
 static void runFor(App& app, double ms);
 static App& freshApp(const char* signal, bool cpu20 = false, uint32_t live = 0, uint32_t minPeriod = 12);
+// С окном кадры рисуются дольше, а доля наблюдения появляется, только когда оно исчезнет. Здесь это мешало бы.
+static App& withoutPopup(App& app) { const_cast<Settings&>(app.settings()).popup = false; return app; }
 static void adcBits() {
     for (int c = 0; c < 256; ++c)
         for (int noise : {0, 0x10, 0x1FC0, 0x1FD0}) {     // посторонние пины не влияют
@@ -221,7 +223,7 @@ static void triggerStaysInMemory() {
                           Case{10, 1000, false, 8, 0, 0}, Case{10, 300, true, 8, 0, 0}, Case{12, 170, false, 8, 0, 0},
                           Case{13, 100, false, 8, 0, 1}, Case{13, 100, true, 8, 0, 2}})                                       // Peak, HD
         for (int percent : {30, 60}) {
-            App& app = freshApp(nullptr, true, k.live, 8);
+            App& app = withoutPopup(freshApp(nullptr, true, k.live, 8));
             static double hz;
             hz = k.hz;
             sim::setSignal([](double t) { return 2 * std::sin(6.283185307 * hz * t); });
@@ -717,7 +719,7 @@ static void singleOdds(const Odds& o, double& caught, double& shown) {
     static double at;
     int got = 0, sum = 0;
     for (int n = 0; n < o.shots; ++n) {
-        App& app = freshApp(nullptr, o.cpu20, o.live, o.minPeriod);
+        App& app = withoutPopup(freshApp(nullptr, o.cpu20, o.live, o.minPeriod));
         at = 1e9;
         if (o.fast) setItem(app, MenuPage::Trigger, MenuItem::Fast20, 1);
         sim::setSignal([](double t) { return t >= at && t < at + 2e-6 ? 3.0 : 0.0; });
@@ -935,6 +937,7 @@ static void slowSearchIsAdmitted() {
     while (app.timebase() > 5) app.press(KeyLeft);
     app.press(KeyOk); app.press(KeyOk);
     for (int i = 0; i < 20; ++i) app.press(KeyUp);
+    withoutPopup(app);
     app.press(KeyTrig); app.press(KeyTrig);
     runFor(app, 300);
     CHECK(app.running() && app.watchShown() > 40 && app.watchShown() < 100);
@@ -1039,6 +1042,7 @@ static void settingsSurvive() {
     setItem(app, MenuPage::Display, MenuItem::Theme, 1);
     setItem(app, MenuPage::Trigger, MenuItem::Width, 2);
     setItem(app, MenuPage::Trigger, MenuItem::Pretrigger, 4);
+    setItem(app, MenuPage::Display, MenuItem::Popup, 1);
     runFor(app, 1500);
     CHECK(sim::setPrograms == 0);                          // ждём, пока перестанут нажимать
     app.press(KeyTrig);                                    // Normal на 10 млн/с: пишем сразу, до ожидания
@@ -1055,14 +1059,14 @@ static void settingsSurvive() {
     CHECK(std::equal(stock, stock + 5, sim::setSector));
     reboot(app);
     CHECK(app.timebase() == 6 && app.range() == range && app.mode() == TrigMode::Normal && app.levelUv() == level && level != 0);
-    CHECK(app.settings().light && app.settings().width == 7 && app.settings().pretrigger == 7 && app.trigX() == trigX && trigX != kWaveW / 2);
+    CHECK(app.settings().light && !app.settings().popup && app.settings().width == 7 && app.settings().pretrigger == 7 && app.trigX() == trigX && trigX != kWaveW / 2);
     runFor(app, 3000);
     CHECK(sim::setPrograms == 1);                          // восстановленное заново не пишем
     toSystem(app, MenuItem::Defaults); app.press(KeyOk);
     CHECK(app.timebase() == 11 && app.mode() == TrigMode::Auto && !app.settings().light && app.running());
     runFor(app, 3000);
     reboot(app);
-    CHECK(app.timebase() == 11 && app.levelUv() == 0 && !app.settings().light);
+    CHECK(app.timebase() == 11 && app.levelUv() == 0 && !app.settings().light && app.settings().popup);
 }
 static void settingsWhileWaiting() {
     // Событие не пришло и не придёт, рисовать нечего: настройки всё равно должны записаться.
@@ -1440,7 +1444,7 @@ static void impossibleWidthIsAdmitted() {
     static double width;
     for (int w : {1, 2, 5})
         for (int tb : {8, 11, 12, 15}) {
-            App& app = freshApp(nullptr, true, 12);
+            App& app = withoutPopup(freshApp(nullptr, true, 12));
             width = kWidths[w] * 0.6e-9;
             sim::setSignal([](double t) { return std::fmod(t, width * 7.3) < width ? 3.0 : 0.0; });
             app.press(KeyOk); app.press(KeyOk);
@@ -2485,6 +2489,121 @@ static void russianText() {
     freshApp("sine");
     CHECK(!gRussian);
 }
+static void popupShowsTheValue() {
+    App& app = freshApp("sine", true, 12);
+    auto shows = [&](const char* text) { runFor(app, 100); drawn(app); return app.popup() && !std::strcmp(app.popup()->value, text); };
+    runFor(app, 500);
+    CHECK(!app.popup());
+    app.press(KeyUp);
+    CHECK(shows("500mV/div"));
+    app.press(KeyRight);
+    CHECK(shows("2ms/div"));
+    app.press(KeyProbe);
+    CHECK(shows("X10"));
+    app.press(KeyCoupling);
+    CHECK(shows("AC"));
+    app.press(KeyTrig);
+    CHECK(shows("NORMAL"));
+    runFor(app, 1200);
+    drawn(app);
+    CHECK(!app.popup());                                   // само исчезло
+    app.press(KeyUp);
+    app.press(KeyMenu);
+    runFor(app, 100); drawn(app);
+    CHECK(!app.popup());                                   // меню окно закрывает
+    while (app.menu().open()) app.press(KeyMenu);
+    setItem(app, MenuPage::Display, MenuItem::Popup, 1);
+    app.press(KeyUp);
+    runFor(app, 100); drawn(app);
+    CHECK(!app.settings().popup && !app.popup());
+}
+static void popupFits() {
+    for (int russian : {0, 1}) {
+        App& app = freshApp("sine", true, 12);
+        if (russian) { toSystem(app, MenuItem::Language); app.press(KeyRight); while (app.menu().open()) app.press(KeyMenu); }
+        auto check = [&] {
+            app.tick(); drawn(app);
+            const Popup* p = app.popup();
+            CHECK(p && p->x > kFieldX && p->x + p->w < kFieldX + kWaveW && std::strlen(p->value) < sizeof p->value);
+        };
+        for (int probe = 0; probe < 2; ++probe) {
+            app.press(KeyProbe); check();
+            for (Key k : {KeyDown, KeyUp}) for (int i = 0; i < kRangeCount; ++i) { app.press(k); check(); }
+            for (Key k : {KeyLeft, KeyRight}) for (int i = 0; i < kTimebases; ++i) { app.press(k); check(); }
+            app.press(KeyOk); app.press(KeyOk);            // уровень и тип триггера
+            for (int type = 0; type < 5; ++type) {
+                app.press(KeyRight); check();
+                for (int i = 0; i < 45; ++i) { app.press(KeyDown); check(); }
+                for (int i = 0; i < 45; ++i) app.press(KeyUp);
+            }
+            app.press(KeyOk);
+        }
+    }
+}
+// Окно не мешает ловить: импульс сразу после нажатия, под окном и после него. Пока окно видно, «вижу 100%» не пишем.
+static void popupKeepsSearching() {
+    static double at;
+    enum { EnterSingle, KeyInSingle, KeyInNormal, KeyAfterEvent };
+    for (int tb : {6, 7, 9}) for (int kind : {EnterSingle, KeyInSingle, KeyInNormal, KeyAfterEvent}) for (double wait : {100.0, 500.0, 900.0, 1150.0}) {
+        App& app = freshApp(nullptr, true, 12);
+        at = 1e9;
+        sim::setSignal([](double t) { return t >= at && t < at + 2e-6 ? 3.0 : 0.0; });
+        toTimebase(app, tb);
+        app.press(KeyOk); app.press(KeyOk);
+        for (int i = 0; i < 20; ++i) app.press(KeyUp);
+        runFor(app, 1500);
+        app.press(KeyTrig);
+        if (kind == EnterSingle || kind == KeyInSingle) app.press(KeyTrig);
+        if (kind != EnterSingle) {
+            runFor(app, 3000);
+            CHECK(app.watchShown() == 100);
+            if (kind == KeyAfterEvent) { at = double(hal::now()) / hal::kCpuHz + 0.01; runFor(app, 110); }
+            app.press(KeyUp);
+        }
+        const uint32_t before = app.acquisition().stats().records;
+        at = double(hal::now()) / hal::kCpuHz + wait / 1000;
+        bool caught = false, promised = false;
+        int idle = 0;
+        for (int i = 0; i < 1300; ++i) {
+            runFor(app, 1);
+            caught |= app.acquisition().stats().records > before;
+            const auto st = app.acquisition().state();
+            if (!caught) idle += st != Acquisition::State::Search && st != Acquisition::State::Tail;
+            promised |= !caught && app.popup() && !app.drawing() && app.watchShown() >= 0;
+        }
+        CHECK(caught && !promised);
+        CHECK(idle < 100);                                 // перерисовка после нажатия и одно стирание
+        if (!(caught && !promised && idle < 100)) std::printf("  tb %d, case %d, pulse at %.0f ms: caught %d, promised %d, idle %d ms\n", tb, kind, wait, caught, promised, idle);
+    }
+}
+// Первое событие после тишины убирает надпись «вижу 100%». Поле при этом рисуется один раз, как и на следующих:
+// на приборе второе рисование съедало импульс, который пришёл через 80 мс.
+static void firstEventDrawsOnce() {
+    static double at;
+    App& app = freshApp(nullptr, true, 12);
+    at = 1e9;
+    sim::setSignal([](double t) { return t >= at && t < at + 2e-6 ? 3.0 : 0.0; });
+    toTimebase(app, 6);
+    app.press(KeyOk); app.press(KeyOk);
+    for (int i = 0; i < 20; ++i) app.press(KeyUp);
+    runFor(app, 1500);
+    app.press(KeyTrig);
+    runFor(app, 3000);
+    CHECK(app.watchShown() == 100);
+    int away[3] = {};
+    for (int& ms : away) {
+        const uint32_t before = app.acquisition().stats().records;
+        at = double(hal::now()) / hal::kCpuHz + 0.02;
+        for (int i = 0; i < 300; ++i) {
+            runFor(app, 1);
+            const auto st = app.acquisition().state();
+            ms += app.acquisition().stats().records > before && st != Acquisition::State::Search && st != Acquisition::State::Tail;
+        }
+        CHECK(app.acquisition().stats().records == before + 1);
+    }
+    CHECK(away[0] > 0 && away[0] <= std::max(away[1], away[2]) + 3);
+    if (away[0] > std::max(away[1], away[2]) + 3) std::printf("  capture stopped for %d, %d, %d ms\n", away[0], away[1], away[2]);
+}
 static void menuRowsFit() {
     // Каждое значение каждого пункта на обоих языках: в строку входит 16 знаков, зазор между словами даёт сама разметка.
     for (int russian : {0, 1}) {
@@ -3056,7 +3175,7 @@ int main(int argc, char** argv) {
         {"rareEventInNormal", rareEventInNormal}, {"filesSpareTheRoll", filesSpareTheRoll}, {"fileKeepsItsVolts", fileKeepsItsVolts},
         {"savedOverTheList", savedOverTheList}, {"settingsDoNotBreakWaiting", settingsDoNotBreakWaiting},
         {"fileList", fileList}, {"unsavedRecordIsAsked", unsavedRecordIsAsked}, {"damagedRecordsAreRefused", damagedRecordsAreRefused},
-        {"russianText", russianText}, {"menuRowsFit", menuRowsFit}, {"russianKeysAreSafe", russianKeysAreSafe},
+        {"russianText", russianText}, {"menuRowsFit", menuRowsFit}, {"popupShowsTheValue", popupShowsTheValue}, {"popupFits", popupFits}, {"popupKeepsSearching", popupKeepsSearching}, {"firstEventDrawsOnce", firstEventDrawsOnce}, {"russianKeysAreSafe", russianKeysAreSafe},
         {"screenAverage", screenAverage}, {"averageCutsNoise", averageCutsNoise}, {"averageKeepsFastSignals", averageKeepsFastSignals}, {"averageKeepsItsPlace", averageKeepsItsPlace}, {"averageSkipsStrayFrames", averageSkipsStrayFrames},
         {"referenceStaysPut", referenceStaysPut}, {"referenceIsOnlyDrawing", referenceIsOnlyDrawing},
         {"blindPartIsShaded", blindPartIsShaded},

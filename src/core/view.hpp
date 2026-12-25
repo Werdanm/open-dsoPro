@@ -64,6 +64,7 @@ struct Scene : Vertical {
     int cursorX[2]{}, cursorY[2]{}, cursorActive = 0;
     const TextItem* text = nullptr;
     int texts = 0;
+    const Popup* popup = nullptr;
 };
 // Столбцы экрана [from, to), 0..319.
 void drawField(const Scene& s, int from, int to);

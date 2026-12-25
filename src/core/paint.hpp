@@ -45,6 +45,20 @@ struct TextItem {
 // Накладывает на столбец x (строки y0..y0+h) ту часть текста, что в него попадает.
 void textColumn(uint16_t* buf, int y0, int h, int x, const TextItem& t);
 
+// Надпись крупнее самого большого шрифта: его же буквы, растянутые до cell×2cell со сглаживанием.
+// Для нескольких слов на экране это дешевле, чем держать во флеш ещё один шрифт.
+void stretchedColumn(uint16_t* buf, int y0, int h, int x, int left, int top, int cell, uint16_t color, const char* text);
+
+// Окно посреди поля с новым значением. Рисует его drawField поверх графика.
+struct Popup {
+    static constexpr int kValue = 23, kCaption = 12, kMargin = 12;   // ширина букв и поля по бокам
+    static constexpr int kH = 2 * kValue + 2 * kCaption + 10;
+    int x = 0, w = 0;
+    uint16_t color = 0;
+    const char* caption = "";
+    char value[20] = {};
+};
+
 enum class Align : uint8_t { Left, Center };
 struct Plaque {
     int x, y, w, h;

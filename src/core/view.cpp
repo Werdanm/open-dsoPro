@@ -166,6 +166,21 @@ Measurement measure(const Record& r, int64_t from, int64_t to, Acquisition* feed
     return m;
 }
 
+static void popupColumn(uint16_t* plot, const Popup& p, int x, const Theme& t) {
+    constexpr int kTop = (kPlotH - Popup::kH) / 2, kRadius = 4;
+    if (x < p.x || x >= p.x + p.w) return;
+    hal::spent(8300);
+    const int edge = std::min(x - p.x, p.x + p.w - 1 - x);
+    const int cut = edge < kRadius ? (kRadius - edge) * (kRadius - edge) / kRadius : 0;
+    const int line = edge < kRadius ? 2 : 1;               // на скруглении рамка толще, иначе в ней были бы дыры
+    const uint16_t fill = blend(t.bg, t.plaque, 20);
+    for (int r = cut; r < Popup::kH - cut; ++r)
+        plot[kTop + r] = edge == 0 || r < cut + line || r >= Popup::kH - cut - line ? p.color : fill;
+    auto centered = [&](const char* s, int cell) { return p.x + (p.w - textW(s, Font::Small) / fontW(Font::Small) * cell) / 2; };
+    stretchedColumn(plot, 0, kPlotH, x, centered(p.caption, Popup::kCaption), kTop + 5, Popup::kCaption, t.plaqueText, p.caption);
+    stretchedColumn(plot, 0, kPlotH, x, centered(p.value, Popup::kValue), kTop + 4 + 2 * Popup::kCaption, Popup::kValue, p.color, p.value);
+}
+
 void drawField(const Scene& s, int from, int to) {
     const Theme& t = *s.theme;
     uint16_t plot[kPlotH];
@@ -249,6 +264,7 @@ void drawField(const Scene& s, int from, int to) {
             for (int r = std::max(y0, 0); r < std::min(y0 + fontH(it.font), kPlotH); ++r) plot[r] = blend(plot[r], t.bg, 17);
             textColumn(plot, kPlotY, kPlotH, sx, it);
         }
+        if (s.popup) popupColumn(plot, *s.popup, sx, t);
         hal::blit(sx, kPlotY, 1, kPlotH, plot);
     }
 }

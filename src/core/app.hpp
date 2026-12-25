@@ -41,6 +41,7 @@ public:
     bool picture() const { return picture_; }
     uint32_t selected() const { return menu_.page == MenuPage::Files && menu_.files ? list_[menu_.row].key : 0; }
     const char* message() const { return toast_; }
+    const Popup* popup() const { return scene_.popup; }
     void menuValue(MenuItem item, char* out) const;       // что написано справа от пункта
     void requestShot() { shotAt_ = hal::now() | 1; }   // снимок экрана для ПК
     void report(remote::Text& t) const;     // состояние словами «имя=число»
@@ -131,6 +132,11 @@ private:
     void menuKey(Key k);
     void menuAction(MenuItem item, int dir);
     void toast(const char* s);
+    enum class Pop : uint8_t { None, Time, Volt, Level, Type, Mode, Probe, Coupling };
+    void popup(Pop p);
+    void closePopup();
+    void layoutPopup();
+    void updateState(uint64_t t);
     void updateWatch(uint64_t t);
 
     void startDrawing();
@@ -247,6 +253,9 @@ private:
     bool batteryOld_ = false;               // давно не меряли: число на экране серое
     bool charging_ = false;
     uint8_t plugTicks_ = 0;                 // сколько опросов подряд разъём говорит другое
+    Pop pop_ = Pop::None;                   // о чём окно; само значение берём при рисовании
+    uint64_t popUntil_ = 0;
+    Popup popup_;
     const char* toast_ = nullptr;
     int watchShown_ = -1;                   // доля времени наблюдения на экране, -1 = не показана, или kBlind
     uint32_t minWidthNs_ = 0;               // условие «короче» невыполнимо, нужна ширина не меньше этой; 0 = всё в порядке

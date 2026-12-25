@@ -25,6 +25,8 @@ constexpr bool isPad(Key k) { return k == KeyUp || k == KeyDown || k == KeyLeft 
 constexpr uint32_t kCalmPeriod = 12;                      // 10 млн/с
 constexpr bool hasLong(Key k) { return k == KeyOk || k == KeyTrig || k == KeyHalf || k == KeyMenu || k == KeyProbe; }
 template <class T> T step(T v, int dir, int count) { return T((int(v) + (dir < 0 ? count - 1 : 1)) % count); }
+constexpr const char* kTrigIcon[] = {"\x01 ", "\x02 ", "\x01\x02 ", "\x03 ", "\x04 "};
+constexpr const char* modeName(TrigMode m) { return m == TrigMode::Auto ? "AUTO" : m == TrigMode::Normal ? "NORMAL" : "SINGLE"; }
 const char* eraseQuestion() { return tr("OK again: erase sector", "OK ещё раз: стереть"_ru); }
 char* fileName(char* out, const FileInfo& f) {
     return put(si(out, f.number(), 0, ""), f.kind() == FileKind::Png ? " PNG" : " Raw");
@@ -371,6 +373,7 @@ void App::onRecord() {
     }
     if (fresh) rebuild();
     if (auto_ != Auto::Off) { autosetStep(); return; }
+    updateState(hal::now());                              // надпись о наблюдении убираем до рисования, иначе поле рисовалось бы дважды
     startDrawing();
     if (stopping_ || (mode_ == TrigMode::Single && last_.triggered)) held();
     // Быстрый захват не должен страдать от экрана, а люминофор рисуется по самой записи.
@@ -564,6 +567,7 @@ void App::setMode(TrigMode m) {
 void App::press(Key k, bool repeat) {
     if (repeat && !isPad(k)) return;
     touched_ = true;
+    closePopup();
     if (picture_) { closePicture(); return; }
     if (menu_.page == MenuPage::Save && !isPad(k) && k != KeyOk && k != KeyMenu) { menu_.go(MenuPage::Closed); fieldDirty_ = true; }
     if (auto_ != Auto::Off) {
@@ -577,16 +581,18 @@ void App::press(Key k, bool repeat) {
     switch (k) {
         case KeyMenu: menu_.go(MenuPage::Root); dirty_ |= PMenuAll; fieldDirty_ = true; break;
         case KeyRun: running_ ? stop() : run(); break;
-        case KeyTrig: setMode(step(mode_, 1, 3)); break;
-        case KeyProbe: toggleProbe(); break;
+        case KeyTrig: popup(Pop::Mode); setMode(step(mode_, 1, 3)); break;   // сообщение из setMode окно заменит
+        case KeyProbe: toggleProbe(); popup(Pop::Probe); break;
         case KeyCoupling:
             ac_ = !ac_;
             dirty_ |= PCoupling;
+            popup(Pop::Coupling);
             if (running_) applyFrontEnd();
             settingChanged(false);
             break;
         case KeyHalf:
             if (meas_.valid) levelUv_ = toUv((meas_.min + meas_.max) * 128);
+            popup(Pop::Level);
             dirty_ |= PTrigger;
             triggerChanged();
             break;
@@ -615,6 +621,7 @@ void App::press(Key k, bool repeat) {
 
 void App::longPress(Key k) {
     touched_ = true;
+    closePopup();
     if (picture_) { closePicture(); return; }
     if (menu_.open() && k == KeyOk) { press(k); return; }
     if (auto_ == Auto::Zero) { auto_ = Auto::Off; applyFrontEnd(); settingChanged(false); }
@@ -663,6 +670,7 @@ void App::steer(Key k, bool repeat) {
     const bool vertical = k == KeyUp || k == KeyDown;
     switch (focus_) {
         case Focus::Scale:
+            popup(vertical ? Pop::Volt : Pop::Time);      // и на краю: видно, что дальше некуда
             if (vertical) {                               // вверх = чувствительнее
                 range_ = std::clamp(range_ + dir, 0, kRangeCount - 1);
                 dirty_ |= PVolt;
@@ -711,6 +719,7 @@ void App::steer(Key k, bool repeat) {
             } else {
                 set_.type = step(set_.type, dir, 5);
             }
+            popup(vertical ? Pop::Level : Pop::Type);
             dirty_ |= PTrigger;
             triggerChanged();
             break;
@@ -829,6 +838,7 @@ void App::menuAction(MenuItem item, int dir) {
         case I::Theme: set_.light = !set_.light; redrawAll(); return;
         case I::Language: set_.russian = gRussian = !set_.russian; redrawAll(); return;
         case I::Grid: set_.grid = step(set_.grid, d, 3); return;
+        case I::Popup: set_.popup = !set_.popup; return;
         case I::Curve:                                    // это только рисование: захват, лента и ожидание идут дальше
             set_.curve = step(set_.curve, d, 3);
             if (recLive_) rebuild();                      // карту люминофора обновит accumulate()
@@ -948,6 +958,7 @@ void App::menuValue(MenuItem item, char* out) const {
             if (set_.average) si(put(out, tr("Average ", "Среднее "_ru)), kAverages[set_.average], 0, "");
             else put(out, set_.phosphor ? tr("Phosphor", "Люминофор"_ru) : tr("Normal", "Обычный"_ru));
             break;
+        case I::Popup: put(out, set_.popup ? tr("On", "Вкл"_ru) : off); break;
         case I::Reference: put(out, ref_.on ? tr("On", "Вкл"_ru) : off); break;
         case I::Persist: put(out, set_.persist == 0 ? tr("Short", "Быстрое"_ru) : set_.persist == 1 ? tr("Long", "Долгое"_ru) : tr("Hold", "Нет"_ru)); break;
         case I::Acquire: put(out, set_.acquire == Acquire::Normal ? tr("Normal", "Обычная"_ru) : set_.acquire == Acquire::Peak ? "Peak" : "HD"); break;
@@ -967,7 +978,70 @@ void App::menuValue(MenuItem item, char* out) const {
     }
 }
 
+// Сообщение важнее окна: одно место на двоих. Рядом с меню окну тесно, да и значение видно в самом меню.
+void App::popup(Pop p) {
+    if (!set_.popup || toast_ || menu_.open()) return;
+    pop_ = p;
+    popUntil_ = hal::now() + 1000 * kMs;
+    fieldDirty_ = true;
+}
+
+void App::closePopup() {
+    if (pop_ == Pop::None) return;
+    pop_ = Pop::None;
+    fieldDirty_ = true;
+}
+
+void App::layoutPopup() {
+    scene_.popup = nullptr;
+    const Theme& t = theme();
+    char* const v = popup_.value;
+    popup_.color = t.trigger;
+    switch (pop_) {
+        case Pop::None: return;
+        case Pop::Time:
+            si(v, kTimebaseNs[tb_], -9, "s/div");
+            popup_.color = t.time;
+            popup_.caption = tr("Timebase", "Развёртка"_ru);
+            break;
+        case Pop::Volt:
+            si(v, uvPerDiv(), -6, "V/div");
+            popup_.color = t.volt;
+            popup_.caption = tr("Sensitivity", "Чувствительность"_ru);
+            break;
+        case Pop::Level:
+            si(put(v, kTrigIcon[int(set_.type)]), levelUv_, -6, "V");
+            popup_.caption = tr("Trigger level", "Уровень триггера"_ru);
+            break;
+        case Pop::Type: {
+            const char* const name[] = {tr("Rise", "Фронт"_ru), tr("Fall", "Спад"_ru), tr("Both", "Оба"_ru), tr("Width", "Ширина"_ru), tr("Width", "Ширина"_ru)};
+            put(put(v, kTrigIcon[int(set_.type)]), name[int(set_.type)]);
+            popup_.caption = tr("Trigger", "Триггер"_ru);
+            break;
+        }
+        case Pop::Mode:
+            put(v, modeName(mode_));
+            popup_.caption = tr("Trigger mode", "Режим триггера"_ru);
+            break;
+        case Pop::Probe:
+            put(v, x10_ ? "X10" : "X1");
+            popup_.color = t.volt;
+            popup_.caption = tr("Probe", "Щуп"_ru);
+            break;
+        case Pop::Coupling:
+            put(v, ac_ ? "AC" : "DC");
+            popup_.color = t.volt;
+            popup_.caption = tr("Input", "Вход"_ru);
+            break;
+    }
+    auto width = [](const char* s, int cell) { return textW(s, Font::Small) / fontW(Font::Small) * cell; };
+    popup_.w = std::max(width(v, Popup::kValue), width(popup_.caption, Popup::kCaption)) + 2 * Popup::kMargin;
+    popup_.x = kFieldX + (kWaveW - popup_.w) / 2;
+    scene_.popup = &popup_;
+}
+
 void App::toast(const char* s) {
+    closePopup();
     toast_ = s;
     toastUntil_ = hal::now() + 2000 * kMs;
     textDirty_ = fieldDirty_ = true;
@@ -975,13 +1049,23 @@ void App::toast(const char* s) {
 
 // Пока ждём событие в Normal и Single, показываем, какую долю времени прибор видит вход.
 // Перерисовка сама останавливает быстрый захват, поэтому обновляем редко.
+void App::updateState(uint64_t t) {
+    uint16_t color;
+    if (const char* l = stateLabel(color); l != label_) { label_ = l; dirty_ |= PState; }
+    updateWatch(t);
+}
+
 void App::updateWatch(uint64_t t) {
     int now = -1;
     if (running_ && minWidthNs_) {
         now = kBlind;                                     // обещать долю нельзя: не сработает никогда
     } else if (running_ && auto_ == Auto::Off && mode_ != TrigMode::Auto && label_ && *label_ == 'W') {
-        now = acq_.watchPercent();
-        if (now < 0 && watchShown_ != kBlind) return;
+        // Поиск идёт и под окном, но стирание его ненадолго прервёт. Поэтому доля появляется вместе со стиранием:
+        // так она ничего не обещает раньше времени, и перерыв один, а не два.
+        if (pop_ == Pop::None) {
+            now = acq_.watchPercent();
+            if (now < 0 && watchShown_ != kBlind) return;
+        }
     }
     const bool same = now == watchShown_ || (now >= 0 && watchShown_ >= 0 && now != 100 && watchShown_ != 100 &&
                                              (t - watchAt_ < 2000 * kMs || std::abs(now - watchShown_) < 3));
@@ -1235,10 +1319,9 @@ void App::tick() {
     if (!running_ && t - lastBattery_ > kBatteryEvery) measureBattery();
     // Время берём заново: замер мог быть только что, позже t, и разность без знака стала бы огромной.
     if (!batteryOld_ && battery_ >= 0 && hal::now() - lastBattery_ > kBatteryOld) { batteryOld_ = true; dirty_ |= PBattery; }
+    if (t > popUntil_) closePopup();
     if (toast_ && t > toastUntil_) { toast_ = nullptr; textDirty_ = fieldDirty_ = true; }
-    uint16_t color;
-    if (const char* l = stateLabel(color); l != label_) { label_ = l; dirty_ |= PState; }
-    updateWatch(t);
+    updateState(t);
     // Пишем один раз, когда с пункта ушли, а не на каждое нажатие.
     if (calDirty_ && menu_.item(menu_.row) != MenuItem::Volts) saveCal(tr("Volts saved", "Вольты записаны"_ru));
     if (shotAt_ && shotDue(t)) sendShot();
@@ -1401,6 +1484,7 @@ void App::startDrawing() {
     // Цифры обновляем четыре раза в секунду, иначе последний знак не прочитать.
     const uint64_t t = hal::now();
     if (textDirty_ || t - lastRead_ > 250 * kMs) { lastRead_ = t; textDirty_ = false; layoutText(); }
+    layoutPopup();
     Scene& s = scene_;
     s.theme = &theme();
     s.view = &view_;
@@ -1487,13 +1571,12 @@ void App::drawPart(uint32_t part) {
             break;
         case PBattery: drawBattery(); break;
         case PMode:
-            solid(0, 60, mode_ == TrigMode::Auto ? "AUTO" : mode_ == TrigMode::Normal ? "NORMAL" : "SINGLE", false);
+            solid(0, 60, modeName(mode_), false);
             break;
         case PProbe: solid(62, 31, x10_ ? "X10" : "X1", false); break;
         case PCoupling: solid(95, 22, ac_ ? "AC" : "DC", false); break;
         case PTrigger: {
-            static constexpr const char* kIcon[] = {"\x01 ", "\x02 ", "\x01\x02 ", "\x03 ", "\x04 "};
-            si(put(b, kIcon[int(set_.type)]), levelUv_, -6, "V");
+            si(put(b, kTrigIcon[int(set_.type)]), levelUv_, -6, "V");
             const bool pulse = set_.type >= TrigType::PulseHigh;
             if (pulse) si(put(r, set_.cond == WidthCond::Shorter ? "<" : ">"), kWidths[set_.width], -9, "s");
             // Импульсному триггеру нужна ещё и ширина: если с ней не входит, шрифт мельче.
@@ -1690,7 +1773,9 @@ void App::layoutText() {
         // Точек во всей записи: на ходу сколько поместится, после STOP сколько есть.
         char* p = add(0, low, t.muted);
         if (last_.length && last_.decim() > 1) p = put(p, last_.store == Store::Peak ? "Peak " : "HD ");
-        if (capPoints_) si(p, capPoints_, 0, "");
+        // Память делится на степени двойки, поэтому k = 1024: выходит ровно 16k и 24k.
+        const bool kilo = capPoints_ >= 1024;
+        if (capPoints_) si(p, kilo ? (capPoints_ + 512) / 1024 : capPoints_, 0, kilo ? "k" : "");
         toRight();
     }
     if (averaged() > 1 && !tight) {                       // сколько кадров уже накоплено

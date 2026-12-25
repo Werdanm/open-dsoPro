@@ -52,6 +52,30 @@ void textColumn(uint16_t* buf, int y0, int h, int x, const TextItem& t) {
     }
 }
 
+static int glyphAt(int c, int x, int y) {
+    if (x < 0 || x >= fontW(Font::Big) || y < 0 || y >= fontH(Font::Big)) return 0;
+    const uint8_t v = kFontBig[c][x * fontW(Font::Big) + y / 2];
+    return y & 1 ? v >> 4 : v & 15;
+}
+
+void stretchedColumn(uint16_t* buf, int y0, int h, int x, int left, int top, int cell, uint16_t color, const char* text) {
+    if (x < left) return;
+    const int at = (x - left) / cell;
+    for (int i = 0; i <= at; ++i) if (!text[i]) return;
+    const int c = uint8_t(text[at]);
+    // Место в исходной букве, в 1/16 её пикселя: целая часть и доля до соседнего.
+    auto source = [cell](int i, int& frac) { const int p = (2 * i + 1) * 8 * fontW(Font::Big) / cell + 8; frac = p % 16; return p / 16 - 1; };
+    int fx, fy;
+    const int sx = source((x - left) % cell, fx);
+    for (int r = std::max(0, y0 - top); r < std::min(2 * cell, y0 + h - top); ++r) {
+        const int sy = source(r, fy);
+        const int a = (glyphAt(c, sx, sy) * (16 - fx) + glyphAt(c, sx + 1, sy) * fx) * (16 - fy) +
+                      (glyphAt(c, sx, sy + 1) * (16 - fx) + glyphAt(c, sx + 1, sy + 1) * fx) * fy;   // 0...3840
+        const int k = std::clamp((a - 1920) * cell / 1080 + 16, 0, kOpaque);   // край резче, чем дало бы одно растягивание
+        if (k) buf[top + r - y0] = blend(buf[top + r - y0], color, k);
+    }
+}
+
 void drawPlaque(const Plaque& p, const char* text, const char* right, uint16_t rightColor) {
     uint16_t buf[32];
     const int tw = textW(text, p.font);
