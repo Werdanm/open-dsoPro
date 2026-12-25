@@ -44,6 +44,8 @@ void Acquisition::start(const CaptureConfig& c) {
     splitDepth();
     scanner_.configure(cfg_.trigger);
     armedAt_ = hal::now();
+    skipped_ = false;
+    breaks_ = 0;
     if (watchFresh_ || stream()) {
         watchFresh_ = false;
         watchFrom_ = armedAt_;
@@ -55,7 +57,9 @@ void Acquisition::start(const CaptureConfig& c) {
 }
 
 uint32_t Acquisition::searchDepth(const CaptureConfig& c) {
-    return c.store != Store::Raw ? storeCapacity(c.store)
+    // Точки HD широкие: полная запись заняла бы четыре экрана, и кадр ждали бы вдвое дольше ради редко нужного запаса.
+    return c.store == Store::Hd ? std::max(storeCapacity(c.store) / 2, c.pre + c.post)
+         : c.store != Store::Raw ? storeCapacity(c.store)
          : c.live ? c.ring - kStopSlack
                   : c.ring * 3 / 4;                        // остальное: где искать, иначе точку не выбрать
 }
@@ -132,10 +136,12 @@ void Acquisition::stop() {
 void Acquisition::restartHardware() {
     hwStart_ = hal::now();
     minTrig_ = 0;
+    waitFrom_ = armedAt_;
     // Удержание: пропускаем столько выборок, сколько осталось до его конца.
     if (cfg_.holdoffCycles && haveLastTrig_) {
         const uint64_t until = lastTrigTime_ + cfg_.holdoffCycles;
         if (until > hwStart_) minTrig_ = (until - hwStart_) / cfg_.period;
+        waitFrom_ = std::max(waitFrom_, until);           // пока идёт удержание, триггера и не должно быть: Auto ждёт его конца
     }
     resync(kWarmup);
     hal::samplerStart(cfg_.period, !stream(), ringSize_);
@@ -144,20 +150,24 @@ void Acquisition::restartHardware() {
 // Начать хранилище заново с выборки at: старт или разрыв потока.
 void Acquisition::resync(uint64_t at) {
     scanner_.reset();
+    edgesFrom_ = scanner_.edges();
     pos_ = base_ = at;
     points_ = 0;
     head_ = cellN_ = cellSum_ = 0;
     cellLo_ = 255;
     cellHi_ = 0;
-    minTrig_ = std::max(minTrig_, at + uint64_t(cfg_.pre) * cfg_.decim);
+    seenFrom_ = at;
+    settled_ = !chained() || minTrig_ > at;
+    preAt_ = at + uint64_t(cfg_.pre) * cfg_.decim;
+    minTrig_ = std::max(minTrig_, chained() ? at : preAt_);   // удержанию нужны и события, которым ещё не хватает предзаписи
     fullAt_ = at + uint64_t(deepPre_) * cfg_.decim;
     spare_ = false;
 }
 
-// С начала ожидания прошло время полной записи и ещё us.
+// С начала ожидания, а с удержанием с его конца, прошло время полной записи и ещё us.
 bool Acquisition::waited(uint32_t us) const {
     const uint64_t window = uint64_t(deepPre_ + deepPost_) * cfg_.period * cfg_.decim;
-    return hal::now() - armedAt_ > window + uint64_t(us) * hal::kCyclesPerUs;
+    return hal::now() > waitFrom_ + window + uint64_t(us) * hal::kCyclesPerUs;
 }
 
 // Ищет триггер в [from, to), учитывая заворот кольца.
@@ -166,8 +176,10 @@ bool Acquisition::scanRange(uint64_t from, uint64_t to) {
     if (to > first) watched_ += (to - first) * cfg_.period;
     // Обычному фронту не важно, что было задолго до разрешённого места. Разбор каждого фронта предзаписи на частом
     // сигнале отставал бы от DMA, начало окна затиралось, и захват начинался бы заново без конца.
-    // Импульсу нужны все фронты: по ним измеряется ширина.
-    if (cfg_.trigger.type <= TrigType::Both && from + kChunk < minTrig_) from = std::min(to, minTrig_ - kChunk);
+    // Импульсу «короче N» хватает N выборок до него: начавшийся раньше уже длиннее. Для «длиннее» нужны все фронты.
+    const bool pulse = cfg_.trigger.type >= TrigType::PulseHigh;
+    const uint64_t lead = kChunk + (pulse ? cfg_.trigger.width : 0);
+    if ((!pulse || cfg_.trigger.cond == WidthCond::Shorter) && from + lead < minTrig_) from = std::min(to, minTrig_ - lead);
     while (from < to) {
         const uint32_t at = uint32_t(from) & (ringSize_ - 1);
         const uint32_t n = uint32_t(std::min<uint64_t>(to - from, ringSize_ - at));
@@ -178,17 +190,40 @@ bool Acquisition::scanRange(uint64_t from, uint64_t to) {
     return false;
 }
 
+// Событие, после которого удержание только начинается. true: искать дальше.
+bool Acquisition::skipForHoldoff() {
+    if (!chained()) return false;
+    const bool random = !settled_ && trigAt_ - seenFrom_ < holdoffSamples();
+    const bool early = trigAt_ < preAt_;
+    settled_ = true;
+    if (!early && !random) return false;
+    const uint64_t next = trigAt_ + holdoffSamples();
+    // Auto не ждёт дольше срока показа: неточное место лучше, чем кадр без триггера.
+    if (cfg_.mode == TrigMode::Auto && (missed_ || hwStart_ + std::max(next, preAt_) * cfg_.period >= autoDeadline())) {
+        if (!early) return false;
+        minTrig_ = preAt_;
+    } else {
+        minTrig_ = next;
+        skipped_ = true;
+        // В Normal событие может оказаться единственным. В Raw раннее не сохранить: начало окна ещё не записано.
+        if (cfg_.mode == TrigMode::Normal && !(early && cfg_.store == Store::Raw))
+            spare_ = spareEnd() >= trigAt_ + uint64_t(cfg_.post) * cfg_.decim;
+    }
+    return true;
+}
+
 // Поиск в потоке. Событие раньше полной предзаписи остаётся в запасе, а искать продолжаем со следующего.
 // true: найдено окончательное.
 bool Acquisition::look(uint64_t from, uint64_t to) {
     while (scanRange(from, to)) {
+        if (skipForHoldoff()) { from = trigAt_; continue; }
         if (trigAt_ >= fullAt_ || cfg_.mode == TrigMode::Single) { spare_ = false; return true; }
         // Экран занимает почти всё кольцо: отложенное событие затёрлось бы раньше, чем допишется правый край.
         const bool fits = spareEnd() >= trigAt_ + uint64_t(cfg_.post) * cfg_.decim;
         spare_ = fits || cfg_.mode == TrigMode::Auto;
         // Без удержания прыгаем сразу к полной предзаписи: разбор каждого фронта частого сигнала отстал бы от DMA.
         // С удержанием идём от события к событию, иначе следующее нашлось бы посреди пачки импульсов.
-        minTrig_ = cfg_.holdoffCycles ? trigAt_ + std::max<uint64_t>(1, cfg_.holdoffCycles / cfg_.period) : fullAt_;
+        minTrig_ = cfg_.holdoffCycles ? trigAt_ + holdoffSamples() : fullAt_;
         if (cfg_.mode == TrigMode::Auto ? takeEarly() : !fits && !repeating()) { spare_ = false; return true; }
         from = trigAt_;
     }
@@ -197,8 +232,7 @@ bool Acquisition::look(uint64_t from, uint64_t to) {
 
 // Auto: ждать замену раннему событию бесполезно.
 bool Acquisition::takeEarly() const {
-    const uint64_t wait = uint64_t(deepPre_ + deepPost_) * cfg_.period * cfg_.decim + 40'000ull * hal::kCyclesPerUs;
-    return missed_ || hwStart_ + minTrig_ * cfg_.period >= armedAt_ + wait;
+    return missed_ || hwStart_ + minTrig_ * cfg_.period >= autoDeadline();
 }
 
 // Поиск отстал от DMA. Начинать заново можно без конца, а Auto должен показать кадр: снимаем его куском с остановкой.
@@ -222,7 +256,7 @@ uint64_t Acquisition::spareEnd() const {
 // Прошлый триггер был недавно: на входе повторяющийся сигнал, а не редкое событие.
 bool Acquisition::repeating() const {
     const uint64_t depth = uint64_t(deepPre_ + deepPost_) * cfg_.period * cfg_.decim;
-    return haveLastTrig_ && hal::now() < lastTrigTime_ + 2 * depth + 100'000ull * hal::kCyclesPerUs;
+    return haveLastTrig_ && hal::now() < lastTrigTime_ + 2 * depth + 2ull * cfg_.holdoffCycles + 100'000ull * hal::kCyclesPerUs;
 }
 
 // Где именно между двумя выборками сигнал пересёк уровень: убирает дрожание картинки.
@@ -235,8 +269,16 @@ void Acquisition::hit() {
     if (a != b && (level - a) * (level - b) <= 0) trigFracQ16_ = ((level - a) * 65536) / (b - a) - 65536;
 }
 
+// Широкий гистерезис выбран по прошлому размаху. Если сигнал с тех пор уменьшился, он не сработал бы уже никогда.
+void Acquisition::relax() {
+    if (!cfg_.relaxed || cfg_.mode != TrigMode::Normal || !waited(200'000)) return;
+    scanner_.relax(cfg_.relaxed);
+    cfg_.relaxed = 0;
+}
+
 Acquisition::State Acquisition::poll() {
     if (state_ == State::Idle || state_ == State::Done) return state_;
+    relax();
     if (stream()) pollStream(); else pollBurst();
     return state_;
 }
@@ -259,7 +301,13 @@ void Acquisition::pollBurst() {
             if (w - cfg_.post > any) watched_ += (w - cfg_.post - any) * cfg_.period;
         } else {
             // Повторяющийся сигнал вскоре попадёт на место, пробуем ещё. Потом согласны на любое.
-            if (!waited(20'000)) { restartHardware(); return; }
+            if (!waited(20'000)) {
+                // Куски через равное время могут идти в такт сигналу и каждый раз попадать мимо: сдвигаем их.
+                const uint64_t pause = (retries_++ & 3) * 40ull * hal::kCyclesPerUs;
+                for (const uint64_t t = hal::now(); hal::now() - t < pause;) {}
+                restartHardware();
+                return;
+            }
             scanner_.reset();
         }
     }
@@ -376,6 +424,7 @@ void Acquisition::pollStream() {
     uint64_t w = hal::samplerWritten();
     const uint64_t post = uint64_t(deepPost_) * cfg_.decim;
     for (int budget = 16; budget > 0 && pos_ < w; --budget) {
+        if (w - pos_ <= 2 * kChunk) edgesFrom_ = scanner_.edges();
         const uint32_t at = uint32_t(pos_) & (ringSize_ - 1);
         uint32_t n = uint32_t(std::min<uint64_t>({kChunk, w - pos_, ringSize_ - at}));
         // Запись кончается ровно там, где надо: лишнее вытеснило бы начало предзаписи.
@@ -386,7 +435,7 @@ void Acquisition::pollStream() {
         bool torn = w - pos_ > ringSize_ - kGuard;
         if (!torn) {
             const uint64_t from = pos_;
-            const bool found = (state_ == State::Search || spare_) && look(from, from + n);
+            const bool found = (state_ == State::Search || spare_) && !gaveUp() && look(from, from + n);
             if (cfg_.store != Store::Raw) append(hal::ring + at, n); else points_ += n;
             pos_ += n;
             w = hal::samplerWritten();
@@ -397,6 +446,8 @@ void Acquisition::pollStream() {
             if (state_ == State::Tail) { ++stats_.lateStops; state_ = State::Search; }
             else ++stats_.scanGaps;
             ++watchBreaks_;
+            // Виноваты фронты, если их разбор занял заметную часть времени. Разрыв от медленного экрана искать не мешает.
+            if (uint64_t(scanner_.edges() - edgesFrom_) * Scanner::kEdgeCost * 4 > uint64_t(ringSize_) * cfg_.period) ++breaks_;
             if (leaveLive()) return;
             resync(w);
             continue;
@@ -407,13 +458,14 @@ void Acquisition::pollStream() {
         }
         if (spare_ && cfg_.mode == TrigMode::Normal && pos_ >= spareEnd()) {
             if (!repeating()) { finishStream(true); return; }
+            if (skipped_) ++watchBreaks_;              // событие ради удержания брошено: обещать 100% уже нельзя
             spare_ = false;
             state_ = State::Search;
         }
     }
     if ((state_ == State::Search || spare_) && points_ >= deepPre_ + deepPost_ && timedOut()) {
         if (spareIntact()) { finishStream(true); return; }
-        missed_ = spare_;
+        missed_ = spare_ || skipped_;
         trigAt_ = pos_ - post;
         trigFracQ16_ = 0;
         finishStream(false);
@@ -446,11 +498,11 @@ void Acquisition::finish(bool triggered, Record r, uint64_t origin) {
     // Запись бывает длиннее обещанной глубины на случайный кусок. С ним триггер в памяти стоял бы каждый раз на новом месте.
     // Если точка всё равно не на месте или запись одна (Single), выбрасывать снятое незачем.
     const uint32_t at = uint32_t(std::max<int64_t>(0, r.trigQ16 + 65535) >> 16);
-    if (cfg_.pretrigger >= 0 && cfg_.mode != TrigMode::Single && at >= deepPre_ && r.length >= at + deepPost_) {
+    if (cfg_.pretrigger >= 0 && cfg_.mode != TrigMode::Single && at >= deepPre_ && r.length + 1 >= at + deepPost_) {   // последняя точка Peak и HD могла не успеть собраться
         const uint32_t cut = at - deepPre_;
         r.first += cut;
         r.start = (r.start + cut) % r.capacity;
-        r.length = deepPre_ + deepPost_;
+        r.length = std::min(deepPre_ + deepPost_, r.length - cut);
         r.trigQ16 -= int64_t(cut) << 16;
     }
     rec_ = r;

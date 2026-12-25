@@ -25,10 +25,12 @@ struct Settings {
     bool fast20 = false;                    // 20 млн выборок и в Normal с Single, ценой пропусков
     uint8_t average = 0;                    // номер в kAverages; вместе с люминофором не бывает
     uint8_t persist = 1;                    // номер в kFadeMs
-    Acquire acquire = Acquire::Normal;
+    Acquire acquire = Acquire::Auto;
+    bool aliasCheck = true;                 // перед захватом смотреть, не быстрее ли сигнал, чем выборка
     Grid grid = Grid::Full;
     Curve curve = Curve::Splines;
 };
+constexpr Acquire kAcquires[] = {Acquire::Auto, Acquire::Normal, Acquire::Peak, Acquire::Hd};   // порядок в меню
 constexpr uint32_t kWidths[] = {200, 500, 1000, 2000, 5000, 10'000, 20'000, 50'000, 100'000,
                                 200'000, 500'000, 1'000'000, 2'000'000, 5'000'000, 10'000'000};
 constexpr int kWidthCount = int(sizeof kWidths / sizeof kWidths[0]);
@@ -43,7 +45,7 @@ enum class MenuItem : uint8_t {
     None,
     OpenMeasure, OpenTrigger, OpenDisplay, OpenSystem, OpenFiles, OpenSave,
     Freq, Period, Duty, Vpp, Rms, Avg, Max, Min, Rate,
-    Acquire,
+    Acquire, AliasCheck,
     Mode, Fast20, Type, Condition, Width, Noise, Holdoff, Pretrigger,
     Curve, Trace, Persist, Theme, Grid, Reference, Popup,
     Language, Zero, Volts, Defaults, SelfTest, Version,

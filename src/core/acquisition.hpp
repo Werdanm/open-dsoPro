@@ -13,8 +13,14 @@
 //   Normal  держит его в запасе и ждёт следующего, пока запасное не начнёт затираться. Тогда берёт его, если оно редкое,
 //           и бросает, если триггер срабатывал только что: сигнал повторяется, следующее событие встанет на место;
 //   Auto    ждёт следующего до обычного срока показа без триггера. Если удержание не даст ему успеть, берёт раннее.
-// Auto обязан показывать сигнал всегда: если поиск отстал от DMA, эту запись он снимает куском с остановкой.
+// Удержание отсчитывается от прошлого события, а пока рисовался экран, события никто не видел. Поэтому поиск без пауз
+// первое событие после запуска только запоминает, если тишины перед ним было меньше удержания: оно могло прийти
+// посреди пачки. Удержание от него и приводит к началу следующей. Single берёт первое событие всегда.
+// Normal держит это событие в запасе: если оно одно, его и покажет.
+// Auto обязан показывать сигнал всегда: если поиск отстал от DMA, эту запись он снимает куском с остановкой,
+// а с упаковкой, где куском не снять, дописывает её без поиска и показывает без триггера.
 #pragma once
+#include <algorithm>
 #include <cstdint>
 
 #include "core/record.hpp"
@@ -37,6 +43,7 @@ struct CaptureConfig {
     uint32_t holdoffCycles = 0;   // минимум от прошлого триггера до следующего
     bool roll = false;            // без триггера, бесконечная лента
     TriggerConfig trigger;        // длительность в выборках АЦП
+    uint8_t relaxed = 0;          // Normal: гистерезис, к которому вернуться, если событий долго нет. 0 = не менять
 };
 
 class Acquisition {
@@ -63,6 +70,7 @@ public:
     // Точек в полной записи. Известно до запуска: экран показывает их, не прерывая уже начатый поиск.
     static uint32_t depth(const CaptureConfig& c);
     const Stats& stats() const { return stats_; }
+    uint64_t lastPulse() const { return scanner_.lastPulse(); }   // выборок АЦП
 
     // Какую долю времени прибор действительно ищет событие. Остальное уходит на просмотр
     // уже снятого куска и на экран, и событие в этот момент будет пропущено.
@@ -99,19 +107,32 @@ private:
     bool repeating() const;
     bool takeEarly() const;
     bool leaveLive();
+    void relax();
+    // Поиск отстал не раз из-за частых фронтов, и обычный срок показа уже вышел.
+    bool gaveUp() const { return cfg_.mode == TrigMode::Auto && breaks_ >= 3 && waited(40'000); }
+    bool chained() const { return cfg_.holdoffCycles && stream() && !cfg_.roll && cfg_.mode != TrigMode::Single; }
+    bool skipForHoldoff();
+    uint64_t holdoffSamples() const { return std::max<uint64_t>(1, cfg_.holdoffCycles / cfg_.period); }
+    uint64_t autoDeadline() const { return waitFrom_ + uint64_t(deepPre_ + deepPost_) * cfg_.period * cfg_.decim + 40'000ull * hal::kCyclesPerUs; }
 
     CaptureConfig cfg_;
     Scanner scanner_;
     State state_ = State::Idle;
     uint32_t ringSize_ = hal::kRingSize;
     uint32_t scanCost_ = 18;
-    uint64_t armedAt_ = 0, hwStart_ = 0, lastTrigTime_ = 0;
+    uint64_t armedAt_ = 0, waitFrom_ = 0, hwStart_ = 0, lastTrigTime_ = 0;
     bool haveLastTrig_ = false;
     uint64_t pos_ = 0;            // следующая необработанная выборка
+    uint32_t breaks_ = 0;         // разрывов потока из-за частых фронтов с начала ожидания
+    uint32_t edgesFrom_ = 0;      // разобрано фронтов, пока поиск ещё успевал
+    uint32_t retries_ = 0;        // повторных кусков подряд
     uint64_t base_ = 0;           // выборка, с которой начата нулевая точка хранилища
     uint64_t minTrig_ = 0, trigAt_ = 0;
     uint32_t deepPre_ = 0, deepPost_ = 0;   // точек записи до триггера и после, вместе с окном
     uint64_t fullAt_ = 0;         // с этой выборки предзапись накоплена целиком
+    uint64_t seenFrom_ = 0, preAt_ = 0;   // откуда поток просмотрен и с какой выборки хватает предзаписи на экран
+    bool settled_ = true;         // удержание уже отсчитано от события, а не от случайного места
+    bool skipped_ = false;        // с начала ожидания пропущено событие ради удержания
     bool missed_ = false;         // Auto не дождался замены и показал кадр без триггера: следующее раннее берём сразу
     bool spare_ = false;          // trigAt_ пришёл слишком рано: годится, если не будет лучшего
     int32_t trigFracQ16_ = 0;     // поправка к trigAt_, от -1 до 0

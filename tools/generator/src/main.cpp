@@ -1,6 +1,6 @@
 // Генератор на ESP32: слушает команды по USB (115200) и выдаёт сигнал на GPIO25.
 // Ответ всегда одна строка: «ok ...» или «err ...». Кроме команд из command.hpp есть
-//   id     кто это: «ok dsogen 1»
+//   id     кто это и какой набор команд: «ok dsogen 2»
 //   sent   сколько импульсов выдано и идёт ли выдача: «ok 60 0»
 //
 // Один вывод на всё: щуп не переставлять. GPIO25 выбран потому, что на нём есть ЦАП.
@@ -18,6 +18,7 @@ constexpr uint8_t kPin = 25;
 constexpr uint32_t kTickNs = 100;           // шаг ширины импульса
 
 uint8_t table[gen::kSamples];
+rmt_data_t train[gen::kTrainPulses];
 dac_continuous_handle_t dac = nullptr;
 gen::Command now;
 TaskHandle_t worker = nullptr;
@@ -56,22 +57,22 @@ void stopAll() {
         rtc_gpio_deinit(gpio_num_t(kPin));                 // после ЦАП вывод остаётся аналоговым
     }
     if (now.kind == gen::Kind::Square) ledcDetach(kPin);
-    if (now.kind == gen::Kind::Pulses) rmtDeinit(kPin);
+    if (now.kind == gen::Kind::Pulses || now.kind == gen::Kind::Train) rmtDeinit(kPin);
     pinMode(kPin, OUTPUT);
     digitalWrite(kPin, LOW);
     now = {};
     sent = 0;
 }
 
-bool startSine(const gen::Command& c) {
-    gen::sineTable(c, table);
+// table крутится по кругу, rate отсчётов в секунду.
+bool startDac(uint32_t rate) {
     // Этот ЦАП берёт отсчёты парами и выдаёт второй раньше первого: видно на записи с прибора. Меняем местами заранее.
     for (int i = 0; i < gen::kSamples; i += 2) std::swap(table[i], table[i + 1]);
     dac_continuous_config_t cfg{};
     cfg.chan_mask = DAC_CHANNEL_MASK_CH0;                  // GPIO25
     cfg.desc_num = 8;
     cfg.buf_size = 2048;
-    cfg.freq_hz = c.hz * gen::kPerPeriod;
+    cfg.freq_hz = rate;
     cfg.clk_src = DAC_DIGI_CLK_SRC_DEFAULT;
     cfg.chan_mode = DAC_CHANNEL_MODE_SIMUL;
     if (dac_continuous_new_channels(&cfg, &dac) != ESP_OK) { dac = nullptr; return false; }
@@ -97,8 +98,22 @@ bool startPulses() {
     return false;
 }
 
+// Всю последовательность передатчик повторяет сам, без процессора: ширины и промежутки точные.
+bool startTrain(const gen::Command& c) {
+    size_t n = 0;
+    for (int g = 0; g < c.groupCount; ++g) {
+        rmt_data_t d{};
+        d.level0 = 1;
+        d.duration0 = c.groups[g].highNs / kTickNs;
+        d.level1 = 0;
+        d.duration1 = c.groups[g].lowNs / kTickNs;
+        for (uint32_t i = 0; i < c.groups[g].repeat; ++i) train[n++] = d;
+    }
+    return rmtInit(kPin, RMT_TX_MODE, RMT_MEM_NUM_BLOCKS_8, 1'000'000'000 / kTickNs) && rmtWriteLooping(kPin, train, n);
+}
+
 void run(const char* line) {
-    if (!strcmp(line, "id")) { Serial.println("ok dsogen 1"); return; }
+    if (!strcmp(line, "id")) { Serial.println("ok dsogen 2"); return; }
     if (!strcmp(line, "sent")) { Serial.printf("ok %lu %d\n", (unsigned long)sent.load(), int(busy.load())); return; }
     gen::Command c;
     if (!gen::parse(line, c)) { Serial.println("err command"); return; }
@@ -108,15 +123,17 @@ void run(const char* line) {
     switch (c.kind) {
         case gen::Kind::Off: break;
         case gen::Kind::Square: ok = startSquare(c); break;
-        case gen::Kind::Sine: ok = startSine(c); break;
+        case gen::Kind::Sine: gen::sineTable(c, table); ok = startDac(c.hz * gen::kPerPeriod); break;
         case gen::Kind::Pulses: ok = startPulses(); break;
+        case gen::Kind::Wave: gen::waveTable(c, table); ok = startDac(gen::waveRate(c)); break;
+        case gen::Kind::Train: ok = startTrain(c); break;
     }
     if (!ok) stopAll();
     Serial.println(ok ? "ok" : "err hardware");
 }
 
 void commandTask(void*) {
-    static char line[80];
+    static char line[200];
     size_t n = 0;
     for (;; delay(1)) {
         while (Serial.available()) {

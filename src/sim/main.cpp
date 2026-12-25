@@ -1,5 +1,6 @@
 // Симулятор. Без параметров открывает окно; с --shot работает без окна:
 //   program --signal square --keys "auto wait500 ok up*5 menu" --shot out.png
+// Вместо --signal можно дать команду генератора из tools/generator: --gen "square 10 500".
 // С --remote ПОРТ изображает OpenOCD с подключённым прибором, для tools/scope.py.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -173,12 +174,13 @@ int window() {
 
 int main(int argc, char** argv) {
     sim::reset();                                    // иначе флеш была бы забита нулями
-    std::string signal = "sine", keys, shot;
+    std::string signal = "sine", gen, keys, shot;
     int port = 0;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (i + 1 >= argc) { std::fprintf(stderr, "no value for %s\n", argv[i]); return 2; }
         if (a == "--signal") signal = argv[++i];
+        else if (a == "--gen") gen = argv[++i];
         else if (a == "--keys") keys = argv[++i];
         else if (a == "--shot") shot = argv[++i];
         else if (a == "--remote") port = std::atoi(argv[++i]);
@@ -189,6 +191,7 @@ int main(int argc, char** argv) {
     }
     if (!sim::select(signal)) { std::fprintf(stderr, "unknown signal: %s\n", signal.c_str()); return 2; }
     for (size_t i = 0; i < sim::signals().size(); ++i) if (sim::signals()[i].name == signal) current = int(i);
+    if (!gen.empty() && debugger::generate(gen.c_str()).rfind("0 ok", 0) != 0) { std::fprintf(stderr, "bad generator command: %s\n", gen.c_str()); return 2; }
     app.begin(kMinPeriod, kScanCost, kDrawSafe, true, kMinPeriod);
     if (port) return remoteMode(port, shot);
     return shot.empty() ? window() : headless(keys, shot);

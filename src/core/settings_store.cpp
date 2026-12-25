@@ -22,7 +22,7 @@ void encode(const Saved& s, uint8_t* d) {
         t.persist, uint8_t(t.acquire), uint8_t(t.grid), flags, uint8_t(s.tb), uint8_t(s.range), uint8_t(s.mode),
         uint8_t(s.groundPx), uint8_t(s.trigX), uint8_t(s.trigX >> 8),
         uint8_t(s.levelUv), uint8_t(s.levelUv >> 8), uint8_t(s.levelUv >> 16), uint8_t(s.levelUv >> 24),
-        t.average, t.pretrigger, uint8_t(!t.popup)};                         // в записях прежних версий здесь нули
+        t.average, t.pretrigger, uint8_t(int(!t.popup) | int(!t.aliasCheck) << 1)};                         // в записях прежних версий здесь нули
     static_assert(sizeof body <= kCrcAt - 4);
     std::memcpy(d + 4, body, sizeof body);
     const uint32_t c = crc32(d, kCrcAt);
@@ -46,7 +46,7 @@ bool decode(const uint8_t* d, Saved& out) {
     for (int i = 0; i < 16; ++i) shown += t.measures >> i & 1;
     if (t.measures >> kMeasureCount || shown > kMeasureShown) return false;
     if (p[2] > 4 || p[3] > 1 || p[4] >= kWidthCount || p[5] >= sizeof kNoise || p[6] >= kHoldoffCount ||
-        p[7] >= sizeof kFadeMs / sizeof kFadeMs[0] || p[8] > 2 || p[9] > 2) return false;
+        p[7] >= sizeof kFadeMs / sizeof kFadeMs[0] || p[8] > 3 || p[9] > 2) return false;
     t.type = TrigType(p[2]); t.cond = WidthCond(p[3]); t.width = p[4]; t.noise = p[5]; t.holdoff = p[6];
     t.persist = p[7]; t.acquire = Acquire(p[8]); t.grid = Grid(p[9]);
     t.light = p[10] & 1; t.phosphor = p[10] & 2; t.fast20 = p[10] & 4; s.ac = p[10] & 8; s.x10 = p[10] & 16;
@@ -55,8 +55,9 @@ bool decode(const uint8_t* d, Saved& out) {
     t.average = p[21];
     if (p[22] > 9) return false;
     if (p[22]) t.pretrigger = p[22];                      // 0: прежняя версия, остаётся обычное значение
-    if (p[23] > 1) return false;
-    t.popup = !p[23];                                     // наоборот: в прежних записях нуль, а окно по умолчанию есть
+    if (p[23] > 3) return false;
+    t.popup = !(p[23] & 1);                               // наоборот: в прежних записях нуль, а окно и проверка по умолчанию есть
+    t.aliasCheck = !(p[23] & 2);
     t.curve = Curve(p[10] >> 5 & 3);
     t.russian = p[10] & 128;
     s.tb = p[11]; s.range = p[12]; s.mode = TrigMode(p[13]);

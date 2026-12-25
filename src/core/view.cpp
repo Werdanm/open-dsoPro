@@ -95,6 +95,32 @@ void View::build(const Record& r, const Horizontal& h, Acquisition* feed) {
     }
 }
 
+// Подъёмы для точек Peak. В одной точке могут быть сразу и низ, и верх волны, поэтому середина точки не годится:
+// у короткого импульса она лежит ровно на пороге счёта. Подъём видим по максимуму точки, а следующий ждём, пока волна
+// побывает внизу и хотя бы одна точка целиком не окажется под серединой. Тогда импульс на стыке двух точек не сосчитан дважды.
+// Для провалов то же самое вверх ногами.
+struct PeakEdges {
+    bool deep = false, armed = false;
+    uint32_t edges = 0;
+    int prev = 0;
+    int64_t first = 0, last = 0, highAtFirst = 0, highAtLast = 0;   // Q8
+
+    // near: край точки, который первым пройдёт середину, far: противоположный.
+    void add(uint32_t i, int near, int far, int mid, int low, int64_t high) {
+        if (armed && near >= mid) {
+            const int64_t t = (int64_t(i - 1) << 8) + ((mid - prev) << 8) / (near - prev);
+            if (edges++ == 0) { first = t; highAtFirst = high; }
+            last = t;
+            highAtLast = high;
+            armed = deep = false;
+        } else {
+            deep |= far <= low;
+            armed |= deep && near < mid;
+        }
+        prev = near;
+    }
+};
+
 Measurement measure(const Record& r, int64_t from, int64_t to, Acquisition* feed, bool frequency) {
     Measurement m;
     const uint32_t i0 = uint32_t(std::clamp<int64_t>(from, 0, r.length));
@@ -135,8 +161,20 @@ Measurement measure(const Record& r, int64_t from, int64_t to, Acquisition* feed
     int64_t firstQ8 = 0, lastQ8 = 0, upQ8 = 0, downQ8 = 0, highQ8 = 0, highAtLast = 0;
     bool high = false;
     int prev = r.q4(i0);
+    PeakEdges rise, fall;
+    uint32_t wide = 0;                                    // точек Peak, в которые попала большая часть волны
     for (uint32_t i = i0 + 1; i < i1; ++i) {
         breathe(i);
+        if (pairs) {
+            int p, q;
+            r.span(i, p, q);
+            wide += (q - p) * 2 > hi - lo;
+            rise.add(i, q, p, mid, low, highQ8);
+            fall.add(i, -p, -q, -mid, low - 2 * mid, highQ8);
+            // Какая часть точки выше середины: внутри точки волну считаем прямой.
+            highQ8 += p >= mid ? 256 : q <= mid ? 0 : ((q - mid) << 8) / (q - p);
+            continue;
+        }
         const int c = r.q4(i);
         if (c <= low) armed = true;
         if (prev >= mid && c < mid) downQ8 = (int64_t(i - 1) << 8) + ((prev - mid) << 8) / (prev - c);
@@ -153,7 +191,15 @@ Measurement measure(const Record& r, int64_t from, int64_t to, Acquisition* feed
         }
         prev = c;
     }
-    if (edges >= 2 && lastQ8 > firstQ8) {
+    if (pairs) {                                          // у импульсов виден только подъём, у провалов только спад
+        const PeakEdges& e = fall.edges > rise.edges ? fall : rise;
+        edges = e.edges;
+        firstQ8 = e.first;
+        lastQ8 = e.last;
+        highAtLast = e.highAtLast - e.highAtFirst;
+    }
+    // Точка шире половины волны: частота по таким точкам была бы выдуманной.
+    if (edges >= 2 && lastQ8 > firstQ8 && wide * 4 < n) {
         const uint64_t span = uint64_t(lastQ8 - firstQ8);
         m.periodic = true;
         const uint64_t cyc = span * r.period;             // Q8

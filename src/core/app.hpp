@@ -96,6 +96,10 @@ private:
     bool addToAverage();                    // false: кадр без триггера или с потерями пропущен
     void setScale();
     SamplePlan plan() const;
+    void lookFaster();                      // нет ли на входе сигнала быстрее, чем выборка этой развёртки
+    void trueFrequency();                   // и тогда частоту берём оттуда
+    void acquireHint();
+    bool tape() const;                      // на этой развёртке сигнал идёт лентой
     bool measureDue() const;
     void autosetStep();
     bool autosetRange();
@@ -199,6 +203,7 @@ private:
     int tb_ = 11, range_ = 3;               // 1 мс/дел, 1 В/дел
     int64_t levelUv_ = 0;                   // на щупе
     int groundPx_ = 0;                      // сдвиг нуля вверх от середины экрана
+    int hwGroundPx_ = 0;                    // и тот, что выставлен на входе: ленту двигаем только на экране
     int trigX_ = kWaveW / 2, runTrigX_ = kWaveW / 2;
     TrigMode mode_ = TrigMode::Auto;
     bool ac_ = false, x10_ = false;
@@ -266,6 +271,14 @@ private:
     uint64_t shotAt_ = 0;                   // когда попросили снимок, 0 = не просили
     bool cpu20_ = false;
     uint32_t livePeriod_ = 0;
+    Measurement quick_;                     // короткий быстрый захват перед медленным; valid: сигнал для него слишком быстрый
+    bool stale_ = false;                    // на ленте сигнал с начальной проверки сменился, quick_ уже не о нём
+    bool swung_ = false;                    // лента уже показала полный размах быстрого сигнала
+    bool alias_ = false;                    // вместо обычной выборки включён Peak: точек на период у неё слишком мало
+    enum class Look : uint8_t { Fine, Coarse, Fake };   // точек на период: хватает, мало, меньше двух
+    Look looked_ = Look::Fine, verdict_ = Look::Fine;   // последняя проверка и решение: меняем его после двух одинаковых
+    uint32_t lookKey_ = ~0u;                // с какими настройками решали
+    int64_t pulseNs_ = 0;                   // LAST PULSE на экране, 0 = не показан
 
     Auto auto_ = Auto::Off;
     int64_t autoPpUv_ = 0;

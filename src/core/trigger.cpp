@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "core/adc_code.hpp"
+#include "core/hal.hpp"
 
 namespace dso {
 namespace {
@@ -61,12 +62,19 @@ inline uint32_t findFirst(const uint16_t* p, uint32_t i, uint32_t n, Test test) 
 
 void Scanner::configure(const TriggerConfig& c) {
     cfg_ = c;
-    // Гистерезис не меньше 1, иначе один отсчёт на уровне дал бы два фронта сразу.
-    cfg_.hyst = std::clamp<uint8_t>(c.hyst, 1, 60);
-    cfg_.level = uint8_t(std::clamp<int>(c.level, cfg_.hyst + 1, 254 - cfg_.hyst));
-    lo_ = uint8_t(cfg_.level - cfg_.hyst);
-    hi_ = uint8_t(cfg_.level + cfg_.hyst);
+    cfg_.level = std::clamp<uint8_t>(c.level, 2, 253);
+    thresholds();
+    pulse_ = 0;
+    edges_ = 0;
     reset();
+}
+
+// У края шкалы урезаем порог, а не двигаем уровень: он должен остаться там, где его поставили.
+void Scanner::thresholds() {
+    // Гистерезис не меньше 1, иначе один отсчёт на уровне дал бы два фронта сразу.
+    cfg_.hyst = std::clamp<uint8_t>(cfg_.hyst, 1, 60);
+    lo_ = uint8_t(std::max(1, cfg_.level - cfg_.hyst));
+    hi_ = uint8_t(std::min(254, cfg_.level + cfg_.hyst));
 }
 
 void Scanner::reset() {
@@ -75,11 +83,14 @@ void Scanner::reset() {
 }
 
 bool Scanner::onEdge(bool rising, uint64_t at, uint64_t minIndex) {
+    hal::spent(kEdgeCost);
+    ++edges_;
     const bool pair = haveEdge_ && lastRising_ != rising;
     const uint64_t width = at - lastEdge_;
     haveEdge_ = true;
     lastRising_ = rising;
     lastEdge_ = at;
+    if (pair && rising == (cfg_.type == TrigType::PulseLow)) pulse_ = width;
     if (at < minIndex) return false;
     switch (cfg_.type) {
         case TrigType::Rise: return rising;
@@ -108,6 +119,11 @@ bool Scanner::scan(const uint16_t* p, uint32_t n, uint64_t base, uint64_t minInd
                     c = decode(p[i]);
                 }
                 state_ = c <= lo ? State::Low : State::High;
+                // Сигнал пересёк уровень и вернулся, не дойдя до дальнего порога. Для ширины это законченный импульс:
+                // иначе следующий фронт остался бы без пары, и длинная пауза после низкой вершины пропала бы.
+                // Только для «длиннее»: для «короче» такими вершинами был бы и шум на пологом фронте.
+                if (cfg_.type >= TrigType::PulseHigh && cfg_.cond == WidthCond::Longer && haveEdge_ && lastRising_ == (c <= lo) &&
+                    onEdge(c > lo, base + i, minIndex)) { trigAt = base + i; return true; }
                 break;
             }
             case State::Low:

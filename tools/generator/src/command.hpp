@@ -6,29 +6,61 @@
 //   sine ГЦ РАЗМАХ ШУМ           синус с ЦАП, 100...5000 Гц; размах и шум в промилле полной шкалы
 //   pulses НС МКС СКОЛЬКО НС2 N  импульсы шириной НС раз в МКС, каждый N-й шириной НС2 (N = 0: все одинаковые);
 //                                СКОЛЬКО = 0: без конца
+//   wave ФИГУРА ГЦ НИЗ ВЕРХ      фигура с ЦАП, уровни в промилле полной шкалы (примерно 0,1...3,2 В).
+//                                Частота повторения фигуры: triangle, saw, stairs 200...5000 Гц,
+//                                am, burst, ring, runt, ecg 5...150 Гц
+//   train NxВЫС/НИЗ ...          до 8 групп по кругу: N раз высокий ВЫС нс и низкий НИЗ нс, всего до 500 импульсов
 #pragma once
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 
 namespace gen {
 
-enum class Kind : uint8_t { Off, Square, Sine, Pulses };
+enum class Kind : uint8_t { Off, Square, Sine, Pulses, Wave, Train };
+enum class Shape : uint8_t { Triangle, Saw, Stairs, Am, Burst, Ring, Runt, Ecg };
+constexpr const char* kShapes[] = {"triangle", "saw", "stairs", "am", "burst", "ring", "runt", "ecg"};
+
+struct Group { uint32_t repeat, highNs, lowNs; };
+constexpr int kGroups = 8;
+constexpr uint32_t kTrainPulses = 500;      // передатчик повторяет сам только то, что влезло в его память: 512
+
 
 struct Command {
     Kind kind = Kind::Off;
     uint32_t hz = 0, duty = 0;              // Square
     uint32_t swing = 0, noise = 0;          // Sine
     uint32_t widthNs = 0, periodUs = 0, count = 0, otherNs = 0, every = 0;   // Pulses
+    Shape shape = Shape::Triangle;          // Wave, частота в hz
+    uint32_t low = 0, high = 0;
+    Group groups[kGroups] = {};             // Train
+    int groupCount = 0;
 
     // Номера импульсов с единицы.
     uint32_t width(uint32_t n) const { return every && n % every == 0 ? otherNs : widthNs; }
 };
 
+inline bool parseTrain(const char* s, Command& c) {
+    c.kind = Kind::Train;
+    uint32_t total = 0;
+    for (int used; *s; s += used) {
+        unsigned long n, high, low;
+        used = 0;
+        if (c.groupCount == kGroups || std::sscanf(s, " %lux%lu/%lu%n", &n, &high, &low, &used) != 3 || !used) return false;
+        // Нулевая длительность для передатчика означает конец, длиннее 3,2 мс он не умеет.
+        for (unsigned long ns : {high, low}) if (ns < 100 || ns > 3'200'000 || ns % 100) return false;
+        if (!n || n > kTrainPulses || (total += uint32_t(n)) > kTrainPulses) return false;
+        c.groups[c.groupCount++] = {uint32_t(n), uint32_t(high), uint32_t(low)};
+    }
+    return c.groupCount > 0;
+}
+
 // false: команда не понята или её не выполнить.
 inline bool parse(const char* s, Command& c) {
+    if (!std::strncmp(s, "train ", 6)) { c = {}; return parseTrain(s + 6, c); }
     char name[12] = {}, extra = 0;
     unsigned long v[5] = {};
     const int n = std::sscanf(s, "%11s %lu %lu %lu %lu %lu %c", name, &v[0], &v[1], &v[2], &v[3], &v[4], &extra);
@@ -49,6 +81,21 @@ inline bool parse(const char* s, Command& c) {
         return n == 6 && c.widthNs >= 100 && (!c.every || c.otherNs >= 100) && longest <= 3'000'000 &&
                c.periodUs <= 1'000'000 && c.periodUs >= 100 + longest / 1000;
     }
+    if (!std::strcmp(name, "wave")) {
+        char shape[12] = {};
+        c.kind = Kind::Wave;
+        if (std::sscanf(s, "%*s %11s %lu %lu %lu %c", shape, &v[0], &v[1], &v[2], &extra) != 4) return false;
+        c.hz = v[0]; c.low = v[1]; c.high = v[2];
+        for (size_t i = 0; i < std::size(kShapes); ++i) {
+            if (std::strcmp(shape, kShapes[i])) continue;
+            c.shape = Shape(i);
+            // Границы те же, что у синуса: ЦАП проверен на 25,6...640 тыс. отсчётов в секунду (ecg на 5 Гц: 20,5 тыс.).
+            const bool simple = c.shape <= Shape::Stairs;
+            return c.low <= 1000 && c.high <= 1000 && c.low < c.high &&
+                   c.hz >= (simple ? 200u : 5u) && c.hz <= (simple ? 5000u : 150u);
+        }
+        return false;
+    }
     return false;
 }
 
@@ -62,6 +109,45 @@ inline void sineTable(const Command& c, uint8_t* out) {
         x = x * 1664525u + 1013904223u;
         const float noise = (float(x >> 16) / 65535.0f - 0.5f) * float(c.noise);
         const float v = 500.0f + 0.5f * float(c.swing) * std::sin(6.2831853f * float(i % kPerPeriod) / kPerPeriod) + noise;
+        out[i] = uint8_t(std::clamp(v * 0.255f + 0.5f, 0.0f, 255.0f));
+    }
+}
+
+// Простая фигура занимает 1/32 таблицы, сложная всю.
+inline uint32_t waveRate(const Command& c) { return c.hz * uint32_t(c.shape <= Shape::Stairs ? kPerPeriod : kSamples); }
+
+// Высота фигуры 0...1, x: место в ней 0...1.
+inline float shapeAt(Shape shape, float x) {
+    constexpr float tau = 6.2831853f;
+    const auto bump = [x](float at, float width) { const float d = (x - at) / width; return std::exp(-d * d); };
+    switch (shape) {
+        case Shape::Triangle: return x < 0.5f ? 2 * x : 2 - 2 * x;
+        case Shape::Saw: return x;
+        case Shape::Stairs: return std::floor(x * 8) / 7;
+        case Shape::Am: return 0.5f + 0.5f * (0.55f - 0.45f * std::cos(tau * x)) * std::sin(tau * 64 * x);
+        case Shape::Burst: return x < 0.125f ? 0.5f + 0.5f * std::sin(tau * 64 * x) : 0.5f;      // 8 периодов и тишина
+        // Меандр, после каждого фронта затухающий звон.
+        case Shape::Ring: {
+            const float t = x < 0.5f ? x : x - 0.5f;
+            const float ring = 0.3f * std::exp(-t * 40) * std::cos(tau * 64 * t);
+            return x < 0.5f ? 0.8f - ring : 0.2f + ring;
+        }
+        // 64 импульса, у одного половинная высота.
+        case Shape::Runt: {
+            const float pulse = x * 64;
+            return pulse - std::floor(pulse) >= 0.5f ? 0.0f : int(pulse) == 40 ? 0.5f : 1.0f;
+        }
+        case Shape::Ecg:
+            return 0.2f + 0.12f * bump(0.2f, 0.03f) - 0.1f * bump(0.36f, 0.008f) + 0.8f * bump(0.39f, 0.01f)
+                   - 0.18f * bump(0.42f, 0.009f) + 0.22f * bump(0.65f, 0.05f);
+    }
+    return 0;
+}
+
+inline void waveTable(const Command& c, uint8_t* out) {
+    const int size = c.shape <= Shape::Stairs ? kPerPeriod : kSamples;
+    for (int i = 0; i < kSamples; ++i) {
+        const float v = float(c.low) + float(c.high - c.low) * shapeAt(c.shape, float(i % size) / float(size));
         out[i] = uint8_t(std::clamp(v * 0.255f + 0.5f, 0.0f, 255.0f));
     }
 }

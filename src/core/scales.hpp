@@ -54,18 +54,21 @@ constexpr int32_t kUvPerCodeX10[5] = {
     int32_t(20'000'000LL * 0x377 / 1000 / kStockPxPerDiv),
     int32_t(kUvPerCode[4] * 23'523LL / 1000)};
 
-enum class Acquire : uint8_t { Normal, Peak, Hd };
+// Auto: обычные выборки, а где они обманули бы, прибор сам берёт Peak. Normal: выборки всегда.
+// Номера записаны в настройках: ноль раньше был единственным обычным режимом, он и стал Auto.
+enum class Acquire : uint8_t { Auto, Peak, Hd, Normal };
 
 // Выбор частоты выборки под развёртку: как можно быстрее, но чтобы экран влез в память.
 struct PlanLimits {
     uint32_t minPeriod = 12;       // самая быстрая проверенная выборка через DMA
     uint32_t packFrom = 48;        // с этого периода процессор успевает упаковывать на ходу
-    Acquire acquire = Acquire::Normal;
+    Acquire acquire = Acquire::Auto;
     bool phosphor = false;
     bool cpu20 = false;            // можно читать АЦП процессором на 20 МГц: быстрее, но с паузами
     bool catchAll = false;         // искать без пауз всюду, где это возможно и не выбраны 20 МГц
     uint32_t livePeriod = 0;       // с этого периода поиск успевает за DMA без упаковки, 0 = не успевает
     bool steady = false;           // и в Auto писать без остановки, где поиск успевает: точка триггера стоит в памяти на месте
+    bool tape = false;             // лента: точка там шире периода многих сигналов, поэтому обычный режим хранит размах точки
 };
 struct SamplePlan {
     uint32_t period;               // тактов на выборку АЦП

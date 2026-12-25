@@ -42,7 +42,7 @@
 | `src/target` | плата: `hal_gd32.cpp` железо, `main.cpp` запуск и самопроверка, `startup.cpp` векторы и сбои, `fast_capture.S` чтение АЦП на 20 млн/с |
 | `src/sim` | `sim_hal.cpp` модель платы с виртуальным временем, `main.cpp` окно и снимки, `debugger.cpp` изображает OpenOCD |
 | `src/tests/main.cpp` | все тесты, список в `main()` в конце файла |
-| `tools` | `scope.py` управление прибором, `emulate.py` запуск настоящей `firmware.elf` на ПК, `check_*.py` проверки, `bench.py` прогон на сигналах с ESP32, `generator/` её прошивка (отдельный проект) |
+| `tools` | `scope.py` управление прибором, `emulate.py` запуск настоящей `firmware.elf` на ПК, `check_*.py` проверки, `bench.py` прогон на сигналах с ESP32, `signals.py` те же сигналы для проверки руками, `generator/` её прошивка (отдельный проект) |
 | `docs` | `hardware-limits.md` пределы железа, `raw-format.md` формат записи |
 | `local/` | разбор стока и копии флеш, в git не входит |
 
@@ -57,6 +57,7 @@ sh tools/run_tests.sh                                      все тесты и 
 pio run -e dsopro                                          прошивка, в конце занятые RAM и flash
 python tools/check_board.py                                собранная прошивка в эмуляторе (pip install unicorn)
 .pio/build/sim/program.exe --signal runt --keys "auto wait500 menu" --shot out.png     снимок экрана без окна
+.pio/build/sim/program.exe --gen "square 10 500" --keys auto --shot out.png     то же с сигналом генератора, команды в tools/generator/src/command.hpp
 ```
 
 - По ходу работы запускать названные тесты, перед завершением все, плюс сборку `dsopro`.

@@ -51,6 +51,11 @@ static bool capture(Acquisition& a, double maxMs) {
 }
 
 static void setItem(App& app, MenuPage page, MenuItem item, int times);
+static void setAcquire(App& app, Acquire want) {
+    const auto at = [](Acquire a) { return int(std::find(std::begin(kAcquires), std::end(kAcquires), a) - kAcquires); };
+    setItem(app, MenuPage::Root, MenuItem::Acquire, (at(want) - at(app.settings().acquire) + 4) % 4);
+    CHECK(app.settings().acquire == want);
+}
 static void toTimebase(App& app, int tb);
 static void runFor(App& app, double ms);
 static App& freshApp(const char* signal, bool cpu20 = false, uint32_t live = 0, uint32_t minPeriod = 12);
@@ -100,7 +105,7 @@ static void fastSearchMatchesSimple() {
         }
         Scanner sc;
         sc.configure(c);
-        const int level = sc.config().level, lo = level - sc.config().hyst, hi = level + sc.config().hyst;
+        const int level = sc.config().level, lo = std::max(1, level - sc.config().hyst), hi = std::min(254, level + sc.config().hyst);
         std::vector<uint64_t> simple;
         for (int i = 0, state = 0; i < int(s.size()); ++i) {
             const int k = decodeSlow(s[i]);
@@ -229,7 +234,7 @@ static void triggerStaysInMemory() {
             sim::setSignal([](double t) { return 2 * std::sin(6.283185307 * hz * t); });
             toTimebase(app, k.tb);
             if (k.trace) setItem(app, MenuPage::Display, MenuItem::Trace, k.trace);
-            if (k.acquire) setItem(app, MenuPage::Root, MenuItem::Acquire, k.acquire);
+            if (k.acquire) setAcquire(app, Acquire(k.acquire));
             setItem(app, MenuPage::Trigger, MenuItem::Pretrigger, percent / 10 - app.settings().pretrigger);
             CHECK(app.settings().pretrigger == percent / 10);
             if (k.normal) app.press(KeyTrig);
@@ -408,7 +413,7 @@ static void triggerPointIsStable() {
 static void timebases() {
     for (uint32_t minP : {8u, 12u, 15u, 20u, 24u})
         for (uint32_t pack : {48u, 60u, 72u})
-            for (Acquire acq : {Acquire::Normal, Acquire::Peak, Acquire::Hd})
+            for (Acquire acq : {Acquire::Auto, Acquire::Normal, Acquire::Peak, Acquire::Hd})
                 for (bool ph : {false, true})
                     for (int i = 0; i < kTimebases; ++i) {
                         const SamplePlan f = planTimebase(i, {minP, pack, acq, ph, true});
@@ -440,8 +445,8 @@ static void timebases() {
                         CHECK(points <= (p.store == Store::Raw ? cap * 3 / 4 : cap - 512));
                         const double ns = double(p.sppQ16) / 65536 * p.period * p.decim / 0.12 * kDivX;
                         CHECK(std::fabs(ns / kTimebaseNs[i] - 1) < 0.001);
-                        const bool slow = windowCycles(i) > uint64_t(pack) * 20'000;
-                        CHECK((p.decim > 1) == (acq != Acquire::Normal ? slow : i > kSlowestTriggered));
+                        const bool slow = windowCycles(i) > uint64_t(pack) * (acq == Acquire::Hd ? 9'000 : 20'000);
+                        CHECK((p.decim > 1) == (acq == Acquire::Peak || acq == Acquire::Hd ? slow : i > kSlowestTriggered));
                     }
 }
 static void numbers() {
@@ -1083,7 +1088,7 @@ static void settingsWhileWaiting() {
     App& app = freshApp("slow");                           // ленту запись не рвёт
     toTimebase(app, kSlowestTriggered + 1);
     runFor(app, 6000);
-    CHECK(sim::setPrograms == 1 && app.shown().length > 11'500 && app.acquisition().stats().scanGaps == 0);
+    CHECK(sim::setPrograms == 1 && app.shown().length > 5'000 && app.acquisition().stats().scanGaps == 0);
 }
 static void settingsStorage() {
     sim::reset();
@@ -1213,7 +1218,7 @@ static void screenNeverDelaysCapture(int acquire, int trace) {     // trace: 1 �
     // Во всех режимах отрисовка не должна мешать захвату.
     for (int tb = 0; tb < kTimebases; ++tb) {
         App& app = freshApp("square");
-        if (acquire) setItem(app, MenuPage::Root, MenuItem::Acquire, acquire);
+        if (acquire) setAcquire(app, Acquire(acquire));
         if (trace) setItem(app, MenuPage::Display, MenuItem::Trace, trace);
         toTimebase(app, tb);
         runFor(app, tb < 12 ? 300 : 700);
@@ -1240,7 +1245,7 @@ static void slowRoll() {
     runFor(app, 50);
     pass(app, 250);
     const uint32_t half = app.shown().length;
-    CHECK(half > 9'500 && half < 10'500);                  // 40 точек в секунду
+    CHECK(half > 4'300 && half < 4'800);                   // 18 точек в секунду
     CHECK(filled(app) > 145 && filled(app) < 156);
     app.press(KeyHalf);                                    // уровень, тип и пауза ленту не стирают
     app.press(KeyOk); app.press(KeyOk);
@@ -1249,12 +1254,12 @@ static void slowRoll() {
     pass(app, 1);
     CHECK(app.shown().length > half);
     pass(app, 400);
-    CHECK(filled(app) >= 299 && app.shown().length > 20'000 && app.shown().length < 20'020);
+    CHECK(filled(app) >= 299 && app.shown().length > 9'000 && app.shown().length < 9'110);
     CHECK(app.measurement().periodic && std::llabs(int64_t(app.measurement().freqMilliHz) - 10) <= 1);
     const auto& s = app.acquisition().stats();
     CHECK(s.scanGaps == 0 && s.lostRecords == 0);
     app.press(KeyRun);
-    CHECK(!app.running() && app.shown().length == hal::kStoreBytes);
+    CHECK(!app.running() && app.shown().length > 11'000);          // вся запись, а не только экран
     app.press(KeyOk);                                      // от уровня снова к масштабу
     toTimebase(app, kTimebases - 3);                       // растянуть остановленную запись
     CHECK(filled(app) > 0);
@@ -1268,7 +1273,7 @@ static void rollKeepsPulses() {
     for (int peak : {0, 1}) {
         App& app = freshApp(nullptr);
         sim::setSignal([](double t) { return std::fmod(t + 0.4999, 1.0) < 1e-6 ? 3.0 : 0.0; });
-        if (peak) setItem(app, MenuPage::Root, MenuItem::Acquire, 1);
+        if (peak) setAcquire(app, Acquire::Peak);
         toTimebase(app, kSlowestTriggered + 1);
         runFor(app, 2200);
         CHECK((app.measurement().max > 160) == (peak == 1));
@@ -1291,7 +1296,7 @@ static void peakCatchesShortPulses() {
         App& app = freshApp(nullptr);
         sim::setSignal([](double t) { return std::fmod(t, 0.0502) < 0.5e-6 ? 3.0 : 0.0; });
         app.press(KeyTrig);                                // Normal, без ленты
-        if (peak) setItem(app, MenuPage::Root, MenuItem::Acquire, 1);
+        if (peak) setAcquire(app, Acquire::Peak);
         app.press(KeyTrig); app.press(KeyTrig);            // Single и снова Auto
         toTimebase(app, 16);
         for (int i = 0; i < 4; ++i) {
@@ -1603,7 +1608,7 @@ static void slowPeriodIsPrecise() {
 static void shotKeepsTheRoll() {
     for (int acquire : {0, 1, 2}) {
         App& app = freshApp("slow");
-        if (acquire) setItem(app, MenuPage::Root, MenuItem::Acquire, acquire);
+        if (acquire) setAcquire(app, Acquire(acquire));
         toTimebase(app, kSlowestTriggered + 1);
         runFor(app, 3000);
         const uint32_t before = app.shown().length;
@@ -1629,7 +1634,7 @@ static void shotAtAnyDrawSpeed() {
         for (uint32_t us = 0; us <= 1500; us += 125) {            // добавка ко времени каждого куска кадра
             const int menu = k & 1, acquire = k / 2;
             App& app = freshApp("square");
-            if (acquire) setItem(app, MenuPage::Root, MenuItem::Acquire, acquire);
+            if (acquire) setAcquire(app, Acquire(acquire));
             runFor(app, 300);
             app.press(KeyHalf);                                   // без запуска по фронту добора не бывает
             int tb = 0;
@@ -1929,9 +1934,9 @@ static void savedRecordComesBack() {
     struct Case { const char* signal; int tb, acquire; bool phosphor; Store store; };
     for (const Case c : {Case{"sine1m", 2, 0, false, Store::Raw}, Case{"square", 8, 0, false, Store::Raw}, Case{"sine", 11, 0, false, Store::Packed},
                          Case{"sine1m", 3, 0, true, Store::Raw}, Case{"sine", 13, 1, false, Store::Peak}, Case{"sine", 13, 2, false, Store::Hd},
-                         Case{"slow", 20, 0, false, Store::Packed}, Case{"slow", 20, 1, false, Store::Peak}}) {
+                         Case{"slow", 20, 0, false, Store::Peak}, Case{"slow", 20, 1, false, Store::Peak}}) {
         App& app = freshApp(c.signal, true, 12);
-        if (c.acquire) setItem(app, MenuPage::Root, MenuItem::Acquire, c.acquire);
+        if (c.acquire) setAcquire(app, Acquire(c.acquire));
         if (c.phosphor) setItem(app, MenuPage::Display, MenuItem::Trace, 1);
         toTimebase(app, c.tb);
         app.press(KeyUp);
@@ -2042,7 +2047,7 @@ static void saveQuestion() {
     runFor(tape, 4000);
     tape.longPress(KeyProbe);
     choose(tape, 1);
-    CHECK(!tape.running() && tape.inMemory() && tape.shown().length > 7000);
+    CHECK(!tape.running() && tape.inMemory() && tape.shown().length > 3000);
 
     App& wait = freshApp("dc", true, 12);                  // Single ждёт: записи ещё нет, картинка есть
     toTimebase(wait, 8);
@@ -2087,7 +2092,7 @@ static void fileList() {
     CHECK(!app.viewing() && app.message() && std::strstr(app.message(), "damaged"));
     // Список не рвёт ленту.
     while (app.menu().open()) app.press(KeyMenu);
-    setItem(app, MenuPage::Root, MenuItem::Acquire, 1);
+    setAcquire(app, Acquire::Peak);
     toTimebase(app, 20);
     runFor(app, 3000);
     const uint32_t before = app.shown().length;
@@ -2151,7 +2156,7 @@ static void filesSpareTheRoll() {
         runFor(app, 600);
         choose(app, 1);
         CHECK(files::nextNumber() == 2);
-        if (acquire) setItem(app, MenuPage::Root, MenuItem::Acquire, acquire);
+        if (acquire) setAcquire(app, Acquire(acquire));
         toTimebase(app, kSlowestTriggered + 1);
         runFor(app, 4000);
         const uint32_t before = app.shown().length;
@@ -2632,7 +2637,7 @@ static void menuRowsFit() {
                 if (i >= m.count()) break;
                 for (int k = 0; k < 16; ++k) { setItem(app, page, m.item(i), 1); check(m.item(i)); }
             }
-        for (int k = 0; k < 3; ++k) { setItem(app, MenuPage::Root, MenuItem::Acquire, 1); check(MenuItem::Acquire); }
+        for (int k = 0; k < 4; ++k) { setItem(app, MenuPage::Root, MenuItem::Acquire, +1); check(MenuItem::Acquire); }
         // Вольты: самые длинные числа, поправка на пределе в обе стороны, все пределы и щупы.
         for (const char* signal : {"dc", "sine"}) for (int probe = 0; probe < 2; ++probe) for (int range = 0; range < kRangeCount; ++range) {
             sim::select(signal);
@@ -2804,7 +2809,7 @@ static void batterySparesTheCapture() {
     App& tape = freshApp("slow");
     toTimebase(tape, 20);
     runFor(tape, 30'000);
-    CHECK(tape.shown().length > 20'000 && sim::batteryBadReads == 0);
+    CHECK(tape.shown().length > 8'500 && sim::batteryBadReads == 0);
 }
 
 // ---------------------------------------------------------------- усреднение и опорная кривая
@@ -2836,7 +2841,7 @@ static void averageCutsNoise() {
             sim::noiseCodes = 2;                           // больше гистерезиса триггера нельзя: запуски разбегутся
             const double hz = c.hz;
             sim::setSignal([hz](double t) { return 0.2 * std::sin(6.283185307 * hz * t); });
-            if (c.acquire) setItem(app, MenuPage::Root, MenuItem::Acquire, c.acquire);
+            if (c.acquire) setAcquire(app, Acquire(c.acquire));
             setItem(app, MenuPage::Trigger, MenuItem::Noise, 1);
             if (n) setItem(app, MenuPage::Display, MenuItem::Trace, 1 + n);
             while (app.range() < 6) app.press(KeyUp);
@@ -2848,7 +2853,8 @@ static void averageCutsNoise() {
             CHECK(app.acquisition().stats().lateStops == 0);
         }
         std::printf("  tb %d: noise %.2f %.2f %.2f %.2f codes, Vpp %.1f %.1f %.1f %.1f\n", c.tb, noise[0], noise[1], noise[2], noise[3], vpp[0], vpp[1], vpp[2], vpp[3]);
-        CHECK(noise[1] < noise[0] && noise[2] < noise[1] / 1.6 && noise[3] < noise[1] / 3);   // по теории в 2 и в 4 раза
+        const double least = c.acquire ? 0.025 : 0;       // HD хранит 1/16 кода, тише этого шага не станет
+        CHECK(noise[1] < noise[0] && noise[2] < std::max(noise[1] / 1.6, 2 * least) && noise[3] < std::max(noise[1] / 3, least));   // по теории в 2 и в 4 раза
         const double real = 0.4e6 / kUvPerCode[4];
         CHECK(std::fabs(vpp[3] - real) < real * 0.06 && vpp[0] > vpp[3]);
     }
@@ -2943,7 +2949,7 @@ static void averageKeepsItsPlace() {
     runFor(app, 1000);
     CHECK(app.averaged() == 0 && !app.running());
     app.press(KeyTrig);
-    setItem(app, MenuPage::Root, MenuItem::Acquire, 1);    // Peak ищет редкое, усреднять его нельзя
+    setAcquire(app, Acquire::Peak);    // Peak ищет редкое, усреднять его нельзя
     toTimebase(app, 13);
     runFor(app, 3000);
     CHECK(app.shown().store == Store::Peak && app.averaged() == 0);
@@ -3140,6 +3146,529 @@ static void blindPartIsShaded() {
     CHECK(!app.running() && app.scene().seenTop > 0);
 }
 
+// ---------------------------------------------------------------- найденное руками на приборе
+
+// Наклон записи у точки триггера: на пологом шумном сигнале видно, не поймали ли обратный склон.
+static bool risesAtTrigger(const Record& r, uint32_t each) {
+    const int64_t t = r.trigQ16 >> 16;
+    int64_t before = 0, after = 0;
+    for (int64_t i = 1; i <= int64_t(each); ++i) { before += r.q4(uint32_t(t - i)); after += r.q4(uint32_t(t + i)); }
+    return after > before;
+}
+template <class F> static int eachRecord(App& app, double ms, F f) {   // f получает каждую новую запись
+    uint32_t seen = app.acquisition().stats().records;
+    int n = 0;
+    for (const uint64_t end = hal::now() + uint64_t(ms * 120'000); hal::now() < end;) {
+        app.tick();
+        if (app.acquisition().stats().records == seen) continue;
+        seen = app.acquisition().stats().records;
+        ++n;
+        f(app.acquisition().record());
+    }
+    return n;
+}
+static void levelTo(App& app, int64_t uv) {
+    app.press(KeyOk); app.press(KeyOk);
+    while (app.levelUv() < uv) app.press(KeyUp);
+    app.press(KeyOk);
+}
+static void strongFilterFollowsTheNoise() {
+    // Синус 2,3 В и шум 0,8 В: High обязан держать фазу на любом пределе, и в Auto, и в Normal.
+    for (bool normal : {false, true}) for (int range : {2, 3}) {
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        sim::setSignal([](double t) {                      // шум ступеньками по 1 мкс
+            const uint32_t k = uint32_t(uint64_t(t * 1e6) % 65536);
+            const double n = double((k * 2654435761u) >> 16 & 0xFFFF) / 65535 - 0.5;
+            return 1.65 + 1.16 * std::sin(6.283185307 * 1000 * t) + 0.8 * n; });
+        while (app.range() < range) app.press(KeyUp);
+        while (app.range() > range) app.press(KeyDown);
+        levelTo(app, 1'600'000);
+        setItem(app, MenuPage::Trigger, MenuItem::Noise, 1);
+        toTimebase(app, 9);
+        if (normal) app.press(KeyTrig);
+        runFor(app, 300);
+        int wrong = 0;
+        const int n = eachRecord(app, 1500, [&](const Record& r) { wrong += !r.triggered || !risesAtTrigger(r, 1500); });
+        CHECK(n > 20 && wrong == 0);
+    }
+    App& app = withoutPopup(freshApp(nullptr, true, 8, 8));   // сигнал чуть выше уровня: High не должен его потерять в Auto
+    sim::setSignal([](double t) { return 2 * std::sin(6.283185307 * 1000 * t); });
+    levelTo(app, 1'700'000);
+    setItem(app, MenuPage::Trigger, MenuItem::Noise, 1);
+    toTimebase(app, 9);
+    runFor(app, 300);
+    int lost = 0;
+    CHECK(eachRecord(app, 1000, [&](const Record& r) { lost += !r.triggered; }) > 10 && lost == 0);
+}
+static double am(double t) { return 1.63 + 1.55 * (0.55 - 0.45 * std::cos(6.283185307 * 100 * t)) * std::sin(6.283185307 * 6400 * t); }
+static void lowTipEndsThePulse() {
+    // Вершина, что перешла уровень и не дошла до дальнего порога, это тоже импульс: пауза после неё измеряется.
+    TriggerConfig c;                                       // уровень 128, гистерезис 4
+    c.type = TrigType::PulseLow; c.cond = WidthCond::Longer; c.width = 5;
+    CHECK((events(c, raw({100, 140, 100, 130, 100, 100, 100, 100, 100, 100, 100, 140, 100}), 64) == std::vector<uint64_t>{11}));
+    // А для «короче» такая вершина чаще всего шум на пологом фронте: одна сама по себе не срабатывает.
+    c.type = TrigType::PulseHigh; c.cond = WidthCond::Shorter; c.width = 3;
+    CHECK(events(c, raw({100, 130, 100, 100, 140, 140, 140, 140, 100}), 3).empty());
+    c.type = TrigType::PulseLow;
+    CHECK(events(c, raw({100, 130, 100, 130, 100, 140, 140}), 64).empty());
+    // Паузы между пачками АМ: на спаде огибающей такие вершины есть всегда.
+    App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+    sim::setSignal(am);
+    levelTo(app, 2'900'000);
+    setItem(app, MenuPage::Trigger, MenuItem::Type, 4);
+    setItem(app, MenuPage::Trigger, MenuItem::Condition, 1);
+    setItem(app, MenuPage::Trigger, MenuItem::Width, 5);   // 500 мкс
+    app.press(KeyTrig);
+    toTimebase(app, 12);
+    runFor(app, 300);
+    CHECK(eachRecord(app, 1000, [](const Record&) {}) > 10);
+}
+static void holdoffFindsTheStart() {
+    // Пауза на рисование случайная, поэтому и захват начинается где попало. С удержанием 5 мс всегда берём первый переход пачки.
+    for (TrigMode mode : {TrigMode::Auto, TrigMode::Normal}) for (uint32_t us : {5000u, 95'000u}) {
+        sim::reset();
+        sim::noiseCodes = 0;
+        sim::setSignal([](double t) { const double u = std::fmod(t, 0.01) * 1e6; return u < 3000 && std::fmod(u, 150) < 75 ? 30.0 : -30.0; });
+        Acquisition a;
+        CaptureConfig c;
+        c.period = 120; c.store = Store::Packed; c.pre = c.post = 10'000; c.pretrigger = 30; c.mode = mode;
+        c.holdoffCycles = us * 120;
+        a.start(c);
+        int good = 0;
+        for (int i = 0; i < 24; ++i) {
+            CHECK(capture(a, 400));
+            const Record& r = a.record();
+            CHECK(r.triggered);
+            const uint32_t t = uint32_t(r.trigQ16 >> 16);
+            bool quiet = true;
+            for (uint32_t k = 2; k < std::min(5000u, t); ++k) quiet &= code(r, t - k) < 128;
+            good += quiet;
+            sim::advance(120ull * (7000 + 1370 * uint32_t(i)));
+            a.start(c);
+        }
+        CHECK(good >= 23);                                 // самый первый кадр ещё может быть случайным
+    }
+    // Одиночное событие после тишины удержание не съедает.
+    sim::reset();
+    sim::setSignal([](double t) { return t > 0.05 && t < 0.0501 ? 30.0 : -30.0; });
+    Acquisition a;
+    CaptureConfig c;
+    c.period = 120; c.store = Store::Packed; c.mode = TrigMode::Normal; c.pretrigger = 30; c.holdoffCycles = 5000 * 120;
+    a.start(c);
+    CHECK(capture(a, 300) && a.record().triggered);
+}
+static void autosetFindsSlowSignals() {
+    static double hz;
+    for (double f : {30.0, 12.0, 10.0, 5.0}) for (bool narrow : {false, true}) {
+        App& app = freshApp(nullptr, true, 8, 8);
+        hz = f;
+        if (narrow) sim::setSignal([](double t) { return std::fmod(t * hz + 0.3, 1.0) < 0.04 ? 3.0 : 0.2; });
+        else sim::setSignal([](double t) { return std::fmod(t * hz + 0.3, 1.0) < 0.5 ? 3.3 : 0.0; });
+        app.press(KeyAuto);
+        runFor(app, 5000);
+        const double periods = double(kTimebaseNs[app.timebase()]) * 1e-8 * f;
+        CHECK(app.measurement().periodic && std::fabs(double(app.measurement().freqMilliHz) / 1000 / f - 1) < 0.02);
+        CHECK(periods > 1.99 && periods < 7.6 && app.acquisition().record().triggered);
+        if (f == 10) CHECK(kTimebaseNs[app.timebase()] == 50'000'000);
+    }
+    App& app = freshApp(nullptr, true, 8, 8);              // 2 Гц: лента, а не пустая 1 мс/дел
+    sim::setSignal([](double t) { return 1.5 * std::sin(6.283185307 * 2 * t); });
+    app.press(KeyAuto);
+    runFor(app, 6000);
+    CHECK(kTimebaseNs[app.timebase()] == 200'000'000);
+}
+static void fastSignalIsNotFaked() {
+    // 1 МГц на медленной развёртке: полоса во весь размах и верная частота, а не прямая линия.
+    for (bool hold : {false, true}) for (int tb : {14, 16, 18}) {
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        sim::setSignal([](double t) { return std::fmod(t * 1.0003e6, 1.0) < 0.5 ? 3.3 : 0.0; });
+        levelTo(app, 1'600'000);
+        if (hold) { setItem(app, MenuPage::Display, MenuItem::Trace, 1); setItem(app, MenuPage::Display, MenuItem::Persist, 1); }
+        toTimebase(app, tb);
+        runFor(app, tb == 18 ? 3000 : 2500);
+        CHECK(app.shown().store == Store::Peak);
+        CHECK(std::fabs(double(app.measurement().freqMilliHz) / 1e9 - 1) < 0.01);
+        const Column c = app.view().col[250];
+        CHECK((c.hi - c.lo) / 16 > 70);
+        CHECK(app.settings().acquire == Acquire::Auto);     // выбор пользователя не меняется
+        sim::setSignal([](double t) { return std::sin(6.283185307 * 40 * t); });   // сигнал снова медленный
+        toTimebase(app, 14);
+        runFor(app, 1500);
+        CHECK(app.shown().store == Store::Packed && app.shown().length > 20'000 && std::llabs(int64_t(app.measurement().freqMilliHz) - 40'000) < 400);
+    }
+    App& app = freshApp(nullptr, true, 8, 8);              // рябь на большом медленном сигнале наложением не считается
+    sim::setSignal([](double t) { return 3 * std::sin(6.283185307 * 40 * t) + 0.5 * std::sin(6.283185307 * 1.003e6 * t); });
+    toTimebase(app, 14);
+    runFor(app, 2000);
+    CHECK(app.shown().store == Store::Packed && std::llabs(int64_t(app.measurement().freqMilliHz) - 40'000) < 1000);
+}
+static void rollSurvivesTheShift() {
+    App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+    sim::setSignal([](double t) { return std::sin(6.283185307 * 2 * t); });
+    toTimebase(app, 18);
+    runFor(app, 1500);
+    const uint32_t before = app.shown().length;
+    const auto volts = [&] {                               // синус от -1 до 1 В, где бы он ни стоял на экране
+        const Measurement& m = app.measurement();
+        return std::llabs(app.toUv(m.maxQ4 * 16) - 1'000'000) < 150'000 && std::llabs(app.toUv(m.minQ4 * 16) + 1'000'000) < 150'000;
+    };
+    CHECK(volts());
+    app.press(KeyOk);
+    for (int i = 0; i < 30; ++i) app.press(KeyUp);
+    runFor(app, 1000);
+    CHECK(app.shown().length > before && app.scene().groundY == kWaveH / 2 - 30);
+    CHECK(volts());
+    CHECK(app.scene().seenTop == 0 || app.scene().seenBottom == kWaveH);
+    app.press(KeyRun);                                     // и после STOP
+    settle(app);
+    CHECK(app.shown().length > before && volts());
+    app.press(KeyRun);                                     // новая лента берёт сдвиг уже со входа
+    runFor(app, 1500);
+    CHECK(app.scene().groundY == kWaveH / 2 - 30 && volts());
+    sim::setSignal([](double t) { return 6 * std::sin(6.283185307 * 2 * t); });   // зашкал: нужен настоящий сдвиг
+    runFor(app, 1500);
+    const uint32_t clipped = app.shown().length;
+    app.press(KeyDown);
+    runFor(app, 200);
+    CHECK(app.shown().length < clipped);
+}
+static void tapeKeepsTheEnvelope() {
+    // 1 кГц при 4 тыс. выборок/с попадал в одни и те же места волны: вместо ровной полосы по ленте ползли две.
+    static double hz;
+    for (double f : {1000.03, 2000.05, 437.0, 9999.7}) for (int tb : {17, 18, 19, 20}) {
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        hz = f;
+        sim::setSignal([](double t) { return 1.5 * std::sin(6.283185307 * hz * t); });
+        toTimebase(app, tb);
+        runFor(app, double(kTimebaseNs[tb]) * 1e-5 + 500);
+        const double full = 3e6 / kUvPerCode[2];
+        int whole = 0;
+        for (int x = 5; x < 295; ++x) whole += (app.view().col[x].hi - app.view().col[x].lo) / 16.0 > full * 0.9;
+        CHECK(app.shown().store == Store::Peak && whole == 290);
+        CHECK(app.measurement().periodic && std::fabs(double(app.measurement().freqMilliHz) / 1000 / f - 1) < 0.01);
+        const Measurement& m = app.measurement();
+        const double mean = m.meanQ8 / 256.0, rms = std::sqrt(std::max(0.0, double(m.meanSqQ8) / 256 - mean * mean));
+        CHECK(std::fabs(rms * 2.828 / full - 1) < 0.08);
+        CHECK(app.acquisition().stats().scanGaps == 0);
+        sim::setSignal([](double) { return 0.0; });        // сигнал убрали: прежней частоты на экране быть не должно
+        runFor(app, double(kTimebaseNs[tb]) * 1.4e-5 + 500);
+        CHECK(!app.measurement().periodic);
+    }
+}
+static void autoShowsWhatItCannotTrigger() {
+    // Уровень не пересекается, а разбор фронтов 1 МГц отстаёт от DMA: кадр обязан появиться, а AUTO найти сигнал.
+    static double hz;
+    for (double f : {1e6, 700e3, 500e3}) for (int tb : {10, 11, 13}) {
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        hz = f;
+        sim::setSignal([](double t) { return std::fmod(t * hz, 1.0) < 0.5 ? 3.3 : 0.0; });
+        toTimebase(app, tb);
+        runFor(app, 300);
+        CHECK(eachRecord(app, 2000, [](const Record&) {}) >= 5);
+        app.press(KeyAuto);
+        runFor(app, 5000);
+        CHECK(app.acquisition().record().triggered && std::fabs(double(app.measurement().freqMilliHz) / 1000 / f - 1) < 0.01);
+        CHECK(kTimebaseNs[app.timebase()] <= 1000);
+    }
+}
+static void strongFilterLetsGo() {
+    // Сигнал уменьшился, и порог от прежнего размаха ему уже не достать: Normal обязан вернуться к обычному.
+    for (int tb : {5, 9, 11}) {
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        sim::setSignal([](double t) { return 1.5 * std::sin(6.283185307 * 1000 * t); });
+        setItem(app, MenuPage::Trigger, MenuItem::Noise, 1);
+        toTimebase(app, tb);
+        app.press(KeyTrig);
+        runFor(app, 1000);
+        sim::setSignal([](double t) { return 0.55 * std::sin(6.283185307 * 1000 * t); });
+        runFor(app, 800);
+        CHECK(eachRecord(app, 1000, [](const Record&) {}) > 10);
+    }
+}
+static void levelStaysAtTheEdge() {
+    // Широкий гистерезис у края шкалы урезается сам и не сдвигает уровень.
+    TriggerConfig c;
+    c.level = 220; c.hyst = 60;
+    Scanner s;
+    s.configure(c);
+    CHECK(s.config().level == 220);
+    CHECK((events(c, raw({100, 180, 200, 210, 219, 221, 255, 100}), 8) == std::vector<uint64_t>{5}));
+    c.level = 30; c.type = TrigType::Fall;
+    CHECK((events(c, raw({100, 50, 35, 31, 29, 0, 100}), 7) == std::vector<uint64_t>{4}));
+}
+static void holdoffKeepsTheOnlyEvent() {
+    for (uint32_t ms : {100u, 500u}) for (double at : {0.004, 0.06, 0.2, 0.35}) {
+        sim::reset();
+        static double when;
+        when = at;
+        sim::setSignal([](double t) { return t > when && t < when + 1e-4 ? 30.0 : -30.0; });
+        Acquisition a;
+        CaptureConfig c;
+        c.period = 120; c.store = Store::Packed; c.pre = c.post = 10'000; c.mode = TrigMode::Normal; c.pretrigger = 30;
+        c.holdoffCycles = ms * 1000 * 120;
+        a.start(c);
+        CHECK(capture(a, 1500) && a.record().triggered && code(a.record(), uint32_t(a.record().trigQ16 >> 16) + 20) > 200);
+    }
+}
+static void aliasIsNotInvented() {
+    // Шум без сигнала и короткие пачки ровного периода не имеют: режим не должен ни включаться, ни мигать.
+    static uint32_t x;
+    for (int kind = 0; kind < 3; ++kind) for (int tb : {13, 15}) {
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        if (kind == 0) sim::noiseCodes = 12;
+        if (kind == 0) sim::setSignal([](double) { return 0.0; });
+        if (kind == 1) sim::setSignal([](double t) { const double u = std::fmod(t, 1e-3); return u < 50e-6 && std::fmod(u, 5e-6) < 2.5e-6 ? 3.0 : 0.0; });
+        if (kind == 2) sim::setSignal([](double) { x = x * 1664525u + 1013904223u; return double(x >> 16) / 65536 * 3; });
+        toTimebase(app, tb);
+        runFor(app, 300);
+        int peaks = 0;
+        const int n = eachRecord(app, 4000, [&](const Record& r) { peaks += r.store == Store::Peak; });
+        CHECK(n > 5 && peaks == 0);
+    }
+}
+static void lastPulseFollows() {
+    // Редкие импульсы и сменившаяся ширина: надпись обязана появиться и обновиться.
+    static double width;
+    const auto says = [](App& app, const char* a, const char* b) {
+        for (int i = 0; i < app.scene().texts; ++i) if (std::strstr(app.scene().text[i].text, a) || std::strstr(app.scene().text[i].text, b)) return true;
+        return false;
+    };
+    for (double every : {1e-3, 0.3}) {
+        static double step;
+        step = every;
+        width = 333e-9;
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        sim::setSignal([](double t) { return std::fmod(t, step) < width ? 0.0 : 3.0; });
+        levelTo(app, 1'500'000);
+        setItem(app, MenuPage::Trigger, MenuItem::Type, 4);
+        setItem(app, MenuPage::Trigger, MenuItem::Condition, 1);
+        setItem(app, MenuPage::Trigger, MenuItem::Width, 1);
+        app.press(KeyTrig);
+        toTimebase(app, 2);
+        runFor(app, 6000);
+        CHECK(app.watchShown() >= 0 && says(app, "LAST PULSE 300ns", "LAST PULSE 400ns"));
+        width = 733e-9;
+        runFor(app, 14'000);
+        CHECK(says(app, "LAST PULSE 700ns", "LAST PULSE 800ns"));
+    }
+}
+static void normalTapeKeepsSamples() {
+    // Acquire: Normal. На ленте сами выборки: после STOP видна форма, а не только размах.
+    App& tape = withoutPopup(freshApp(nullptr, true, 8, 8));
+    sim::setSignal([](double t) { return std::min(1.0, 0.2 + t / 20) * 1.5 * std::sin(6.283185307 * 50 * t); });   // плавный пуск, сеть 50 Гц
+    setAcquire(tape, Acquire::Normal);
+    toTimebase(tape, 21);                                  // 2 с/дел
+    runFor(tape, 26'000);
+    CHECK(tape.shown().store == Store::Packed && tape.acquisition().stats().scanGaps == 0);
+    const auto height = [&](int x) { return int(tape.view().col[x].hi) - int(tape.view().col[x].lo); };
+    CHECK(height(20) * 3 < height(290) * 2);               // нарастание видно
+    tape.press(KeyRun);
+    settle(tape);
+    const Record& r = tape.shown();
+    CHECK(r.length > 24'000 && r.period == 120'000);       // 20 точек на период
+    reboot(tape);
+    CHECK(tape.settings().acquire == Acquire::Normal);
+
+}
+static void aliasCheckIsSeparate() {
+    // Проверка работает при любом Acquire, на Peak сам переходит только Auto, а выключатель убирает и её, и паузу.
+    int records[2] = {};
+    for (Acquire acq : kAcquires) for (int off : {0, 1}) {
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        sim::setSignal([](double t) { return std::fmod(t * 1.0003e6, 1.0) < 0.5 ? 3.3 : 0.0; });
+        levelTo(app, 1'600'000);
+        setAcquire(app, acq);
+        if (off) setItem(app, MenuPage::Root, MenuItem::AliasCheck, 1);
+        CHECK(app.settings().aliasCheck == !off);
+        toTimebase(app, 14);
+        runFor(app, 2500);
+        const Store want = acq == Acquire::Hd ? Store::Hd : acq == Acquire::Peak || (acq == Acquire::Auto && !off) ? Store::Peak : Store::Packed;
+        CHECK(app.shown().store == want);
+        const char* said = nullptr;
+        for (int i = 0; i < app.scene().texts; ++i) if (const char* t = std::strstr(app.scene().text[i].text, "ALIAS")) said = t;
+        CHECK((said != nullptr) == (!off && acq != Acquire::Peak));
+        if (said) CHECK((std::strstr(said, "PEAK ON") != nullptr) == (acq == Acquire::Auto));
+        const bool right = app.measurement().periodic && std::fabs(double(app.measurement().freqMilliHz) / 1.0003e9 - 1) < 0.01;
+        if (!off) CHECK(right);
+        if (acq == Acquire::Normal) {
+            sim::setSignal([](double t) { return 1.6 + std::sin(6.283185307 * 1000 * t); });
+            toTimebase(app, 11);
+            runFor(app, 1000);
+            records[off] = eachRecord(app, 4000, [](const Record&) {});
+        }
+        if (off) { runFor(app, 2500); reboot(app); CHECK(!app.settings().aliasCheck && app.settings().acquire == acq && app.settings().popup == false); }
+    }
+    CHECK(records[1] > records[0]);
+    std::printf("  кадров за 4 с на 1 мс/дел: с проверкой %d, без неё %d\n", records[0], records[1]);
+}
+static bool says(App& app, const char* word) {
+    for (int i = 0; i < app.scene().texts; ++i) if (std::strstr(app.scene().text[i].text, word)) return true;
+    return false;
+}
+static bool rateIs(App& app, double want, double tolerance = 0.01) {
+    const Measurement& m = app.measurement();
+    const bool ok = m.periodic && std::fabs(double(m.freqMilliHz) / 1000 / want - 1) < tolerance;
+    if (!ok) std::printf("    частота %.1f вместо %.1f Гц\n", m.periodic ? double(m.freqMilliHz) / 1000 : 0.0, want);
+    return ok;
+}
+static double volts(App& app) { return double(app.toUv(int(app.measurement().meanQ8))) / 1e6; }
+static double acRms(App& app) {
+    const Measurement& m = app.measurement();
+    const double mean = m.meanQ8 / 256.0;
+    return std::sqrt(std::max(0.0, double(m.meanSqQ8) / 256 - mean * mean)) * kUvPerCode[kRanges[app.range()].gain] / 1e6;
+}
+static void narrowPulsesKeepTheirRate() {
+    // Импульс короче точки Peak: в ней сразу и низ, и верх. Каждый такой импульс считаем один раз, в обе стороны.
+    static double hz;
+    static bool dip;
+    for (Acquire acq : {Acquire::Auto, Acquire::Peak}) for (bool down : {false, true}) for (double f : {100.3, 300.7, 1000.9}) {
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        hz = f;
+        dip = down;
+        sim::setSignal([](double t) { return (std::fmod(t * hz, 1.0) < 20e-6 * hz) != dip ? 3.0 : 0.0; });
+        setAcquire(app, acq);
+        toTimebase(app, 17);
+        runFor(app, 2000);
+        CHECK(app.shown().store == Store::Peak && rateIs(app, f));
+    }
+}
+static void tapeForgetsTheOldSignal() {
+    // Проверка на ленте одна, при запуске. Если размах стал другим, её частота уже ни о чём не говорит.
+    const auto fast = [](double t) { return std::fmod(t * 1.0053e6, 1.0) < 0.5 ? 3.3 : 0.0; };
+    const auto mains = [](double t) { return 1.5 * std::sin(6.283185307 * 50 * t) + 0.35 * std::sin(6.283185307 * 100.3e3 * t); };
+    const auto pickup = [](double t) { return 0.35 * std::sin(6.283185307 * 100.3e3 * t); };
+    for (Acquire acq : {Acquire::Auto, Acquire::Normal, Acquire::Peak, Acquire::Hd}) {
+        const bool warns = acq != Acquire::Peak;
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        setAcquire(app, acq);
+        sim::setSignal(fast);
+        toTimebase(app, 17);
+        runFor(app, 2000);
+        CHECK(rateIs(app, 1.0053e6) && says(app, "ALIAS") == warns);
+        if (acq != Acquire::Hd) {                          // в HD быстрый сигнал сглажен в линию, от постоянного его не отличить
+            sim::setSignal([](double) { return 1.0; });
+            runFor(app, 2500);
+            CHECK(!app.measurement().periodic && !says(app, "ALIAS"));
+        }
+        App& line = withoutPopup(freshApp(nullptr, true, 8, 8));   // ровно кратен выборке: на ленте прямая, а сигнал на месте
+        setAcquire(line, acq);
+        sim::setSignal([](double t) { return std::fmod(t * 1e6 + 0.2, 1.0) < 0.5 ? 3.3 : 0.0; });
+        runFor(line, 500);
+        toTimebase(line, 17);
+        runFor(line, 2000);
+        CHECK(rateIs(line, 1e6) && says(line, "ALIAS") == warns);
+        if (acq == Acquire::Normal) {                      // на приборе кварцы чуть расходятся, и снятый сигнал лента узнаёт
+            App& real = withoutPopup(freshApp(nullptr, true, 8, 8));
+            setAcquire(real, acq);
+            sim::setSignal([](double t) { return std::fmod(t * 1.00002e6, 1.0) < 0.5 ? 3.3 : 0.0; });
+            toTimebase(real, 17);
+            runFor(real, 2000);
+            CHECK(rateIs(real, 1.00002e6) && says(real, "ALIAS"));
+            sim::setSignal([](double) { return 0.0; });
+            runFor(real, 2500);
+            CHECK(!real.measurement().periodic && !says(real, "ALIAS"));
+        }
+        App& net = withoutPopup(freshApp(nullptr, true, 8, 8));
+        setAcquire(net, acq);
+        sim::setSignal(mains);
+        toTimebase(net, 17);
+        runFor(net, 2000);
+        CHECK(rateIs(net, 50) && !says(net, "ALIAS"));
+        App& late = withoutPopup(freshApp(nullptr, true, 8, 8));   // лента запущена на одной наводке, сеть включили потом
+        setAcquire(late, acq);
+        sim::setSignal(pickup);
+        toTimebase(late, 17);
+        runFor(late, 1500);
+        sim::setSignal(mains);
+        runFor(late, 2500);
+        CHECK(rateIs(late, 50) && !says(late, "ALIAS"));
+    }
+}
+static void fewPointsKeepTheRate() {
+    // От двух до четырёх точек на период: выборки не каждый раз достают до порога счёта, и часть периодов терялась.
+    static double hz, duty;
+    struct Case { double hz, duty; };
+    for (int average : {0, 2}) for (const Case& c : {Case{97'600, 0}, Case{90'900, 0}, Case{80'100, 0}, Case{71'400, 0.3}, Case{60'300, 0.3}}) {
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        hz = c.hz;
+        duty = c.duty;
+        sim::setSignal([](double t) { return duty > 0 ? (std::fmod(t * hz, 1.0) < duty ? 3.0 : 0.0) : 1.5 + 1.5 * std::sin(6.283185307 * hz * t); });
+        levelTo(app, 1'500'000);
+        if (average) setItem(app, MenuPage::Display, MenuItem::Trace, average); else setAcquire(app, Acquire::Normal);
+        toTimebase(app, 14);
+        runFor(app, 2500);
+        CHECK(app.shown().store == Store::Packed && rateIs(app, c.hz));
+    }
+}
+static void averageLeavesPeak() {
+    // Auto уже перешёл на Peak, потом выбрали усреднение. Для него нужны выборки, и прибор должен к ним вернуться.
+    App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+    sim::setSignal([](double t) { return 1.5 * std::sin(6.283185307 * 200'300 * t); });
+    toTimebase(app, 12);
+    runFor(app, 1500);
+    CHECK(app.shown().store == Store::Peak);
+    setItem(app, MenuPage::Display, MenuItem::Trace, 2);
+    runFor(app, 2000);
+    CHECK(app.shown().store == Store::Packed && says(app, "Avg "));
+}
+static void idlePeakWarns() {
+    // Выбран Peak, но на 500 мкс/дел складывать ещё нечего: это обычные выборки, и обманывают они так же.
+    App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+    sim::setSignal([](double t) { return 1.5 * std::sin(6.283185307 * 1.9003e6 * t); });
+    setAcquire(app, Acquire::Peak);
+    toTimebase(app, 10);
+    runFor(app, 1500);
+    CHECK(app.shown().store == Store::Packed && rateIs(app, 1.9003e6) && says(app, "ALIAS"));
+}
+static void quickMeanTakesWholePeriods() {
+    static double hz;
+    for (double f : {3500.7, 3800.3, 4200.9}) for (double lead : {0.0, 60.0, 130.0}) {
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        hz = f;
+        sim::setSignal([](double t) { return 1.5 + 1.5 * std::sin(6.283185307 * hz * t); });
+        runFor(app, 50 + lead / 1000);
+        toTimebase(app, 17);
+        runFor(app, 1500);
+        CHECK(app.shown().store == Store::Peak && std::fabs(volts(app) - 1.5) < 0.06);
+    }
+}
+static void hdAliasKeepsRms() {
+    App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+    sim::setSignal([](double t) { return std::fmod(t * 1.0003e6, 1.0) < 0.5 ? 3.3 : 0.0; });
+    levelTo(app, 1'600'000);
+    setAcquire(app, Acquire::Hd);
+    toTimebase(app, 14);
+    runFor(app, 2500);
+    CHECK(app.shown().store == Store::Hd && says(app, "ALIAS") && rateIs(app, 1.0003e6));
+    CHECK(std::fabs(acRms(app) / 1.65 - 1) < 0.05);
+    CHECK(app.measurement().max - app.measurement().min > 3'000'000 / kUvPerCode[kRanges[app.range()].gain]);
+}
+static void idleModeIsExplained() {
+    // HD и Peak на быстрой развёртке ничего не меняют: прибор обязан сказать, откуда они работают.
+    App& app = freshApp("sine", true, 8, 8);
+    toTimebase(app, 5);
+    setAcquire(app, Acquire::Peak);
+    CHECK(app.message() && std::strstr(app.message(), "Peak: from 1ms/div"));
+    setAcquire(app, Acquire::Hd);
+    CHECK(app.message() && std::strstr(app.message(), "HD: from 500\x7Fs/div"));
+    runFor(app, 3000);
+    toTimebase(app, 14);
+    setAcquire(app, Acquire::Peak);
+    CHECK(!app.message() && app.settings().acquire == Acquire::Peak);
+    // Условие по ширине не подходит: на экране ширина настоящего импульса.
+    App& wait = withoutPopup(freshApp(nullptr, true, 8, 8));
+    sim::setSignal([](double t) { return std::fmod(t, 1e-3) < 333e-9 ? 0.0 : 3.0; });
+    levelTo(wait, 1'500'000);
+    setItem(wait, MenuPage::Trigger, MenuItem::Type, 4);
+    setItem(wait, MenuPage::Trigger, MenuItem::Condition, 1);
+    wait.press(KeyTrig);
+    toTimebase(wait, 2);
+    runFor(wait, 4000);
+    bool said = false;
+    for (int i = 0; i < wait.scene().texts; ++i) said |= std::strstr(wait.scene().text[i].text, "LAST PULSE 300ns") || std::strstr(wait.scene().text[i].text, "LAST PULSE 400ns");
+    CHECK(wait.watchShown() >= 0 && said);
+}
+
 int main(int argc, char** argv) {
     struct T { const char* name; void (*fn)(); };
     const T tests[] = {{"adcBits", adcBits}, {"hysteresisRejectsNoise", hysteresisRejectsNoise},
@@ -3181,6 +3710,12 @@ int main(int argc, char** argv) {
         {"blindPartIsShaded", blindPartIsShaded},
         {"batteryScale", batteryScale}, {"batteryOnScreen", batteryOnScreen}, {"batteryIsNeverStale", batteryIsNeverStale}, {"batterySparesTheCapture", batterySparesTheCapture},
         {"curveStyles", curveStyles}, {"dotsFillThePhosphor", dotsFillThePhosphor}, {"curveIsOnlyDrawing", curveIsOnlyDrawing}, {"curveKeepsThePhosphor", curveKeepsThePhosphor},
+        {"strongFilterFollowsTheNoise", strongFilterFollowsTheNoise}, {"lowTipEndsThePulse", lowTipEndsThePulse}, {"holdoffFindsTheStart", holdoffFindsTheStart},
+        {"autosetFindsSlowSignals", autosetFindsSlowSignals}, {"fastSignalIsNotFaked", fastSignalIsNotFaked}, {"rollSurvivesTheShift", rollSurvivesTheShift},
+        {"idleModeIsExplained", idleModeIsExplained}, {"normalTapeKeepsSamples", normalTapeKeepsSamples}, {"aliasCheckIsSeparate", aliasCheckIsSeparate},
+        {"narrowPulsesKeepTheirRate", narrowPulsesKeepTheirRate}, {"tapeForgetsTheOldSignal", tapeForgetsTheOldSignal}, {"fewPointsKeepTheRate", fewPointsKeepTheRate}, {"averageLeavesPeak", averageLeavesPeak}, {"idlePeakWarns", idlePeakWarns}, {"quickMeanTakesWholePeriods", quickMeanTakesWholePeriods}, {"hdAliasKeepsRms", hdAliasKeepsRms},
+        {"tapeKeepsTheEnvelope", tapeKeepsTheEnvelope}, {"autoShowsWhatItCannotTrigger", autoShowsWhatItCannotTrigger}, {"strongFilterLetsGo", strongFilterLetsGo},
+        {"levelStaysAtTheEdge", levelStaysAtTheEdge}, {"holdoffKeepsTheOnlyEvent", holdoffKeepsTheOnlyEvent}, {"aliasIsNotInvented", aliasIsNotInvented}, {"lastPulseFollows", lastPulseFollows},
         {"randomKeysAreSafe", randomKeysAreSafe}};
     for (const T& t : tests) {
         if (argc > 1 && !std::strstr(argv[1], t.name)) continue;   // можно назвать нужные тесты

@@ -40,7 +40,8 @@ class SerialGenerator:
         for _ in range(10):                                          # после открытия плата может перезапуститься
             self.s.reset_input_buffer()
             self.s.write(b'\nid\n')
-            if self.s.readline().strip() == b'ok dsogen 1':
+            if (m := re.fullmatch(rb'ok dsogen (\d+)', self.s.readline().strip())):
+                self.version = int(m[1])                             # с 2: команды wave и train
                 break
         else:
             raise Error(f'{port}: генератор не отвечает. Прошит ли он: pio run -d tools/generator -t upload --upload-port {port}')
@@ -400,7 +401,7 @@ def peak(b):
     b.level()
     b.signal('pulses 1000 3000 0 0 0')
     b.scope.timebase(10 * MS)
-    b.keys('menu up right')                                          # Acquire в меню последний
+    b.keys('menu up*2 right*2')                                      # Acquire в меню предпоследний: Auto, Normal, Peak
     b.close_menu()
     b.scope.wait(1200)
     i = b.info()
@@ -411,7 +412,7 @@ def peak(b):
 def autoset(b):
     """AUTO находит сигнал: верная частота, от двух до пяти периодов на экране, сигнал не мельче полутора клеток."""
     # У пологого синуса на двух периодах одно показание гуляет на 0,2% (одно отклонение): это шум, а не ошибка.
-    for line, hz, most in (('sine 1000 900 0', 1000, 0.012), ('square 50000 300', 50_000, 0.003),
+    for line, hz, most in (('sine 1000 900 0', 1000, 0.012), ('square 10 500', 10, 0.003), ('square 50000 300', 50_000, 0.003),
                           ('square 200000 50', 200_000, 0.003), ('square 300000 100', 300_000, 0.003),
                           ('square 300000 900', 300_000, 0.003)):
         b.signal(line)
