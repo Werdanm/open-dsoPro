@@ -1986,6 +1986,8 @@ void App::layoutText() {
         // Точек во всей записи: на ходу сколько поместится, после STOP сколько есть.
         char* p = add(0, top, t.muted);
         if (last_.length && last_.decim() > 1) p = put(p, last_.store == Store::Peak ? "Peak " : "HD ");
+        // Карта яркости занимает большую часть памяти: отсюда и короткая запись.
+        if (mapOn_) p = put(p, tr("Phos ", "Люм "_ru));
         // Память делится на степени двойки, поэтому k = 1024: выходит ровно 16k и 24k.
         const bool kilo = capPoints_ >= 1024;
         if (capPoints_) si(p, kilo ? (capPoints_ + 512) / 1024 : capPoints_, 0, kilo ? "k" : "");

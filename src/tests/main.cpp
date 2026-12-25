@@ -3659,6 +3659,22 @@ static bool says(App& app, const char* word) {
     for (int i = 0; i < app.scene().texts; ++i) if (std::strstr(app.scene().text[i].text, word)) return true;
     return false;
 }
+// Карта люминофора укорачивает запись до 3k, и рядом с размером написано почему. Где яркость считается по самой записи, пометки нет.
+static void phosphorExplainsTheDepth() {
+    for (int lang : {0, 1}) for (bool on : {false, true}) for (int tb : {2, 6, 7}) {
+        App& app = withoutPopup(freshApp("square", true, 8, 8));
+        if (lang) setItem(app, MenuPage::System, MenuItem::Language, 1);
+        if (on) setItem(app, MenuPage::Display, MenuItem::Trace, 1);
+        toTimebase(app, tb);
+        for (bool stopped : {false, true}) {
+            if (stopped) app.press(KeyRun);
+            runFor(app, 700);
+            const bool map = on && tb <= 6;
+            CHECK(app.running() != stopped && says(app, lang ? "Люм "_ru : "Phos ") == map);
+            CHECK(says(app, map ? "3k" : "15k"));
+        }
+    }
+}
 static bool rateIs(App& app, double want, double tolerance = 0.01) {
     const Measurement& m = app.measurement();
     const bool ok = m.periodic && std::fabs(double(m.freqMilliHz) / 1000 / want - 1) < tolerance;
@@ -3967,7 +3983,7 @@ int main(int argc, char** argv) {
         {"pretriggerIsExact", pretriggerIsExact}, {"triggerStaysInMemory", triggerStaysInMemory}, {"autoHoldoffStillTriggers", autoHoldoffStillTriggers},
         {"autoNeverFreezes", autoNeverFreezes}, {"rareEventKeepsItsRecord", rareEventKeepsItsRecord}, {"normalOddsAreKept", normalOddsAreKept},
         {"earlyEventFillsTheScreen", earlyEventFillsTheScreen}, {"earlyEventIsKept", earlyEventIsKept},
-        {"singleFillsTheRecord", singleFillsTheRecord}, {"singleKeepsTheFirstEdge", singleKeepsTheFirstEdge}, {"depthSurvivesTheMode", depthSurvivesTheMode}, {"aliasWarnsEarly", aliasWarnsEarly}, {"textsDoNotOverlap", textsDoNotOverlap}, {"limitOfCountingIsAdmitted", limitOfCountingIsAdmitted}, {"stopKeepsTheCaughtEvent", stopKeepsTheCaughtEvent}, {"phosphorFadesSmoothly", phosphorFadesSmoothly}, {"noRareEventMissed", noRareEventMissed},
+        {"singleFillsTheRecord", singleFillsTheRecord}, {"singleKeepsTheFirstEdge", singleKeepsTheFirstEdge}, {"depthSurvivesTheMode", depthSurvivesTheMode}, {"phosphorExplainsTheDepth", phosphorExplainsTheDepth}, {"aliasWarnsEarly", aliasWarnsEarly}, {"textsDoNotOverlap", textsDoNotOverlap}, {"limitOfCountingIsAdmitted", limitOfCountingIsAdmitted}, {"stopKeepsTheCaughtEvent", stopKeepsTheCaughtEvent}, {"phosphorFadesSmoothly", phosphorFadesSmoothly}, {"noRareEventMissed", noRareEventMissed},
         {"gapsAreReported", gapsAreReported}, {"lostSamplesAreReported", lostSamplesAreReported},
         {"modes", modes}, {"holdoff", holdoff}, {"triggerPointIsStable", triggerPointIsStable},
         {"timebases", timebases}, {"numbers", numbers}, {"frequency", frequency},
