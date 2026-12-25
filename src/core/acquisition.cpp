@@ -54,14 +54,23 @@ void Acquisition::start(const CaptureConfig& c) {
     restartHardware();
 }
 
+uint32_t Acquisition::searchDepth(const CaptureConfig& c) {
+    return c.store != Store::Raw ? storeCapacity(c.store)
+         : c.live ? c.ring - kStopSlack
+                  : c.ring * 3 / 4;                        // остальное: где искать, иначе точку не выбрать
+}
+uint32_t Acquisition::depth(const CaptureConfig& c) {
+    // В ленте, при автонастройке и в Single запись занимает всё, что успело накопиться.
+    if (c.roll || c.pretrigger < 0 || c.mode == TrigMode::Single) return c.store == Store::Raw ? c.ring : storeCapacity(c.store);
+    return std::max(searchDepth(c), c.pre + c.post);
+}
+
 // Делит глубину записи вокруг триггера. Окно важнее процента: на экране не должно быть пустых мест.
 void Acquisition::splitDepth() {
     deepPre_ = cfg_.pre;
     deepPost_ = cfg_.post;
     if (cfg_.pretrigger < 0 || cfg_.roll) return;
-    const uint32_t depth = cfg_.store != Store::Raw ? storeCapacity(cfg_.store)
-                         : cfg_.live ? ringSize_ - kStopSlack
-                                     : ringSize_ * 3 / 4;   // остальное: где искать, иначе точку не выбрать
+    const uint32_t depth = searchDepth(cfg_);
     if (depth < cfg_.pre + cfg_.post) return;
     deepPre_ = std::clamp(depth * uint32_t(cfg_.pretrigger) / 100, cfg_.pre, depth - cfg_.post);
     deepPost_ = depth - deepPre_;

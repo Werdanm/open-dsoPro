@@ -59,18 +59,19 @@ const char* Menu::label(MenuItem i) {
         "Acquire",
         "Mode", "20MSa/s", "Type", "Pulse", "Width", "Noise rej.", "Holdoff", "Pretrigger",
         "Curve", "Trace", "Persistence", "Theme", "Grid", "Reference",
-        "Language", "Zero adjust", "Volts", "Defaults", "Self-test", "Version",
+        "Language", "Zero adjust", "V", "Defaults", "Self-test", "Version",
         "", "No files", "Open", "Delete",
         "PNG", "Raw", "Both", "Cancel"};
     static_assert(sizeof names / sizeof names[0] == size_t(MenuItem::Cancel) + 1);
-    // В строку меню входит 19 знаков вместе со значением и пробелом. Это проверяет тест.
+    // В строку меню входит 16 знаков вместе со значением. Это проверяет тест. Поэтому и «V»:
+    // рядом с ним стоят и напряжение, и поправка.
     static constexpr const char* russian[] = {
         "", "Измерения"_ru, "Триггер"_ru, "Экран"_ru, "Система"_ru, "Файлы"_ru, "Сохранить"_ru,
         "Частота"_ru, "Период"_ru, "Заполнение"_ru, "Vpp", "RMS", "Среднее"_ru, "Максимум"_ru, "Минимум"_ru, "Частота выборки"_ru,
         "Выборка"_ru,
-        "Режим"_ru, "20MSa/s", "Тип"_ru, "Импульс"_ru, "Ширина"_ru, "Фильтр шума"_ru, "Удержание"_ru, "Предзапись"_ru,
+        "Режим"_ru, "20MSa/s", "Тип"_ru, "Импульс"_ru, "Ширина"_ru, "Фильтр"_ru, "Удержание"_ru, "Предзапись"_ru,
         "Линия"_ru, "Луч"_ru, "Затухание"_ru, "Тема"_ru, "Сетка"_ru, "Опорная"_ru,
-        "Language", "Подстройка нуля"_ru, "Вольт"_ru, "Сброс настроек"_ru, "Самопроверка"_ru, "Версия"_ru,
+        "Language", "Подстройка нуля"_ru, "V", "Сброс настроек"_ru, "Самопроверка"_ru, "Версия"_ru,
         "", "Нет файлов"_ru, "Открыть"_ru, "Удалить"_ru,
         "PNG", "Raw", "Оба"_ru, "Отмена"_ru};
     static_assert(sizeof russian == sizeof names);

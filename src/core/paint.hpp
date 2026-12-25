@@ -26,9 +26,14 @@ inline uint16_t blend(uint16_t under, uint16_t over, int alpha) {
     return uint16_t(c | c >> 16);
 }
 
-enum class Font : uint8_t { Small, Big };            // 7×14 и 8×16
-constexpr int fontW(Font f) { return f == Font::Small ? 7 : 8; }
-constexpr int fontH(Font f) { return f == Font::Small ? 14 : 16; }
+// 7×14, 8×16 и 9×18. Почти весь экран набран крупным, остальные там, где он не помещается.
+enum class Font : uint8_t { Small, Medium, Big };
+constexpr int fontW(Font f) { return 7 + int(f); }
+constexpr int fontH(Font f) { return 2 * fontW(f); }
+// Самый крупный шрифт, которым letters знаков входят в width пикселей.
+constexpr Font fontFor(int letters, int width) {
+    return letters * fontW(Font::Big) <= width ? Font::Big : letters * fontW(Font::Medium) <= width ? Font::Medium : Font::Small;
+}
 int textW(const char* s, Font f);
 
 struct TextItem {
@@ -48,6 +53,7 @@ struct Plaque {
     Font font = Font::Big;
     Align align = Align::Center;
     int radius = 3;
+    int pad = 6;                                     // от края до текста, когда он не по центру
 };
 // right: необязательный текст у правого края.
 void drawPlaque(const Plaque& p, const char* text, const char* right = nullptr, uint16_t rightColor = 0);

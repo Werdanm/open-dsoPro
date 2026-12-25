@@ -6,6 +6,13 @@
 #include "core/hal.hpp"
 
 namespace dso {
+namespace {
+// Плашку выравниваем по прописным буквам и цифрам: под строкой в клетке шрифта есть ещё место
+// для хвостов, и по центру клетки текст выглядит поднятым.
+constexpr int kBase[] = {11, 12, 14};                // строка клетки, на которой стоят буквы
+constexpr int kCaps2[] = {16, 19, 22};               // высота прописных, в половинах пикселя
+constexpr int textTop(int h, Font f) { return (2 * h + kCaps2[int(f)] + 2) / 4 - kBase[int(f)]; }
+}  // namespace
 
 const Theme kDark = {
     .bg = rgb(8, 9, 16), .grid = rgb(62, 66, 86), .axis = rgb(98, 104, 132), .frame = rgb(96, 128, 160),
@@ -37,7 +44,7 @@ void textColumn(uint16_t* buf, int y0, int h, int x, const TextItem& t) {
     const int cell = (x - t.x) / w, col = (x - t.x) % w;
     for (int i = 0; i <= cell; ++i) if (!t.text[i]) return;
     const int c = std::min<int>(uint8_t(t.text[cell]), int(sizeof kFontSmall / sizeof kFontSmall[0]) - 1);
-    const uint8_t* g = (t.font == Font::Small ? kFontSmall[c] : kFontBig[c]) + col * (gh / 2);
+    const uint8_t* g = (t.font == Font::Small ? kFontSmall[c] : t.font == Font::Medium ? kFontMedium[c] : kFontBig[c]) + col * (gh / 2);
     for (int r = 0; r < gh; ++r) {
         const int a = r & 1 ? g[r / 2] >> 4 : g[r / 2] & 15;
         const int y = t.y + r - y0;
@@ -48,10 +55,10 @@ void textColumn(uint16_t* buf, int y0, int h, int x, const TextItem& t) {
 void drawPlaque(const Plaque& p, const char* text, const char* right, uint16_t rightColor) {
     uint16_t buf[32];
     const int tw = textW(text, p.font);
-    const int tx = p.align == Align::Center ? p.x + (p.w - tw + 1) / 2 : p.x + 6;
-    const int ty = p.y + (p.h - fontH(p.font)) / 2;
+    const int tx = p.align == Align::Center ? p.x + (p.w - tw + 1) / 2 : p.x + p.pad;
+    const int ty = p.y + textTop(p.h, p.font);
     const TextItem main{int16_t(tx), int16_t(ty), p.font, p.color, text};
-    const TextItem side{int16_t(right ? p.x + p.w - 6 - textW(right, p.font) : 0), int16_t(ty), p.font,
+    const TextItem side{int16_t(right ? p.x + p.w - p.pad - textW(right, p.font) : 0), int16_t(ty), p.font,
                         rightColor, right ? right : ""};
     for (int i = 0; i < p.w; ++i) {
         // По одному пикселю зазора слева и справа, скругление по углам.

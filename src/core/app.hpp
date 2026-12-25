@@ -149,7 +149,9 @@ private:
     const Theme& theme() const { return set_.light ? kLight : kDark; }
     void drawPart(uint32_t part);
     void drawMenuRow(int row);
-    void showCapture(uint32_t period, uint64_t cycles);
+    CaptureConfig captureConfig(const SamplePlan& plan) const;
+    void showPlan(const SamplePlan& plan, const CaptureConfig& c);
+    void showCapture(uint32_t adcPeriod, uint32_t period, uint32_t points);
     void layoutText();
     const char* stateLabel(uint16_t& color) const;
 
@@ -250,7 +252,8 @@ private:
     uint32_t minWidthNs_ = 0;               // условие «короче» невыполнимо, нужна ширина не меньше этой; 0 = всё в порядке
     uint64_t watchAt_ = 0;
     uint32_t capPeriod_ = 0;                // подпись внизу: тактов на выборку АЦП
-    uint64_t capUs_ = 0;                    // и длина всей записи
+    uint32_t capPoints_ = 0;                // и точек во всей записи
+    uint64_t capCycles_ = 0;                // её длина во времени
     uint64_t shotAt_ = 0;                   // когда попросили снимок, 0 = не просили
     bool cpu20_ = false;
     uint32_t livePeriod_ = 0;

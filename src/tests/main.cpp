@@ -1350,6 +1350,8 @@ static void triggerPointInAllStores() {
 static void dwellBrightness() {
     // Меандр 30%: низ ярче верха, фронты бледнее обоих, но видны.
     App& app = freshApp("square");
+    runFor(app, 300);
+    app.press(KeyHalf);                                    // на нижней полке ловился бы шум, и фаза в столбце была бы случайной
     setItem(app, MenuPage::Display, MenuItem::Trace, 1);
     runFor(app, 300);
     app.press(KeyRun);
@@ -1698,7 +1700,7 @@ static void voltsRowFollowsProbe() {
     runFor(app, 200);
     auto row = [] {
         uint32_t h = 0;
-        for (int y = kPlotY + 60; y < kPlotY + 80; ++y) for (int x = 172; x < 320; ++x) h = h * 31 + sim::screen[y * sim::kW + x];
+        for (int y = kPlotY + 60; y < kPlotY + 80; ++y) for (int x = 161; x < 320; ++x) h = h * 31 + sim::screen[y * sim::kW + x];
         return h;
     };
     const uint32_t x1 = row();
@@ -1728,18 +1730,26 @@ static void stopBeforeFirstRecord() {
         app.press(KeyOk);
     }
 }
-// Надписи не вылезают из поля: ни за рамку, ни под открытое меню.
+// Надписи не вылезают из поля: ни за рамку, ни под открытое меню. И не наезжают друг на друга.
 static bool textsFit(const App& app) {
     const Scene& s = app.scene();
-    const int right = app.menu().open() ? 172 : 312;
+    const int right = app.menu().open() ? 161 : 312;
     for (int i = 0; i < s.texts; ++i) {
         const TextItem& t = s.text[i];
+        for (int k = 0; k < i; ++k) {
+            const TextItem& o = s.text[k];
+            if (t.x >= o.x + textW(o.text, o.font) || o.x >= t.x + textW(t.text, t.font) || t.y >= o.y + fontH(o.font) || o.y >= t.y + fontH(t.font)) continue;
+            std::printf("  overlap: %s|%s (%d,%d and %d,%d), menu %d, russian %d\n", o.text, t.text, o.x, o.y, t.x, t.y, int(app.menu().page), gRussian);
+            return false;
+        }
         if (t.x >= 10 && t.x + textW(t.text, t.font) <= right) continue;
         std::printf("  does not fit: x %d, %d letters, menu %d, russian %d: %s\n", t.x, int(std::strlen(t.text)), int(app.menu().page), gRussian, t.text);
         return false;
     }
     return true;
 }
+// Надписи верны только на готовом кадре, а после нажатия он почти всегда ещё рисуется.
+static void drawn(App& app) { for (int i = 0; i < 100'000 && app.drawing(); ++i) app.tick(); }
 static void randomKeysAreSafe() {
     // Случайные нажатия на разных сигналах: прибор не падает, не рисует мимо экрана и оживает.
     uint32_t x = 12345;
@@ -1749,7 +1759,7 @@ static void randomKeysAreSafe() {
         App& app = freshApp(s);
         bool fits = true;
         for (int i = 0; i < 1500; ++i) {
-            if (fits && !app.drawing()) CHECK(fits = textsFit(app));
+            if (fits && i % 8 == 0) { drawn(app); CHECK(fits = textsFit(app)); }
             const Key k = Key(1 + rnd() % 12);
             const uint32_t how = rnd() % 8;
             if (how == 0) app.longPress(k); else app.press(k, how == 1);
@@ -2476,7 +2486,7 @@ static void russianText() {
     CHECK(!gRussian);
 }
 static void menuRowsFit() {
-    // Каждое значение каждого пункта на обоих языках: в строке 19 знаков, между словами хотя бы один пробел.
+    // Каждое значение каждого пункта на обоих языках: в строку входит 16 знаков, зазор между словами даёт сама разметка.
     for (int russian : {0, 1}) {
         App& app = freshApp("sine", true, 12);
         if (russian) { toSystem(app, MenuItem::Language); app.press(KeyRight); while (app.menu().open()) app.press(KeyMenu); }
@@ -2486,8 +2496,8 @@ static void menuRowsFit() {
             char v[24];
             app.menuValue(it, v);
             const size_t n = std::strlen(Menu::label(it)) + std::strlen(v);
-            if (n > 18) std::printf("  row too long, russian %d: %s|%s\n", russian, Menu::label(it), v);
-            CHECK(n <= 18);
+            if (n > 16) std::printf("  row too long, russian %d: %s|%s\n", russian, Menu::label(it), v);
+            CHECK(n <= 16);
             ++rows;
         };
         for (MenuPage page : {MenuPage::Root, MenuPage::Measure, MenuPage::Trigger, MenuPage::Display, MenuPage::System, MenuPage::File, MenuPage::Save}) {
@@ -2535,7 +2545,7 @@ static void russianKeysAreSafe() {
             const Key k = Key(1 + rnd() % 12);
             if (rnd() % 8 == 0) app.longPress(k); else app.press(k);
             if (rnd() % 4 == 0) runFor(app, 1 + rnd() % 12);
-            if (fits && !app.drawing()) CHECK(fits = textsFit(app));
+            if (fits && i % 8 == 0) { drawn(app); CHECK(fits = textsFit(app)); }
         }
     }
     CHECK(sim::offScreen == 0);

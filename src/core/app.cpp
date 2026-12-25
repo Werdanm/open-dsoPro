@@ -16,7 +16,7 @@ constexpr uint64_t kBatteryEvery = 10'000 * kMs;
 constexpr uint64_t kBatteryForget = 30'000 * kMs;   // после такого перерыва прошлый замер в среднее не берём
 constexpr uint64_t kBatteryOld = 300'000 * kMs;     // а после такого число уже не похоже на правду
 constexpr uint64_t kFinestZoom = 2048;      // после STOP не меньше 1/32 отсчёта на пиксель
-constexpr int kMenuX = 172, kMenuW = 320 - kMenuX, kRowH = 20;
+constexpr int kMenuX = 161, kMenuW = 320 - kMenuX, kRowH = 20;
 constexpr int kTopH = 17, kBottomY = 222, kBottomH = 18;
 constexpr int kZeroCode[2] = {32, 224};     // между ними меряем ход ЦАП: края шкалы АЦП не трогаем
 constexpr int kMemX = 130, kMemW = 74;
@@ -160,17 +160,15 @@ int App::hysteresis() const {
     return std::max(own, std::min((meas_.max - meas_.min) / 4, room / 2));
 }
 
-void App::restart() {
-    const SamplePlan plan = this->plan();
-    trigX_ = runTrigX_;
+CaptureConfig App::captureConfig(const SamplePlan& plan) const {
     CaptureConfig c;
     c.period = plan.period;
     c.decim = plan.decim;
     c.store = plan.store;
     c.live = plan.live;
     c.ring = plan.map ? hal::kSmallRing : plan.period == hal::kCpuPeriod ? hal::kCpuRing : hal::kRingSize;
-    c.pre = uint32_t((uint64_t(trigX_) * plan.sppQ16) >> 16) + 4;
-    c.post = uint32_t((uint64_t(kWaveW - trigX_) * plan.sppQ16) >> 16) + 4;
+    c.pre = uint32_t((uint64_t(runTrigX_) * plan.sppQ16) >> 16) + 4;
+    c.post = uint32_t((uint64_t(kWaveW - runTrigX_) * plan.sppQ16) >> 16) + 4;
     c.pretrigger = auto_ == Auto::Off ? set_.pretrigger * 10 : -1;
     c.mode = auto_ != Auto::Off ? TrigMode::Auto : mode_;
     c.roll = mode_ == TrigMode::Auto && tb_ >= kRollFrom && auto_ == Auto::Off;
@@ -180,6 +178,13 @@ void App::restart() {
     c.trigger.hyst = uint8_t(hysteresis());
     c.trigger.cond = set_.cond;
     c.trigger.width = uint32_t(std::max<uint64_t>(1, uint64_t(kWidths[set_.width]) * hal::kCyclesPerUs / 1000 / plan.period));
+    return c;
+}
+
+void App::restart() {
+    const SamplePlan plan = this->plan();
+    const CaptureConfig c = captureConfig(plan);
+    trigX_ = runTrigX_;
     // Самый короткий видимый импульс длится одну выборку, поэтому «короче» начинается с двух.
     const bool blind = auto_ == Auto::Off && !c.roll && set_.type >= TrigType::PulseHigh &&
                        set_.cond == WidthCond::Shorter && c.trigger.width < 2;
@@ -193,22 +198,26 @@ void App::restart() {
         measureBattery();
     }
     acq_.start(c);
-    showCapture(plan.store == Store::Packed ? plan.period * plan.decim : plan.period,
-                uint64_t(!c.roll && acq_.depth() ? acq_.depth() : plan.store == Store::Raw ? c.ring : storeCapacity(plan.store)) * plan.period * plan.decim);
+    showPlan(plan, c);
     fast_ = plan.period < drawSafe_;
     pending_ = startAfterDraw_ = false;
     recLive_ = false;                       // DMA уже пишет поверх прошлой записи
 }
 
+void App::showPlan(const SamplePlan& plan, const CaptureConfig& c) {
+    showCapture(plan.store == Store::Packed ? plan.period * plan.decim : plan.period, plan.period * plan.decim, Acquisition::depth(c));
+}
+
 // Во время работы: сколько поместится. После STOP: сколько записано на самом деле.
-void App::showCapture(uint32_t period, uint64_t cycles) {
-    uint64_t us = cycles / hal::kCyclesPerUs, unit = 1;
-    while (us / unit >= 100) unit *= 10;                  // двух цифр достаточно
-    us = (us + unit / 2) / unit * unit;
-    if (period == capPeriod_ && us == capUs_) return;
-    capPeriod_ = period;
-    capUs_ = us;
-    dirty_ |= PTrigger;
+// adcPeriod: тактов на выборку АЦП, period: на точку записи.
+void App::showCapture(uint32_t adcPeriod, uint32_t period, uint32_t points) {
+    capCycles_ = uint64_t(points) * period;
+    if (adcPeriod != capPeriod_) { capPeriod_ = adcPeriod; dirty_ |= PTrigger; }
+    if (points != capPoints_) {
+        capPoints_ = points;
+        textDirty_ = true;
+        if (!running_) fieldDirty_ = true;                // на ходу startDrawing узнаёт число раньше захвата
+    }
 }
 
 void App::run() {
@@ -241,14 +250,14 @@ void App::stop() {
         return;
     }
     stopping_ = true;
-    stopAt_ = hal::now() + std::max(windowCycles(tb_), capUs_ * hal::kCyclesPerUs) + 300 * kMs;   // дописывается вся запись, а не только экран
+    stopAt_ = hal::now() + std::max(windowCycles(tb_), capCycles_) + 300 * kMs;   // дописывается вся запись, а не только экран
 }
 
 void App::held() {
     acq_.stop();
     running_ = stopping_ = pending_ = startAfterDraw_ = false;
     recLive_ = true;
-    if (last_.length) showCapture(last_.basePeriod ? last_.basePeriod : last_.period, uint64_t(last_.length) * last_.period);
+    if (last_.length) showCapture(last_.basePeriod ? last_.basePeriod : last_.period, last_.period, last_.length);
     dirty_ |= PState | PMemory;
 }
 
@@ -1189,7 +1198,7 @@ void App::openFile(uint32_t key) {
     groundPx_ = c.groundPx;
     levelUv_ = c.levelUv;
     trigX_ = clampPan(c.trigX);
-    showCapture(last_.basePeriod, uint64_t(last_.length) * last_.period);
+    showCapture(last_.basePeriod, last_.period, last_.length);
     menu_.go(MenuPage::Closed);
     rebuild();
     redrawAll();
@@ -1388,6 +1397,7 @@ void App::report(remote::Text& t) const {
 }
 
 void App::startDrawing() {
+    if (running_) { const SamplePlan p = plan(); showPlan(p, captureConfig(p)); }
     // Цифры обновляем четыре раза в секунду, иначе последний знак не прочитать.
     const uint64_t t = hal::now();
     if (textDirty_ || t - lastRead_ > 250 * kMs) { lastRead_ = t; textDirty_ = false; layoutText(); }
@@ -1479,30 +1489,24 @@ void App::drawPart(uint32_t part) {
         case PMode:
             solid(0, 60, mode_ == TrigMode::Auto ? "AUTO" : mode_ == TrigMode::Normal ? "NORMAL" : "SINGLE", false);
             break;
-        case PProbe: solid(62, 36, x10_ ? "X10" : "X1", false); break;
-        case PCoupling: solid(100, 28, ac_ ? "AC" : "DC", false); break;
+        case PProbe: solid(62, 31, x10_ ? "X10" : "X1", false); break;
+        case PCoupling: solid(95, 22, ac_ ? "AC" : "DC", false); break;
         case PTrigger: {
             static constexpr const char* kIcon[] = {"\x01 ", "\x02 ", "\x01\x02 ", "\x03 ", "\x04 "};
             si(put(b, kIcon[int(set_.type)]), levelUv_, -6, "V");
             const bool pulse = set_.type >= TrigType::PulseHigh;
             if (pulse) si(put(r, set_.cond == WidthCond::Shorter ? "<" : ">"), kWidths[set_.width], -9, "s");
-            // Импульсному триггеру нужна ещё и ширина, поэтому подпись захвата рядом с ним короче.
-            constexpr int kX = 130;
-            const int w = pulse ? 114 : 84;
+            // Импульсному триггеру нужна ещё и ширина: если с ней не входит, шрифт мельче.
+            constexpr int kX = 119, kW = 114, kRateX = kX + kW + 2;
+            const Font font = pulse ? fontFor((textW(b, Font::Small) + textW(r, Font::Small)) / fontW(Font::Small), kW - 16) : Font::Big;
             const bool on = focus_ == Focus::Level;
             const uint16_t fill = on ? t.focus : t.plaque, color = on ? t.focusText : t.plaqueText;
-            drawPlaque({.x = kX, .y = kBottomY, .w = w, .h = kBottomH, .outside = t.bar, .fill = fill, .color = color,
-                        .border = fill, .font = pulse ? Font::Small : Font::Big,
+            drawPlaque({.x = kX, .y = kBottomY, .w = kW, .h = kBottomH, .outside = t.bar, .fill = fill, .color = color,
+                        .border = fill, .font = font,
                         .align = pulse ? Align::Left : Align::Center}, b, pulse ? r : nullptr, color);
-            char* e = b;
-            *e = 0;
-            if (capPeriod_) {
-                e = put(si(e, hal::kCpuHz / capPeriod_, 0, pulse ? "" : "Sa/s"), " ");
-                si(e, int64_t(capUs_), -6, "s");
-            }
-            const int x = kX + w;                          // без зазора: в нём остался бы след старой подписи
-            drawPlaque({.x = x, .y = kBottomY, .w = 320 - x, .h = kBottomH, .outside = t.bar, .fill = t.bar,
-                        .color = t.muted, .border = t.bar, .font = Font::Small}, b);
+            b[0] = 0;
+            if (capPeriod_) si(b, hal::kCpuHz / capPeriod_, 0, "Sa/s");
+            solid(kRateX, 320 - kRateX, b, false);
             break;
         }
         default: drawMenuRow(std::countr_zero(part) - std::countr_zero(uint32_t(PMenu0))); break;
@@ -1598,11 +1602,10 @@ void App::drawMenuRow(int row) {
     if (!menu_.open()) return;
     const Theme& t = theme();
     Plaque p{.x = kMenuX, .y = kPlotY + row * kRowH, .w = kMenuW, .h = row == Menu::kRows - 1 ? kRowH + 2 : kRowH,
-             .outside = t.bar, .fill = t.bar, .color = t.text, .border = t.bar, .font = Font::Small, .align = Align::Left};
+             .outside = t.bar, .fill = t.bar, .color = t.text, .border = t.bar, .align = Align::Left, .pad = 4};
     if (row == 0) {
         p.fill = p.border = t.plaque;
         p.color = t.plaqueText;
-        p.font = Font::Big;
         char b[24], *e = put(b, menu_.title()), r[16];
         r[0] = 0;
         if (menu_.page == MenuPage::Files) si(r, int64_t(freeKb_) * 1000, 0, "B");
@@ -1624,7 +1627,7 @@ void App::drawMenuRow(int row) {
 void App::layoutText() {
     const Theme& t = theme();
     int n = 0;
-    auto add = [&](int x, int y, uint16_t color, Font f = Font::Small) -> char* {
+    auto add = [&](int x, int y, uint16_t color, Font f = Font::Big) -> char* {
         if (n == kTexts) --n;
         items_[n] = {int16_t(x), int16_t(y), f, color, pool_[n]};
         pool_[n][0] = 0;
@@ -1633,14 +1636,17 @@ void App::layoutText() {
     const char* const name[kMeasureCount] = {tr("Freq", "Част"_ru), tr("Per", "Пер"_ru), tr("Duty", "Зап"_ru), "Vpp", "Rms",
                                              tr("Avg", "Сред"_ru), tr("Max", "Макс"_ru), tr("Min", "Мин"_ru), tr("Rate", "Выб"_ru)};
     const bool narrow = menu_.open();
+    constexpr int kW = fontW(Font::Big), kStep = fontH(Font::Big) + 1;
+    constexpr int kName = 4 * kW + 4, kValue = 9 * kW;     // подпись и самое длинное значение
+    const int right = narrow ? kMenuX - 5 : 306;
     int shown = 0;
     for (int i = 0; i < kMeasureCount; ++i) {
         if (!(set_.measures >> i & 1)) continue;
-        const int x = narrow || shown % 2 == 0 ? kFieldX + 6 : 212;
-        const int y = kFieldY + 5 + (narrow ? shown : shown / 2) * 15;
+        const int x = narrow || shown % 2 == 0 ? kFieldX + 6 : 312 - kName - kValue;
+        const int y = kFieldY + 5 + (narrow ? shown : shown / 2) * kStep;
         ++shown;
         put(add(x, y, t.muted), name[i]);
-        char* v = add(x + 35, y, t.text);
+        char* v = add(x + kName, y, t.text);
         const bool cyclic = i <= 2;
         // В Peak от выборок остались только крайние значения, среднее по ним приблизительное.
         if (last_.store == Store::Peak && (1 << i & (MRms | MAvg))) v = put(v, "~");
@@ -1662,45 +1668,52 @@ void App::layoutText() {
             case MRate: si(v, hal::kCpuHz / last_.basePeriod, 0, "Sa/s"); break;
         }
     }
-    const int low = kFieldY + kWaveH - 18;
+    // Внизу слева курсоры, справа сведения о записи. Рядом с меню вместе они не помещаются:
+    // остаются курсоры и предупреждения, обычные сведения ждут, пока меню закроют.
+    const int low = kFieldY + kWaveH - kStep - 1;
+    const bool tight = narrow && cursors_;
     if (cursors_) {
+        const Font f = tight ? Font::Medium : Font::Big;
         const int64_t ps = int64_t(std::abs(curX_[1] - curX_[0])) * kTimebaseNs[tb_] * 1000 / kDivX;
         const int64_t uv = int64_t(std::abs(curY_[0] - curY_[1])) * uvPerDiv() / kDivY;
-        si(put(add(kFieldX + 6, low - 15, t.cursor), "\x05t "), ps, -12, "s", true);
-        si(put(add(kFieldX + 6, low, t.cursor), "\x05V "), uv, -6, "V", true);
-        if (ps && !narrow) si(put(add(kFieldX + 90, low - 15, t.cursor), "1/\x05t "), 1'000'000'000'000'000'000 / ps, -6, "Hz", true);
+        si(put(add(kFieldX + 6, low - kStep, t.cursor, f), "\x05t "), ps, -12, "s", true);
+        si(put(add(kFieldX + 6, low, t.cursor, f), "\x05V "), uv, -6, "V", true);
+        if (ps && !narrow) si(put(add(kFieldX + 6 + 10 * kW, low - kStep, t.cursor), "1/\x05t "), 1'000'000'000'000'000'000 / ps, -6, "Hz", true);
     }
-    if (last_.lost) put(add(narrow ? kFieldX + 90 : 248, low, t.bad), tr("DATA LOST", "ПОТЕРИ"_ru));
-    else if (meas_.valid && (meas_.min == 0 || meas_.max == 255)) {
-        const char* const clip = tr("CLIP", "ЗАШКАЛ"_ru);
-        put(add((narrow ? kFieldX + 146 : 304) - textW(clip, Font::Small), low, t.bad), clip);
+    auto toRight = [&] { items_[n - 1].x = int16_t(right - textW(items_[n - 1].text, items_[n - 1].font)); };
+    const char* const bad = last_.lost ? tr("DATA LOST", "ПОТЕРИ"_ru)
+                          : meas_.valid && (meas_.min == 0 || meas_.max == 255) ? tr("CLIP", "ЗАШКАЛ"_ru) : nullptr;
+    if (bad) {
+        put(add(0, low, t.bad, tight ? Font::Small : Font::Big), bad);
+        toRight();
+    } else if (!tight) {
+        // Точек во всей записи: на ходу сколько поместится, после STOP сколько есть.
+        char* p = add(0, low, t.muted);
+        if (last_.length && last_.decim() > 1) p = put(p, last_.store == Store::Peak ? "Peak " : "HD ");
+        if (capPoints_) si(p, capPoints_, 0, "");
+        toRight();
     }
-    else if (last_.length && last_.decim() > 1) {
-        char* p = put(add(narrow ? kFieldX + 90 : 206, low, t.muted), last_.store == Store::Peak ? "Peak " : "HD ");
-        si(p, hal::kCpuHz / last_.basePeriod, 0, "Sa/s");
-    }
-    if (averaged() > 1) {                                 // сколько кадров уже накоплено
-        char* const s = add(0, low - 15, t.muted);
-        char* e = si(put(s, tr("Avg ", "Усредн. "_ru)), averaged(), 0, "");
+    if (averaged() > 1 && !tight) {                       // сколько кадров уже накоплено
+        char* e = si(put(add(0, low - kStep, t.muted), tr("Avg ", "Сред "_ru)), averaged(), 0, "");
         if (averaged() < kAverages[set_.average]) si(put(e, "/"), kAverages[set_.average], 0, "");
-        items_[n - 1].x = int16_t((narrow ? kFieldX + 146 : 304) - textW(s, Font::Small));
+        toRight();
     }
     if (watchShown_ == kBlind && minWidthNs_) {
-        char* const s = add(0, kFieldY + 148, t.bad, Font::Big);
+        char* const s = add(0, kFieldY + 143, t.bad, Font::Medium);
         si(put(s, narrow ? tr("MIN WIDTH ", "МИН. ШИРИНА "_ru) : tr("WIDTH TOO LOW! MIN ", "ШИРИНА МАЛА! МИН. "_ru)), minWidthNs_, -9, "s");
-        items_[n - 1].x = int16_t(std::max(kFieldX + 2, kFieldX + (fieldEnd() - kFieldX - textW(s, Font::Big)) / 2));
+        items_[n - 1].x = int16_t(std::max(kFieldX + 2, kFieldX + (fieldEnd() - kFieldX - textW(s, Font::Medium)) / 2));
     }
     if (watchShown_ >= 0) {
         const bool all = watchShown_ == 100;
-        char* const s = add(0, kFieldY + 148, all ? t.run : t.bad, Font::Big);
+        char* const s = add(0, kFieldY + 143, all ? t.run : t.bad, Font::Medium);
         char* const e = put(si(put(s, all ? tr("WATCHING ", "ВИЖУ "_ru) : narrow ? tr("MISS! SEES ", "ПРОПУСКИ! ВИЖУ "_ru) : tr("CAN MISS! WATCHING ", "ПРОПУСКИ! ВИЖУ "_ru)), watchShown_, 0, ""), "%");
         // Цена непрерывного поиска: частота выборки может быть ниже обычной для этой развёртки.
         if (all && !narrow) si(put(e, ", "), hal::kCpuHz / plan().period, 0, "Sa/s");
-        items_[n - 1].x = int16_t(std::max(kFieldX + 2, kFieldX + (fieldEnd() - kFieldX - textW(s, Font::Big)) / 2));
+        items_[n - 1].x = int16_t(std::max(kFieldX + 2, kFieldX + (fieldEnd() - kFieldX - textW(s, Font::Medium)) / 2));
     }
     if (toast_) {
-        const int w = textW(toast_, Font::Small);
-        add(std::max(kFieldX + 2, (fieldEnd() - w) / 2), kFieldY + 130, t.focus);
+        const Font f = fontFor(textW(toast_, Font::Small) / fontW(Font::Small), fieldEnd() - kFieldX - 12);
+        add(std::max(kFieldX + 2, (fieldEnd() - textW(toast_, f)) / 2), kFieldY + 122, t.focus, f);
         items_[n - 1].text = toast_;                      // без копии: сообщение длиннее обычной надписи
     }
     scene_.text = items_;

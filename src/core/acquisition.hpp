@@ -60,7 +60,8 @@ public:
     State poll();
     State state() const { return state_; }
     const Record& record() const { return rec_; }
-    uint32_t depth() const { return cfg_.pretrigger < 0 || cfg_.mode == TrigMode::Single ? 0 : deepPre_ + deepPost_; }   // точек в полной записи, 0 = сколько выйдет
+    // Точек в полной записи. Известно до запуска: экран показывает их, не прерывая уже начатый поиск.
+    static uint32_t depth(const CaptureConfig& c);
     const Stats& stats() const { return stats_; }
 
     // Какую долю времени прибор действительно ищет событие. Остальное уходит на просмотр
@@ -74,6 +75,7 @@ public:
     static constexpr uint32_t kWarmup = 8;      // конвейер АЦП: первые отсчёты старые
     // Raw без пауз: DMA пишет, пока процессор дойдёт до остановки, и затирает начало кольца. На 15 млн/с это 68 мкс.
     static constexpr uint32_t kStopSlack = 1024;
+    static uint32_t searchDepth(const CaptureConfig& c);
 
 private:
     void restartHardware();

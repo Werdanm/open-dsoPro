@@ -42,23 +42,24 @@ def build(path, size, w, h, base):
         g = []
         for x in range(w):
             for y in range(0, h, 2):
-                hi = lambda v: min(15, (v + 8) // 17)
+                # Восемь ступеней, а не шестнадцать: глаз не отличит, а снимок экрана укладывается в палитру PNG.
+                hi = lambda v: min(15, (v + 16) // 34 * 2)
                 g.append(hi(px[x, y]) | hi(px[x, y + 1]) << 4)
         out.append((g, im))
     return out
 
 
-FONTS = [("Small", 1, 11, 7, 14, 11), ("Big", 2, 13, 8, 16, 12)]
+FONTS = [("Small", 1, 11, 7, 14, 11), ("Medium", 2, 13, 8, 16, 12), ("Big", 2, 15, 9, 18, 14)]
 lines = ["// Создано tools/make_font.py из JetBrains Mono. Лицензия: OFL.txt рядом.",
          "#pragma once", "#include <cstdint>", "", "namespace dso {", ""]
-sheet = Image.new("L", (256, 2 * 7 * 18), 0)
+sheet = Image.new("L", (32 * 9, len(FONTS) * 7 * 18), 0)
 for n, (name, arg, size, w, h, base) in enumerate(FONTS):
     glyphs = build(sys.argv[arg], size, w, h, base)
     lines.append(f"inline constexpr uint8_t kFont{name}[{COUNT}][{w * h // 2}] = {{")
     lines += ["    {" + ",".join(map(str, g)) + "}," for g, _ in glyphs]
     lines += ["};", ""]
     for i, (_, im) in enumerate(glyphs):
-        sheet.paste(im, (i % 32 * 8, (n * 7 + i // 32) * 18))
+        sheet.paste(im, (i % 32 * 9, (n * 7 + i // 32) * 18))
 lines += ["}  // namespace dso", ""]
 open("src/core/font/font_data.hpp", "w", encoding="utf-8", newline="\n").write("\n".join(lines))
 if len(sys.argv) > 3:
