@@ -97,6 +97,7 @@ private:
     SamplePlan plan() const;
     bool measureDue() const;
     void autosetStep();
+    bool autosetRange();
     void zeroStep();
     void zeroProbe();                       // выставить ЦАП или ступень для следующего замера
     void measured();                        // цифры обновились
@@ -256,7 +257,10 @@ private:
 
     Auto auto_ = Auto::Off;
     int64_t autoPpUv_ = 0;
-    int autoLo_ = 0, autoHi_ = 0;
+    int autoLo_ = 0, autoHi_ = 0;           // размах, по которому настраиваемся
+    int autoMin_ = 0, autoMax_ = 0;         // и вместе с редкими выбросами
+    bool autoAll_ = false;                  // выбросы и есть сигнал
+    bool autoBack_ = false;                 // автонастройка уже отступала к более грубому пределу
     // Подстройка нуля: шаги 0 и 1 ищут код ЦАП для двух кодов АЦП, шаги 2..6 меряют ноль ступеней.
     int zeroAt_ = 0, dacLo_ = 0, dacHi_ = 0, dacFound_[2] = {};
     Calibration newCal_;

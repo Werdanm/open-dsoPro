@@ -512,6 +512,69 @@ static void runFor(App& app, double ms) {
     const uint64_t end = hal::now() + uint64_t(ms * 120'000);
     while (hal::now() < end) app.tick();
 }
+// Узкие импульсы и малый размах. Шум и сдвиг нуля в несколько кодов бывают и на плате, а на 10 В/дел,
+// с которых начинается AUTO, это десятки процентов сигнала.
+static void autosetFindsPulses() {
+    struct Case { double freq, duty, volts, base; };
+    for (const Case& k : {Case{200'000, 0.05, 2.5, 0}, Case{330'000, 0.1, 2.5, 0}, Case{500'000, 0.9, 2.5, 0}, Case{150'000, 0.02, 2.5, -2.5},
+                          Case{270'000, 0.5, 2.5, -1.25}, Case{100'000, 0.05, 1, 0}, Case{500'000, 0.1, 1, 0}, Case{50'000, 0.05, 0.3, 0},
+                          Case{200'000, 0.5, 0.1, 0}, Case{1000, 0.5, 0.1, 0}, Case{50, 0.01, 2.5, 0}})
+        for (int spoiled = 0; spoiled < 3; ++spoiled) {   // чистый вход, шум, сдвиг нуля
+            App& app = freshApp(nullptr, true, 8, 8);
+            const double f = k.freq * 1.000123;           // не кратно частоте выборки
+            sim::setSignal([=](double t) {                // фронты с постоянной времени 70 нс, как измерено на плате
+                const double period = 1 / f, on = k.duty * period, x = (t * f + 0.37 - std::floor(t * f + 0.37)) * period;
+                const double a = std::exp(-on / 70e-9), b = std::exp(-(period - on) / 70e-9);
+                const double top = (1 - a) / (1 - a * b);
+                return k.base + k.volts * (x < on ? 1 - (1 - top * b) * std::exp(-x / 70e-9) : top * std::exp(-(x - on) / 70e-9));
+            });
+            if (spoiled == 1) sim::noiseCodes = 2;
+            if (spoiled == 2) for (int i = 0; i < 5; ++i) sim::gainOffset[i] = i % 2 ? 6 : -6;
+            runFor(app, 50);
+            app.press(KeyAuto);
+            runFor(app, k.freq < 1000 ? 2000 : 1200);
+            const int before = failures;
+            const Measurement& m = app.measurement();
+            const double periods = double(kTimebaseNs[app.timebase()]) * 1e-8 * f;
+            const double divs = double(m.max - m.min) * kUvPerCode[kRanges[app.range()].gain] / kRanges[app.range()].uvPerDiv;
+            CHECK(m.periodic && std::fabs(double(m.freqMilliHz) / 1000 / f - 1) < 0.01);
+            CHECK(periods > 1.99 && periods < 5.01);
+            CHECK(m.min > 0 && m.max < 255 && divs > 1.4 && divs < 7.5);
+            CHECK(app.acquisition().record().triggered);
+            if (failures != before)
+                std::printf("  %.0f Hz, duty %.2f, %.1f V from %.2f, spoiled %d: %.1f periods, %.1f div, f %.0f\n", k.freq, k.duty, k.volts, k.base,
+                            spoiled, periods, divs, double(m.freqMilliHz) / 1000);
+        }
+}
+// Помеха в 1 мкс поверх сигнала не должна решать за него. А когда кроме редких импульсов ничего нет, сигнал они и есть.
+static void autosetIgnoresSpikes() {
+    const auto frac = [](double x) { return x - std::floor(x); };
+    int good = 0, total = 0;
+    for (double f : {1000.123, 200'024.6})
+        for (double spike : {0.8, 3.0, 6.0})
+            for (int k = 0; k < 6; ++k) {
+                App& app = freshApp(nullptr, true, 8, 8);
+                const double every = k % 2 ? 0.05 : 0.02, at = k * 0.157;
+                sim::setSignal([=](double t) { return (frac(t * f + at) < 0.5) + (frac(t / every + at) * every < 1e-6 ? spike : 0); });
+                app.press(KeyAuto);
+                runFor(app, 1000);
+                const double periods = double(kTimebaseNs[app.timebase()]) * 1e-8 * f;
+                good += periods > 1.99 && periods < 5.01 && app.range() >= 3 && app.levelUv() > 200'000 && app.levelUv() < 800'000;
+                ++total;
+            }
+    std::printf("  spikes: %d of %d\n", good, total);
+    CHECK(good * 10 >= total * 8);                        // выброс, попавший прямо в кадр, ещё может сбить развёртку
+    App& app = freshApp(nullptr, true, 8, 8);
+    sim::setSignal([=](double t) { return frac(t * 50) * 0.02 < 2e-6 ? 2.5 : 0.0; });
+    app.press(KeyAuto);
+    runFor(app, 2500);
+    CHECK(app.measurement().periodic && app.levelUv() > 800'000 && app.levelUv() < 1'700'000);
+    CHECK(kRanges[app.range()].uvPerDiv == 1'000'000);
+    sim::setSignal([](double) { return 1.0; });           // без периода AUTO тоже заканчивается, и не на краю шкалы
+    app.press(KeyAuto);
+    runFor(app, 2000);
+    CHECK(kTimebaseNs[app.timebase()] == 1'000'000 && kRanges[app.range()].uvPerDiv == 500'000);
+}
 static int filled(const App& app) {
     int n = 0;
     for (const Column& c : app.view().col) n += c.lo <= c.hi;
@@ -2959,7 +3022,7 @@ int main(int argc, char** argv) {
         {"gapsAreReported", gapsAreReported}, {"lostSamplesAreReported", lostSamplesAreReported},
         {"modes", modes}, {"holdoff", holdoff}, {"triggerPointIsStable", triggerPointIsStable},
         {"timebases", timebases}, {"numbers", numbers}, {"frequency", frequency},
-        {"autosetFindsSignals", autosetFindsSignals},
+        {"autosetFindsSignals", autosetFindsSignals}, {"autosetFindsPulses", autosetFindsPulses}, {"autosetIgnoresSpikes", autosetIgnoresSpikes},
         {"screenNormal", screenNormal}, {"screenPeak", screenPeak}, {"screenHd", screenHd},
         {"longRecord", longRecord}, {"slowRoll", slowRoll}, {"rollKeepsPulses", rollKeepsPulses}, {"peakCatchesShortPulses", peakCatchesShortPulses},
         {"hdReducesNoise", hdReducesNoise}, {"triggerPointInAllStores", triggerPointInAllStores},

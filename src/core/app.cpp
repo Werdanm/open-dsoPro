@@ -142,8 +142,10 @@ SamplePlan App::plan() const {
     // времени, поэтому через DMA он берёт не больше 10. И Normal с Single тоже, если за 15 поиск не успевает.
     const bool calm = set_.type >= TrigType::PulseHigh || (waits && livePeriod_ != hal::kFastDmaPeriod);
     const uint32_t least = calm ? kCalmPeriod : 0;
+    // Размах на медленной развёртке ищем в Peak: он не теряет импульсы короче точки записи.
+    const Acquire acquire = usual ? set_.acquire : auto_ == Auto::Slow ? Acquire::Peak : Acquire::Normal;
     return planTimebase(auto_ == Auto::Zero ? 11 : tb_,
-                        {std::max(minPeriod_, least), packFrom_, usual ? set_.acquire : Acquire::Normal, usual && set_.phosphor,
+                        {std::max(minPeriod_, least), packFrom_, acquire, usual && set_.phosphor,
                          cpu20_ && (!waits || set_.fast20), waits, livePeriod_ ? std::max(livePeriod_, least) : 0,
                          usual && set_.type < TrigType::PulseHigh});   // разбор каждого фронта на частом сигнале отстал бы от DMA
 }
@@ -370,31 +372,64 @@ void App::onRecord() {
     else restart();
 }
 
+static constexpr int kAutoFast = 6;                       // 20 мкс/дел: здесь ещё возможны 20 млн выборок/с
+
+// Размах записи без редких крайних значений: rare точек сверху и столько же снизу не в счёт.
+static void usualSwing(const Record& r, uint32_t rare, int& lo, int& hi) {
+    for (int side = 0; side < 2; ++side) {
+        uint16_t count[256] = {};                         // точек в записи не больше 24576
+        for (uint32_t i = 0; i < r.length; ++i) {
+            if (i % 1024 == 0) hal::spent(1024 * 20);
+            int p, q;
+            r.span(i, p, q);
+            ++count[side ? q / 16 : p / 16];
+        }
+        uint32_t seen = 0;
+        int c = side ? 255 : 0;
+        while (c != (side ? 0 : 255) && (seen += count[c]) <= rare) c += side ? -1 : 1;
+        (side ? hi : lo) = c;
+    }
+}
+
 // Автонастройка. Время перебираем от быстрых развёрток к медленным: так сигнал выше
 // половины частоты выборки не притворится низкочастотным.
 void App::autosetStep() {
     if (auto_ == Auto::Fast) {
         // Размах смотрим на двух скоростях: сигнал, кратный частоте выборки, выглядит на ней
-        // постоянным напряжением, а медленный не успевает показать оба пика на быстрой.
+        // постоянным напряжением, а быстрый захват слишком короток, чтобы застать редкий импульс.
         const Measurement all = measure(last_, 0, last_.length);
-        autoLo_ = all.min;
-        autoHi_ = all.max;
+        autoMin_ = all.min;
+        autoMax_ = all.max;
+        // Частый сигнал достаёт до своих пиков в каждой четверти записи (50 мкс), случайный выброс нет.
+        autoLo_ = 0;
+        autoHi_ = 255;
+        for (int64_t i = 0; i < 4; ++i) {
+            const Measurement part = measure(last_, last_.length * i / 4, last_.length * (i + 1) / 4, nullptr, false);
+            autoLo_ = std::max<int>(autoLo_, part.min);
+            autoHi_ = std::min<int>(autoHi_, part.max);
+        }
         auto_ = Auto::Slow;
-        tb_ = 11;
+        tb_ = 14;
     } else if (auto_ == Auto::Slow) {
         const Measurement all = measure(last_, 0, last_.length);
-        const int lo = std::min<int>(autoLo_, all.min), hi = std::max<int>(autoHi_, all.max);
-        const int g = zeroCode();
-        const int64_t uv = int64_t(std::max({1, hi - g, g - lo})) * uvPerCode();
-        autoPpUv_ = int64_t(hi - lo) * uvPerCode();
-        range_ = 0;
-        for (int i = 0; i < kRangeCount; ++i)
-            if (uv / uvPerCode(kRanges[i].gain) <= 115 && uv * kDivY / uvPerDiv(i) <= 85) range_ = i;
-        auto_ = Auto::Time;
-        tb_ = 0;
+        autoMin_ = std::min<int>(autoMin_, all.min);
+        autoMax_ = std::max<int>(autoMax_, all.max);
+        // Редкий выброс помехи не должен решать за сам сигнал: ни предел, ни уровень.
+        int lo, hi;
+        usualSwing(last_, last_.length / 500, lo, hi);
+        autoLo_ = autoAll_ ? autoMin_ : std::min(autoLo_, lo);
+        autoHi_ = autoAll_ ? autoMax_ : std::max(autoHi_, hi);
+        bool moved = autosetRange();
+        if (const int usual = autoHi_ - autoLo_; !moved && !autoAll_ && usual < 16 && autoMax_ - autoMin_ > 2 * usual + 8) {
+            // Без выбросов остался один шум: значит, они и есть сигнал. Начинаем заново, уже с ними.
+            autoAll_ = moved = true;
+            autoBack_ = false;
+            range_ = 0;
+        }
         applyFrontEnd();
+        auto_ = moved ? Auto::Fast : Auto::Time;
+        tb_ = moved ? kAutoFast : 0;
     } else {
-        levelUv_ = int64_t((meas_.min + meas_.max) / 2 - zeroCode()) * uvPerCode();
         const uint64_t window = uint64_t(kTimebaseNs[tb_]) * kDivsX;
         // Шум на пологом участке медленного сигнала тоже «периодичен»: сверяем размах.
         const bool full = int64_t(meas_.max - meas_.min) * uvPerCode() * 2 >= autoPpUv_;
@@ -408,6 +443,29 @@ void App::autosetStep() {
         if (auto_ == Auto::Off) dirty_ |= PBars;
     }
     restart();
+}
+
+// Предел по размаху autoLo_...autoHi_. На 10 В/дел сигнал 2,5 В занимает всего 14 кодов, и шум или сдвиг нуля
+// в пару кодов меняют выбор. Поэтому на каждой новой ступени размах меряем заново: true значит «ступень сменилась».
+bool App::autosetRange() {
+    const int g = zeroCode(), was = range_;
+    const int64_t uv = int64_t(std::max({1, autoHi_ - g, g - autoLo_})) * uvPerCode();
+    int best = 0;
+    if (autoLo_ <= 0 || autoHi_ >= 255) {                 // обрезано: настоящий размах отсюда не виден
+        best = was;
+        while (best > 0 && kRanges[best].gain == kRanges[was].gain) --best;
+    } else {
+        for (int i = 0; i < kRangeCount; ++i)
+            if (uv / uvPerCode(kRanges[i].gain) <= 115 && uv * kDivY / uvPerDiv(i) <= 85) best = i;
+    }
+    // Один раз отступив к грубому пределу, к точному не возвращаемся: иначе на границе ходили бы по кругу.
+    if (best < was) autoBack_ = true;
+    else if (autoBack_) best = was;
+    autoPpUv_ = int64_t(autoHi_ - autoLo_) * uvPerCode();
+    // С уровнем посередине размаха узкий импульс попадает на экран по триггеру, а не случайно.
+    levelUv_ = int64_t((autoLo_ + autoHi_) / 2 - g) * uvPerCode();
+    range_ = best;
+    return kRanges[best].gain != kRanges[was].gain;
 }
 
 // Подстройка нуля: вход замкнут или отключён. Сначала, как сток, меряем характеристику ЦАП,
@@ -531,7 +589,8 @@ void App::press(Key k, bool repeat) {
             set_.type = TrigType::Rise;
             range_ = groundPx_ = 0;
             runTrigX_ = kWaveW / 2;
-            tb_ = 8;                                      // 10 млн выборок/с
+            autoBack_ = autoAll_ = false;
+            tb_ = kAutoFast;
             run();
             break;
         case KeyOk:
