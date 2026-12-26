@@ -390,6 +390,7 @@ class Board:
         saved[6] = self.pc & ~1
         low = (sp - 32) & ~7
         self.uc.mem_write(low, struct.pack('<8I', *saved))
+        uc.reg_write(UC_ARM_REG_XPSR, saved[7] & ~0x0600FC00)        # прервали посреди IT-блока: обработчик выполняется без условий
         uc.reg_write(UC_ARM_REG_SP, low)
         uc.reg_write(UC_ARM_REG_LR, 0xFFFFFFF9 if fault else PAD | 1)
         handler = struct.unpack('<I', uc.mem_read(FLASH + number * 4, 4))[0]

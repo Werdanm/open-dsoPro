@@ -409,7 +409,8 @@ void App::showCapture(uint32_t adcPeriod, uint32_t period, uint32_t points) {
     if (adcPeriod != capPeriod_) { capPeriod_ = adcPeriod; dirty_ |= PTrigger; }
     if (points != capPoints_) {
         capPoints_ = points;
-        textDirty_ = true;
+        dirty_ |= PTrigger;
+        textDirty_ = true;                                // вместе с числом меняется и название режима наверху
         if (!running_) fieldDirty_ = true;                // на ходу startDrawing узнаёт число раньше захвата
     }
 }
@@ -1791,7 +1792,7 @@ bool App::drawNext() {
 
 void App::drawPart(uint32_t part) {
     const Theme& t = theme();
-    char b[32], r[16];
+    char b[32];
     auto outlined = [&](int x, int w, const char* text, uint16_t color, bool active) {
         drawPlaque({.x = x, .y = 0, .w = w, .h = kTopH, .outside = t.bar, .fill = active ? t.focus : t.bar,
                     .color = active ? t.focusText : color, .border = active ? t.focus : color}, text);
@@ -1824,17 +1825,23 @@ void App::drawPart(uint32_t part) {
         case PProbe: solid(62, 31, x10_ ? "X10" : "X1", false); break;
         case PCoupling: solid(95, 22, ac_ ? "AC" : "DC", false); break;
         case PTrigger: {
-            si(put(b, kTrigIcon[int(set_.type)]), levelUv_, -6, "V");
-            const bool pulse = set_.type >= TrigType::PulseHigh;
-            if (pulse) si(put(r, set_.cond == WidthCond::Shorter ? "<" : ">"), kWidths[set_.width], -9, "s");
-            // Импульсному триггеру нужна ещё и ширина: если с ней не входит, шрифт мельче.
-            constexpr int kX = 119, kW = 114, kRateX = kX + kW + 2;
-            const Font font = pulse ? fontFor((textW(b, Font::Small) + textW(r, Font::Small)) / fontW(Font::Small), kW - 16) : Font::Big;
+            // У импульсного триггера важнее ширина из условия, уровень виден линией на графике.
+            char* const e = put(b, kTrigIcon[int(set_.type)]);
+            if (set_.type < TrigType::PulseHigh) si(e, levelUv_, -6, "V");
+            else si(put(e, set_.cond == WidthCond::Shorter ? "<" : ">"), kWidths[set_.width], -9, "s");
+            constexpr int kX = 119, kW = 80, kPointsX = kX + kW + 2, kRateX = 235;
             const bool on = focus_ == Focus::Level;
-            const uint16_t fill = on ? t.focus : t.plaque, color = on ? t.focusText : t.plaqueText;
-            drawPlaque({.x = kX, .y = kBottomY, .w = kW, .h = kBottomH, .outside = t.bar, .fill = fill, .color = color,
-                        .border = fill, .font = font,
-                        .align = pulse ? Align::Left : Align::Center}, b, pulse ? r : nullptr, color);
+            const uint16_t fill = on ? t.focus : t.plaque;
+            drawPlaque({.x = kX, .y = kBottomY, .w = kW, .h = kBottomH, .outside = t.bar, .fill = fill, .color = on ? t.focusText : t.plaqueText,
+                        .border = fill, .font = fontFor(textW(b, Font::Small) / fontW(Font::Small), kW - 4)}, b);
+            // Точек во всей записи: на ходу сколько поместится, после STOP сколько есть.
+            // Память делится на степени двойки, поэтому k = 1024: выходит ровно 16k и 24k.
+            b[0] = 0;
+            const bool kilo = capPoints_ >= 1024;
+            if (capPoints_) si(b, kilo ? (capPoints_ + 512) / 1024 : capPoints_, 0, kilo ? "k" : "");
+            constexpr int kPointsW = kRateX - 2 - kPointsX;
+            drawPlaque({.x = kPointsX, .y = kBottomY, .w = kPointsW, .h = kBottomH, .outside = t.bar, .fill = t.plaque, .color = t.plaqueText,
+                        .border = t.plaque, .font = fontFor(textW(b, Font::Small) / fontW(Font::Small), kPointsW - 4)}, b);
             b[0] = 0;
             if (capPeriod_) si(b, hal::kCpuHz / capPeriod_, 0, "Sa/s");
             solid(kRateX, 320 - kRateX, b, false);
@@ -2040,18 +2047,11 @@ void App::layoutText() {
     auto toRight = [&] { items_[n - 1].x = int16_t(right - textW(items_[n - 1].text, items_[n - 1].font)); };
     const char* const bad = last_.lost ? tr("DATA LOST", "ПОТЕРИ"_ru)
                           : meas_.valid && (meas_.min == 0 || meas_.max == 255) ? tr("CLIP", "ЗАШКАЛ"_ru) : nullptr;
-    if (bad) {
-        put(add(0, top, t.bad, tight ? Font::Small : Font::Big), bad);
-        toRight();
-    } else if (!tight) {
-        // Точек во всей записи: на ходу сколько поместится, после STOP сколько есть.
-        char* p = add(0, top, t.muted);
-        if (last_.length && last_.decim() > 1) p = put(p, last_.store == Store::Peak ? "Peak " : "HD ");
-        // Карта яркости занимает большую часть памяти: отсюда и короткая запись.
-        if (mapOn_) p = put(p, tr("Persist ", "Послесв "_ru));
-        // Память делится на степени двойки, поэтому k = 1024: выходит ровно 16k и 24k.
-        const bool kilo = capPoints_ >= 1024;
-        if (capPoints_) si(p, kilo ? (capPoints_ + 512) / 1024 : capPoints_, 0, kilo ? "k" : "");
+    // Карта яркости занимает большую часть памяти: отсюда и короткая запись.
+    const char* const mode = mapOn_ ? tr("Persist", "Послесв"_ru) : !last_.length || last_.decim() <= 1 ? nullptr
+                           : last_.store == Store::Peak ? "Peak" : "HD";
+    if (bad || (mode && !tight)) {
+        put(add(0, top, bad ? t.bad : t.muted, tight ? Font::Small : Font::Big), bad ? bad : mode);
         toRight();
     }
     // Под ALIAS уходит вторая строка. Если третью занимает ожидание, число кадров уступает ему место: предупреждение важнее.

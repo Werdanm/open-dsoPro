@@ -41,6 +41,7 @@ public:
     bool picture() const { return picture_; }
     uint32_t selected() const { return menu_.page == MenuPage::Files && menu_.files ? list_[menu_.row].key : 0; }
     const char* message() const { return toast_; }
+    uint32_t capacity() const { return capPoints_; }      // точек в записи, число внизу
     const Popup* popup() const { return scene_.popup; }
     void menuValue(MenuItem item, char* out) const;       // что написано справа от пункта
     void requestShot() { shotAt_ = hal::now() | 1; }   // снимок экрана для ПК
