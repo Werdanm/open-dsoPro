@@ -2543,7 +2543,8 @@ static void keptSurvivesTheWait() {
 // Второе событие вскоре после первого: цифры реже кадров, но под новой кривой должны стать её собственными.
 static void numbersFollowTheLastEvent() {
     static double at, volts;
-    for (int trace : {0, 3}) for (int tb : {5, 11}) for (int gap : {60, 120, 200}) {
+    for (int trace : {0, 2, 3}) for (int tb : {5, 11}) for (int gap : {60, 120, 200}) {
+        if (trace == 2 && gap == 60) continue;                                    // чаще 60 мс Persistence не рисует: на экране и кривая, и цифры первого
         App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
         at = 1e9;
         static double width;
@@ -2562,9 +2563,65 @@ static void numbersFollowTheLastEvent() {
         runFor(app, 700);
         CHECK(app.acquisition().stats().records == before + 2);
         const double real = double(app.toUv(app.measurement().maxQ4 * 16) - app.toUv(app.measurement().minQ4 * 16)) / 1e6;
-        if (!trace && (std::fabs(real - 1.4) > 0.25 || std::fabs(shownValue(app, "Vpp") - real) > 0.02)) std::printf("  trace %d tb %d gap %d: %.2f, on screen %.2f\n", trace, tb, gap, real, shownValue(app, "Vpp"));
-        CHECK(trace ? real < 2.7 : std::fabs(real - 1.4) < 0.25);                 // с Average это среднее двух событий
+        if (trace != 3 && (std::fabs(real - 1.4) > 0.25 || std::fabs(shownValue(app, "Vpp") - real) > 0.02)) std::printf("  trace %d tb %d gap %d: %.2f, on screen %.2f\n", trace, tb, gap, real, shownValue(app, "Vpp"));
+        CHECK(trace == 3 ? real < 2.7 : std::fabs(real - 1.4) < 0.25);                 // с Average это среднее двух событий
         CHECK(std::fabs(shownValue(app, "Vpp") - real) < 0.02);
+        if (!trace && tb == 11) CHECK(onScreen(app, "~"));                        // окно сжато, Rms по нему приблизительный
+        int away = 0;                                                             // дорисовали один раз, а не каждые 250 мс
+        for (int i = 0; i < 1500; ++i) { runFor(app, 1); away += app.acquisition().state() != Acquisition::State::Search; }
+        if (away > 150) std::printf("  trace %d tb %d gap %d: not watching for %d ms\n", trace, tb, gap, away);
+        CHECK(away <= 150);
+    }
+    // STOP, пока второе событие ещё рисуется.
+    App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+    at = 1e9;
+    sim::setSignal([](double t) { return t >= at && t < at + 20e-6 ? volts : 0.0; });
+    toTimebase(app, 5);
+    levelTo(app, 1'000'000);
+    app.press(KeyTrig);
+    runFor(app, 1500);
+    volts = 3.0;
+    at = double(hal::now()) / hal::kCpuHz + 5e-3;
+    runFor(app, 100);
+    const uint32_t before = app.acquisition().stats().records;
+    volts = 1.4;
+    at = double(hal::now()) / hal::kCpuHz + 5e-3;
+    for (int i = 0; i < 100 && app.acquisition().stats().records == before; ++i) runFor(app, 1);
+    CHECK(app.inMemory());
+    app.press(KeyRun);
+    runFor(app, 1000);
+    CHECK(!app.running() && std::fabs(shownValue(app, "Vpp") - 1.4) < 0.25);
+}
+// Подстройка нуля меряет сама себя. Под кривой события её цифр быть не должно, и само событие она не стирает.
+static void zeroLeavesTheEvent() {
+    static double at, width;
+    for (int trace : {0, 2}) for (bool stopped : {false, true}) for (int tb : {5, 11}) {
+        if (trace && (stopped || tb == 11)) continue;
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        at = 1e9;
+        width = double(timebaseNs(tb)) * 2e-9;
+        sim::setSignal([](double t) { return t >= at && t < at + width ? 3.0 : 0.0; });
+        if (trace) setItem(app, MenuPage::Display, MenuItem::Trace, trace);
+        toTimebase(app, tb);
+        levelTo(app, 1'000'000);
+        app.press(KeyTrig);
+        runFor(app, 800);
+        at = double(hal::now()) / hal::kCpuHz + 0.01;
+        runFor(app, 600);
+        if (stopped) { app.press(KeyRun); runFor(app, 600); CHECK(!app.running() && app.inMemory()); }
+        toSystem(app, MenuItem::Zero);
+        app.press(KeyOk);
+        runFor(app, 5000);
+        while (app.menu().open()) app.press(KeyMenu);
+        runFor(app, 3000);
+        CHECK(app.running() && !app.inMemory());
+        if (trace) { CHECK(!app.measurement().valid); continue; }                 // мерить нечего: прочерк, а не чужие цифры
+        const double vpp = shownValue(app, "Vpp");
+        if (std::fabs(vpp - 3.05) > 0.2) std::printf("  stopped %d tb %d: Vpp %.2f\n", stopped, tb, vpp);
+        CHECK(std::fabs(vpp - 3.05) < 0.2);
+        app.press(KeyRun);
+        for (int i = 0; i < 30 && app.running(); ++i) runFor(app, 100);
+        CHECK(app.inMemory() && app.shown().triggered && std::fabs(shownValue(app, "Vpp") - 3.05) < 0.2);
     }
 }
 // Лента, STOP, Normal без событий: STOP возвращает конец ленты на весь экран, и второй раз тоже.
@@ -4909,7 +4966,7 @@ int main(int argc, char** argv) {
         {"reportFits", reportFits},
         {"fileStorage", fileStorage}, {"filePowerLoss", filePowerLoss}, {"compression", compression},
         {"savedRecordComesBack", savedRecordComesBack}, {"pictureIsTheScreen", pictureIsTheScreen}, {"saveQuestion", saveQuestion},
-        {"rareEventInNormal", rareEventInNormal}, {"keptWindowIsTrue", keptWindowIsTrue}, {"normalKeepsTheLastEvent", normalKeepsTheLastEvent}, {"keptEventIsNeverStale", keptEventIsNeverStale}, {"keptSurvivesTheWait", keptSurvivesTheWait}, {"numbersFollowTheLastEvent", numbersFollowTheLastEvent}, {"tapeComesBackWhole", tapeComesBackWhole}, {"keptOnRarePaths", keptOnRarePaths}, {"filesSpareTheRoll", filesSpareTheRoll}, {"fileKeepsItsVolts", fileKeepsItsVolts},
+        {"rareEventInNormal", rareEventInNormal}, {"keptWindowIsTrue", keptWindowIsTrue}, {"normalKeepsTheLastEvent", normalKeepsTheLastEvent}, {"keptEventIsNeverStale", keptEventIsNeverStale}, {"keptSurvivesTheWait", keptSurvivesTheWait}, {"numbersFollowTheLastEvent", numbersFollowTheLastEvent}, {"tapeComesBackWhole", tapeComesBackWhole}, {"zeroLeavesTheEvent", zeroLeavesTheEvent}, {"keptOnRarePaths", keptOnRarePaths}, {"filesSpareTheRoll", filesSpareTheRoll}, {"fileKeepsItsVolts", fileKeepsItsVolts},
         {"savedOverTheList", savedOverTheList}, {"settingsDoNotBreakWaiting", settingsDoNotBreakWaiting},
         {"fileList", fileList}, {"unsavedRecordIsAsked", unsavedRecordIsAsked}, {"damagedRecordsAreRefused", damagedRecordsAreRefused},
         {"russianText", russianText}, {"menuRowsFit", menuRowsFit}, {"popupShowsTheValue", popupShowsTheValue}, {"popupFits", popupFits}, {"popupKeepsSearching", popupKeepsSearching}, {"firstEventDrawsOnce", firstEventDrawsOnce}, {"russianKeysAreSafe", russianKeysAreSafe},

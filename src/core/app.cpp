@@ -310,6 +310,8 @@ void App::hideDoubtful() {
 // Частота из быстрой проверки, если по самой записи её не узнать.
 void App::trueFrequency() {
     borrowed_ = false;
+    measStore_ = last_.store;
+    measQuick_ = quick_.valid;
     if (viewing_ || !quick_.valid) return;
     const int seen = meas_.max - meas_.min, was = quick_.max - quick_.min;
     const bool peak = last_.store == Store::Peak, hd = last_.store == Store::Hd;
@@ -381,7 +383,8 @@ static bool tapeEnd(const Record& r) { return !r.triggered && r.trigQ16 == int64
 void App::keepShown() {
     if (average_.frames() && last_.lost) return;          // такой кадр в среднее не взяли и не показали: прежний ценнее
     kept_.clear();
-    if (!recLive_ || mode_ != TrigMode::Normal || auto_ != Auto::Off || mapOn_ || !last_.length) return;
+    // Подстройка нуля начинается, когда last_ ещё событие. Свои записи она сама сюда не пускает.
+    if (!recLive_ || mode_ != TrigMode::Normal || (auto_ != Auto::Off && auto_ != Auto::Zero) || mapOn_ || !last_.length) return;
     const uint64_t from = hal::now();
     kept_.keep(last_, (windowCycles(viewTb_) << 16) / kWaveW / last_.period, tapeEnd(last_) ? kWaveW : runTrigX_, set_.average || average_.frames());
     keptUs_ = uint32_t((hal::now() - from) / hal::kCyclesPerUs);
@@ -532,6 +535,7 @@ void App::measureShown(uint64_t s, int64_t from, Acquisition* feed) {
 void App::measureLate() {
     lateText_ = false;
     if (!running_) { rebuild(); return; }
+    if (mapOn_) { measured(); fieldDirty_ = true; return; }   // измерено вместе с кадром
     const Record rec = last_;
     const Measurement quick = quick_;
     last_ = kept_.peek();
@@ -554,6 +558,8 @@ void App::rebuild() {
         viewTb_ = tb_;
         viewTrigX_ = trigX_;
         lateText_ = !measureDue();                        // цифры реже кадров
+        // С картой яркости окно не спрятать, зато запись короткая: меряем сразу, а выводим в свой срок.
+        if (lateText_ && mapOn_ && mode_ == TrigMode::Normal) measureShown(s, from, nullptr);
         if (lateText_) { dirty_ |= PMemory; fieldDirty_ = true; return; }
         measureShown(s, from, nullptr);
         remeasure_ = false;
@@ -630,6 +636,8 @@ void App::onRecord() {
         meas_ = measure(last_, 0, last_.length);
         recLive_ = false;                                 // это не сигнал: спрятанному событию такая запись не замена
         zeroStep();
+        lateText_ = true;                                 // кривая на экране не от подстройки, цифры вернём ей
+        if (kept_.empty()) meas_ = {};
         return;
     }
     markRecord();
@@ -1672,7 +1680,7 @@ void App::tick() {
 
     // Пока кадры идут, цифры обновятся сами, а лишнее рисование отняло бы время у ожидания. Свежий кадр в памяти ждём: его окно ещё спрячут.
     const bool late = lateText_ && auto_ == Auto::Off && hal::now() > std::max(lastRead_, lastTrig_) + 250 * kMs && drawX_ >= fieldEnd() &&
-                      (running_ ? mode_ == TrigMode::Normal && !recLive_ && !kept_.empty() : recLive_);
+                      (running_ ? mode_ == TrigMode::Normal && !recLive_ && (mapOn_ || !kept_.empty()) : recLive_);
     if (late) fieldDirty_ = true;
     // При быстрой выборке шина памяти нужна DMA целиком: рисуем только между захватами.
     const auto st = acq_.state();
@@ -2087,10 +2095,10 @@ void App::layoutText() {
         char* v = add(x + kName, y, t.text);
         const bool cyclic = i <= 2;
         // В Peak от выборок остались только крайние значения, среднее по ним приблизительное.
-        if ((last_.store == Store::Peak || (last_.store == Store::Hd && quick_.valid && !stale_)) && (1 << i & (MRms | MAvg))) v = put(v, "~");
+        if ((measStore_ == Store::Peak || (measStore_ == Store::Hd && measQuick_ && !stale_)) && (1 << i & (MRms | MAvg))) v = put(v, "~");
         if (!meas_.valid || (cyclic && !meas_.periodic)) { put(v, "--"); continue; }
         // И ширина импульса там известна только до точки: импульс 1 мкс в точке 8 мкс выглядит шире.
-        if (last_.store == Store::Peak && !borrowed_ && 1 << i == MDuty) v = put(v, "~");
+        if (measStore_ == Store::Peak && !borrowed_ && 1 << i == MDuty) v = put(v, "~");
         const int g = recGround_;
         switch (1 << i) {
             case MFreq: si(v, int64_t(1'000'000'000'000'000'000ull / meas_.periodPs), -6, "Hz", true); break;
