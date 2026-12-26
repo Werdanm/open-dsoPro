@@ -15,6 +15,7 @@ constexpr uint16_t kWhite = 0xFFFF, kGood = rgb(70, 220, 110), kBad = rgb(255, 8
 
 uint32_t chosen = 24, cost10 = 0, drawSafe = 120;
 bool cpu20 = false;
+uint32_t drawLive = 0;                            // с этого периода рисуем, не прерывая поиск
 uint32_t live = 0, find10 = 0;                    // поиск без пауз: период и цена выборки, такты × 10
 
 void drawText(int x, int y, int w, const char* s, uint16_t color, uint16_t bg) {
@@ -35,6 +36,7 @@ void boardReport(remote::Text& t) {
     t.add("flash_id", hal::flashId());
     t.add("dma_period", chosen);
     t.add("draw_safe", drawSafe);
+    t.add("draw_live", drawLive);
     t.add("pack_x10", cost10);
     t.add("find_x10", find10);
     t.add("live_period", live);
@@ -166,6 +168,9 @@ int main() {
     // И самая быстрая, при которой можно одновременно рисовать.
     for (uint32_t p : {48u, 60u, 120u})
         if (board::dmaTest(p, true) == 0) { drawSafe = p; break; }
+    // С какой быстрой DMA терпит рисование. Процессора там хватает только на рисование понемногу.
+    for (uint32_t p : {kFast, uint32_t(12), uint32_t(15), uint32_t(20), uint32_t(24)})
+        if (p >= chosen && board::dmaTest(p, true) == 0) { drawLive = p; break; }
     board::stage(Stage::Cpu20);
     cpu20 = board::cpu20Init();
     board::stage(Stage::Benchmark);
@@ -179,7 +184,7 @@ int main() {
     board::stage(Stage::SelfTest);
     if (hal::keys() == 1u << (KeyOk - 1)) runSelfTest();
     board::stage(Stage::App);
-    app.begin(chosen, (cost10 + 9) / 10, drawSafe, cpu20, live);
+    app.begin(chosen, (cost10 + 9) / 10, drawSafe, cpu20, live, drawLive);
     board::stage(Stage::Running);
     for (;;) { app.tick(); remote::service(app, boardReport); board::checkStack(); }
 }

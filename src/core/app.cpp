@@ -15,6 +15,11 @@ constexpr int kAutoSlow = 15, kAutoLast = 16;   // AUTO: где меряем р�
 constexpr int kRollFrom = 17;               // с 100 мс/дел в Auto показываем ленту
 // Послесвечение и среднее: копим захваты, экран обновляем реже. Полный кадр рисуется больше 30 мс, и всё это время захват стоит.
 constexpr uint64_t kFrame = 60 * kMs;
+// Рисование, не прерывая быстрый поиск: самый дорогой столбец поля, с окном поверх, вместе с остальным циклом.
+constexpr uint32_t kLiveStep = 22'000;
+// Спокойный поиск отпускает рисовать каждые 0,3 мс, занятый частыми фронтами раз в пару миллисекунд, и экран застывал бы на секунду.
+// Каждый кусок возвращает часть срока, поэтому истекает он только при медленном темпе, и тогда поиск прерываем.
+constexpr uint64_t kLivePatience = 150 * kMs, kLiveCredit = kMs / 2;
 constexpr uint64_t kBatteryEvery = 10'000 * kMs;
 constexpr uint64_t kBatteryForget = 30'000 * kMs;   // после такого перерыва прошлый замер в среднее не берём
 constexpr uint64_t kBatteryOld = 300'000 * kMs;     // а после такого число уже не похоже на правду
@@ -38,11 +43,12 @@ char* fileName(char* out, const FileInfo& f) {
 
 // ---------------------------------------------------------------- захват
 
-void App::begin(uint32_t minPeriod, uint32_t scanCost, uint32_t drawSafe, bool cpu20, uint32_t livePeriod) {
+void App::begin(uint32_t minPeriod, uint32_t scanCost, uint32_t drawSafe, bool cpu20, uint32_t livePeriod, uint32_t drawLive) {
     cpu20_ = cpu20;
     livePeriod_ = livePeriod;
     minPeriod_ = minPeriod;
     drawSafe_ = drawSafe;
+    drawLive_ = drawLive;
     packFrom_ = 48;                         // пятая часть времени остаётся на экран и кнопки
     while (scanCost * 5 / 4 >= packFrom_) packFrom_ += 12;
     acq_.setScanCost(scanCost);
@@ -429,6 +435,8 @@ void App::restart(bool shown) {
     acq_.start(c);
     showPlan(plan, c);
     fast_ = plan.period < drawSafe_;
+    drawsLive_ = plan.live && drawLive_ && plan.period >= drawLive_;
+    liveFrom_ = hal::now();
     pending_ = startAfterDraw_ = false;
     recLive_ = false;                       // DMA уже пишет поверх прошлой записи
 }
@@ -626,7 +634,7 @@ void App::onRecord() {
     // Снимку для ПК тоже нужна целая запись. Без этой остановки он мог не дождаться своего мига никогда:
     // если кадр всякий раз дорисовывается во время добора, просвета между захватами нет.
     // Медленный захват ради снимка не бросаем: он идёт и во время передачи.
-    else if (fast_ || scene_.dwell || (shotAt_ && !slowSampling())) startAfterDraw_ = true;
+    else if ((fast_ && !(drawsLive_ && settingsWritten(hal::now()))) || scene_.dwell || (shotAt_ && !slowSampling())) startAfterDraw_ = true;
     else restart();
 }
 
@@ -1313,7 +1321,7 @@ void App::toast(const char* s) {
 }
 
 // Пока ждём событие в Normal и Single, показываем, какую долю времени прибор видит вход.
-// Перерисовка сама останавливает быстрый захват, поэтому обновляем редко.
+// Перерисовка может прервать быстрый поиск, поэтому обновляем редко.
 void App::updateState(uint64_t t) {
     uint16_t color;
     if (const char* l = stateLabel(color); l != label_) { label_ = l; dirty_ |= PState; }
@@ -1644,18 +1652,27 @@ void App::tick() {
         }
     }
 
-    // При быстрой выборке шина памяти нужна DMA целиком: рисуем только между захватами.
+    if (store_.takeFailure()) toast(tr("Settings NOT SAVED", "Настройки НЕ ЗАПИСАНЫ"_ru));
+    // При быстрой выборке рисуем между захватами, а если шины памяти хватает и DMA, и экрану, то и во время поиска, понемногу.
     const auto st = acq_.state();
     const bool busy = running_ && !startAfterDraw_ && fast_ &&
                       (st == Acquisition::State::Search || st == Acquisition::State::Tail);
     if (busy) {
-        if (st == Acquisition::State::Tail || auto_ != Auto::Off || !(dirty_ || fieldDirty_ || store_.due())) return;
+        const bool work = drawing() || store_.due();
+        if (!work) liveFrom_ = hal::now();
+        if (drawsLive_ && auto_ == Auto::Off && hal::now() - liveFrom_ < kLivePatience) {   // не t: захват могли запустить уже в этом проходе
+            if ((work || store_.working()) && acq_.canSpare(kLiveStep)) {
+                if (drawing()) drawStep(); else store_.step();   // события можно ждать часами, а настройки должны записаться
+                liveFrom_ = std::min(liveFrom_ + kLiveCredit, hal::now());
+            }
+            return;
+        }
+        if (st == Acquisition::State::Tail || auto_ != Auto::Off || !work) return;
         acq_.stop();
         if (hal::now() - lastBattery_ > kBatteryEvery) measureBattery();   // до рисования, чтобы не прерываться второй раз
         startAfterDraw_ = true;
     }
     store_.step();
-    if (store_.takeFailure()) toast(tr("Settings NOT SAVED", "Настройки НЕ ЗАПИСАНЫ"_ru));
     if (!drawStep() && startAfterDraw_ && running_ && settingsWritten(t)) restart();
 }
 
@@ -1811,10 +1828,10 @@ void App::startDrawing() {
     fieldDirty_ = false;
 }
 
-void App::drawColumns() {
+void App::drawColumns(int most) {
     // Посреди кадра меню закрыли, и поле стало шире: справа на экране ещё меню, строк луча там мало.
     if (fieldEnd() != end_) { end_ = fieldEnd(); onlyBeam_ = false; wipeField(); }
-    const int to = std::min(drawX_ + 8, fieldEnd());
+    const int to = std::min(drawX_ + most, fieldEnd());
     // Снимок в файл собирается полосами в памяти: там нужны целые столбцы, а на экране ничего не меняется.
     drawField(scene_, drawX_, to, hal::tap ? nullptr : &painted_, onlyBeam_ && !hal::tap);
     drawX_ = to;
@@ -1840,7 +1857,7 @@ bool App::drawNext() {
         if (!fieldDirty_) return false;
         startDrawing();
     }
-    drawColumns();
+    drawColumns(drawFeed && fast_ ? onlyBeam_ ? 2 : 1 : 8);
     return true;
 }
 
@@ -1933,6 +1950,7 @@ void App::drawMemory() {
             if (x == trig) for (int r = 3; r <= 13; ++r) c[r] = t.trigger;
         }
         hal::blit(kMemX + i, 0, 1, kTopH, c);
+        if (i % 4 == 3) feedWhileDrawing();
     }
 }
 
@@ -1990,6 +2008,7 @@ void App::drawBattery() {
             for (int r = 6; r < 11; ++r) c[r] = color;
         }
         hal::blit(284 + i, 0, 1, kTopH, c);
+        if (i % 4 == 3) feedWhileDrawing();
     }
 }
 

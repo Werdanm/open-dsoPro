@@ -104,7 +104,7 @@ void drawPlaque(const Plaque& p, const char* text, const char* right, uint16_t r
         }
         hal::spent(700);
         hal::blit(p.x + i, p.y, 1, p.h, buf);
-        if (i % 8 == 7) feedWhileDrawing();
+        if (i % 4 == 3) feedWhileDrawing();                // на 15 млн/с DMA надо остановить не позже чем через 68 мкс
     }
 }
 

@@ -519,6 +519,18 @@ void Acquisition::append(const uint16_t* p, uint32_t n) {
     head_ = head;
 }
 
+bool Acquisition::canSpare(uint32_t cycles) const {
+    if (!cfg_.live || cfg_.store != Store::Raw || blind_) return false;
+    if (state_ != State::Search && state_ != State::Tail) return false;
+    const uint64_t w = hal::samplerWritten(), away = cycles / cfg_.period + 1;
+    // Событие может лежать сразу за просмотренным местом. Просмотр догоняет DMA почти столько же, сколько мы отсутствовали.
+    if (state_ == State::Search) return w + 2 * away + kChunk <= pos_ + deepPost_;
+    if (spare_ && cfg_.mode == TrigMode::Single) return w + 2 * away <= tailEnd();
+    // Запасное событие ждёт замены: поиск ещё идёт, а начало окна уже могут затереть.
+    if (spare_) return w + 2 * away + kChunk <= std::min(spareEnd(), pos_ + deepPost_);
+    return w + away <= tailEnd();                          // конец известен, а после него есть ещё kStopSlack
+}
+
 void Acquisition::pollStream() {
     uint64_t w = hal::samplerWritten();
     const uint64_t post = uint64_t(deepPost_) * cfg_.decim;

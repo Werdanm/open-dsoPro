@@ -581,7 +581,7 @@ static App& freshApp(const char* signal, bool cpu20, uint32_t live, uint32_t min
     sim::reset();
     if (signal) sim::select(signal);
     app = App();
-    app.begin(minPeriod, minPeriod < 12 ? 12 : 18, 48, cpu20, live);
+    app.begin(minPeriod, minPeriod < 12 ? 12 : 18, 48, cpu20, live, minPeriod);
     return app;
 }
 static void runFor(App& app, double ms) {
@@ -2023,6 +2023,56 @@ static void closedMenuLeavesNothing() {
     }
     CHECK(middle > 5);                                    // часть нажатий и правда пришлась на середину кадра
 }
+// Пока ждём событие, экран обновляется понемногу и не прерывает поиск: импульс, пришедший во время стирания окна, не пропадает.
+static void redrawDoesNotBlind() {
+    static double at;
+    for (int tb : {3, 7, 11}) for (uint32_t least : {8u, 12u}) {
+        int missed = 0, during = 0;
+        for (int d = 0; d < 30; ++d) {
+            App& app = freshApp("square", true, least, least);
+            levelTo(app, 1'600'000);
+            app.press(KeyTrig);
+            at = 1e9;
+            sim::setSignal([](double t) { return t >= at && t < at + 50e-6 ? 3.3 : 0.0; });
+            toTimebase(app, tb);
+            runFor(app, 960 + d * 8.1);                    // окно с новым значением стирается через секунду
+            const uint32_t before = app.acquisition().stats().records;
+            during += app.drawing();
+            at = double(hal::now()) / hal::kCpuHz + 20e-6;
+            runFor(app, 60);
+            missed += app.acquisition().stats().records == before;
+            CHECK(app.acquisition().stats().lateStops == 0);
+        }
+        std::printf("  tb %d, period %u: %d of 30 while drawing, %d missed\n", tb, least, during, missed);
+        CHECK(during > 3 && missed == 0);
+    }
+}
+// Поиску не до рисования: частые фронты или конец записи сразу за триггером. Экран всё равно не должен застыть.
+static void busySearchStillDraws() {
+    static double hz;
+    for (double f : {0.0, 500e3, 2e6}) for (int right : {0, 1}) {
+        App& app = withoutPopup(freshApp("square", true, 8, 8));
+        levelTo(app, 1'600'000);
+        toTimebase(app, 6);
+        if (right) {                                       // к правому краю
+            while (app.focus() != Focus::Position) app.press(KeyOk);
+            for (int i = 0; i < 70; ++i) app.press(KeyRight);
+            while (app.focus() != Focus::Scale) app.press(KeyOk);
+        }
+        setItem(app, MenuPage::Trigger, MenuItem::Type, 3);
+        setItem(app, MenuPage::Trigger, MenuItem::Condition, 1);
+        hz = f;
+        sim::setSignal([](double t) { return hz && std::fmod(t * hz, 1) < 0.5 ? 3.3 : 0.0; });
+        app.press(KeyTrig);
+        runFor(app, 1500);
+        app.press(KeyMenu);
+        const uint64_t from = hal::now();
+        while (app.drawing() && hal::now() - from < 1000ull * 120'000) app.tick();
+        const double ms = double(hal::now() - from) / 120'000;
+        std::printf("  %.0f Hz, trigger at %d: menu drawn in %.0f ms\n", f, app.trigX(), ms);
+        CHECK(ms < 400);
+    }
+}
 // Обычный кадр выводит малую часть поля.
 static void beamAloneIsCheap() {
     App& app = withoutPopup(freshApp("sine", true, 8, 8));
@@ -3090,7 +3140,7 @@ static void firstEventDrawsOnce() {
         }
         CHECK(app.acquisition().stats().records == before + 1);
     }
-    CHECK(away[0] > 0 && away[0] <= std::max(away[1], away[2]) + 3);
+    CHECK(away[0] <= std::max(away[1], away[2]) + 3);
     if (away[0] > std::max(away[1], away[2]) + 3) std::printf("  capture stopped for %d, %d, %d ms\n", away[0], away[1], away[2]);
 }
 static void menuRowsFit() {
@@ -4872,7 +4922,7 @@ int main(int argc, char** argv) {
         {"fastestTimebase", fastestTimebase}, {"afterglowIsSeparate", afterglowIsSeparate}, {"afterglowGradesTheEdges", afterglowGradesTheEdges},
         {"averagedDotsStayDots", averagedDotsStayDots}, {"messagesAreLarge", messagesAreLarge}, {"rareEventStaysInPlace", rareEventStaysInPlace},
         {"fadeTakesItsTime", fadeTakesItsTime}, {"unevenEventIsNotLost", unevenEventIsNotLost},
-        {"partialFrameIsWhole", partialFrameIsWhole}, {"closedMenuLeavesNothing", closedMenuLeavesNothing}, {"beamAloneIsCheap", beamAloneIsCheap},
+        {"partialFrameIsWhole", partialFrameIsWhole}, {"closedMenuLeavesNothing", closedMenuLeavesNothing}, {"redrawDoesNotBlind", redrawDoesNotBlind}, {"busySearchStillDraws", busySearchStillDraws}, {"beamAloneIsCheap", beamAloneIsCheap},
         {"randomKeysAreSafe", randomKeysAreSafe}};
     for (const T& t : tests) {
         if (argc > 1 && !std::strstr(argv[1], t.name)) continue;   // можно назвать нужные тесты
