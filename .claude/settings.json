@@ -3,6 +3,20 @@
     "deny": [
       "Read(stock-backup/**)",
       "Edit(stock-backup/**)"
+    ],
+    "ask": [
+      "Bash(*scope.py* unlock*)",
+      "Bash(*scope.py* program*)",
+      "Bash(*pio* -t upload*)",
+      "Bash(*pio* -t esp32*)",
+      "Bash(*pio* --target upload*)",
+      "Bash(*pio* --target esp32*)",
+      "PowerShell(*scope.py* unlock*)",
+      "PowerShell(*scope.py* program*)",
+      "PowerShell(*pio* -t upload*)",
+      "PowerShell(*pio* -t esp32*)",
+      "PowerShell(*pio* --target upload*)",
+      "PowerShell(*pio* --target esp32*)"
     ]
   }
 }

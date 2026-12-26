@@ -65,4 +65,4 @@ Wiring, power and the list of checks are in [README](../README.md#проверк
 
 - The device is connected through an ESP32 (DAP) over Wi-Fi. Before working with it read `local/dap.md`: the DAP address, a connection check and troubleshooting.
 - The DAP joins the home network by itself. Don't turn on the laptop hotspot, it is needed only away from home.
-- Use the IP from `local/dap.md`, not `dap.local`: the name may lead to an old address.
+- The address is `dap.local`. If the name isn't found or leads to an old address, see `local/dap.md`.
