@@ -2026,6 +2026,7 @@ static void closedMenuLeavesNothing() {
 // Пока ждём событие, экран обновляется понемногу и не прерывает поиск: импульс, пришедший во время стирания окна, не пропадает.
 static void redrawDoesNotBlind() {
     static double at;
+    // Настоящие цены рисования известны не все, поэтому на 15 млн/с проверяем и с запасом. Поиск дороже 88% прибор на этой частоте не начнёт.
     for (int tb : {3, 7, 11}) for (uint32_t least : {8u, 12u}) {
         int missed = 0, during = 0;
         for (int d = 0; d < 30; ++d) {
@@ -2035,6 +2036,7 @@ static void redrawDoesNotBlind() {
             at = 1e9;
             sim::setSignal([](double t) { return t >= at && t < at + 50e-6 ? 3.3 : 0.0; });
             toTimebase(app, tb);
+            sim::slower = least == 8 ? 1.12 : 1;
             runFor(app, 960 + d * 8.1);                    // окно с новым значением стирается через секунду
             const uint32_t before = app.acquisition().stats().records;
             during += app.drawing();
@@ -2046,6 +2048,117 @@ static void redrawDoesNotBlind() {
         std::printf("  tb %d, period %u: %d of 30 while drawing, %d missed\n", tb, least, during, missed);
         CHECK(during > 3 && missed == 0);
     }
+}
+// Отпечаток меняется от каждого поля, которое видно вне луча. Случайные нажатия меняют их вместе и пропуск одного скрыли бы.
+static void stillPartSeesEverything() {
+    static Reference ref;
+    static Popup pop, pop2, pop3;
+    static Theme other = kLight;
+    ref.on = true;
+    TextItem text[2] = {{10, 20, Font::Small, 0x1234, "1 kHz"}, {10, 40, Font::Small, 0x1234, "2 V"}};
+    std::strcpy(pop.value, "1V");
+    pop2 = pop3 = pop;
+    std::strcpy(pop2.value, "2V");
+    pop3.caption = "Input";
+    Scene s;
+    s.ref = &ref;
+    s.cursors = true;
+    s.text = text;
+    s.texts = 2;
+    s.popup = &pop;
+    std::vector<uint32_t> seen = {stillPart(s, 320)};
+    CHECK(stillPart(s, 320) == seen[0]);
+    const auto differs = [&](const char* what, uint32_t h) {
+        if (std::find(seen.begin(), seen.end(), h) != seen.end()) { std::printf("  %s is not noticed\n", what); CHECK(false); }
+        seen.push_back(h);
+    };
+    const auto with = [&](const char* what, auto change) { Scene c = s; change(c); differs(what, stillPart(c, 320)); };
+    differs("field end", stillPart(s, 161));
+    with("theme", [](Scene& c) { c.theme = &other; });
+    with("grid", [](Scene& c) { c.grid = Grid(int(c.grid) ? 0 : 1); });
+    with("ground", [](Scene& c) { ++c.groundY; });
+    with("seen top", [](Scene& c) { ++c.seenTop; });
+    with("seen bottom", [](Scene& c) { --c.seenBottom; });
+    with("level", [](Scene& c) { ++c.levelY; });
+    with("trigger", [](Scene& c) { ++c.trigX; });
+    with("active level", [](Scene& c) { c.levelActive = true; });
+    with("active position", [](Scene& c) { c.positionActive = true; });
+    with("cursors", [](Scene& c) { c.cursors = false; });
+    with("cursor X1", [](Scene& c) { c.cursorX[0] = 5; });
+    with("cursor X2", [](Scene& c) { c.cursorX[1] = 5; });
+    with("cursor Y1", [](Scene& c) { c.cursorY[0] = 5; });
+    with("cursor Y2", [](Scene& c) { c.cursorY[1] = 5; });
+    with("active cursor", [](Scene& c) { c.cursorActive = 2; });
+    with("texts", [](Scene& c) { c.texts = 1; });
+    with("no popup", [](Scene& c) { c.popup = nullptr; });
+    with("popup value", [](Scene& c) { c.popup = &pop2; });
+    with("popup caption", [](Scene& c) { c.popup = &pop3; });
+    with("no reference", [](Scene& c) { c.ref = nullptr; });
+    with("reference step", [](Scene& c) { c.refStep *= 2; });
+    with("reference scale", [](Scene& c) { ++c.refScale.pxPerCodeQ12; });
+    with("reference zero", [](Scene& c) { ++c.refScale.ground; });
+    with("reference place", [](Scene& c) { ++c.refScale.groundY; });
+    with("reference trigger", [](Scene& c) { ++c.time.trigX; });
+    ref.col[319 % kWaveW].hi ^= 1;
+    differs("reference point", stillPart(s, 320));
+    text[1].text = "3 V";
+    differs("text", stillPart(s, 320));
+    ++text[1].y;
+    differs("text place", stillPart(s, 320));
+    ++text[0].color;
+    differs("text color", stillPart(s, 320));
+}
+// Хвост после триггера короткий: отвлечься от поиска нельзя, и прибор рисует сразу, а не ждёт зря.
+static void shortTailDrawsAtOnce() {
+    static double at;
+    for (int glow : {0, 1}) {
+        App& app = withoutPopup(freshApp("square", true, 8, 8));
+        levelTo(app, 1'600'000);
+        if (!glow) const_cast<Settings&>(app.settings()).pretrigger = 7;
+        setItem(app, MenuPage::Display, MenuItem::Trace, glow ? 2 : 0);
+        at = 1e9;
+        sim::setSignal([](double t) { return t >= at && t < at + 20e-6 ? 3.3 : 0.0; });
+        toTimebase(app, 6);
+        app.press(KeyTrig);
+        runFor(app, 3000);
+        const uint32_t before = app.acquisition().stats().records;
+        at = double(hal::now()) / hal::kCpuHz + 20e-6;
+        for (int i = 0; i < 100 && app.acquisition().stats().records == before; ++i) runFor(app, 0.1);
+        CHECK(app.acquisition().stats().records == before + 1);
+        runFor(app, 60);
+        CHECK(!app.drawing());
+    }
+}
+// В Auto STOP оставляет тот самый кадр, который на экране.
+static void stopKeepsShownFrame() {
+    int kept = 0;
+    for (int i = 0; i < 30; ++i) {
+        App& app = withoutPopup(freshApp("sine", true, 8, 8));
+        toTimebase(app, i % 2 ? 6 : 8);
+        runFor(app, 700 + i * 1.37);
+        const uint32_t before = app.acquisition().stats().records;
+        app.press(KeyRun);
+        while (app.running()) app.tick();
+        kept += app.acquisition().stats().records == before;
+    }
+    std::printf("  the shown frame stayed %d times of 30\n", kept);
+    CHECK(kept >= 20);                                     // нажатие посреди записи останавливает уже следующий кадр
+}
+// Настройки записаны до начала ожидания, каким бы ни был счётчик тактов: чётным или нечётным.
+static void settingsBeforeWaiting() {
+    int written = 0;
+    for (int i = 0; i < 10; ++i) {
+        App& app = withoutPopup(freshApp("dc", true, 8, 8));
+        setItem(app, MenuPage::Root, MenuItem::Fast20, 1);
+        toTimebase(app, 6);
+        runFor(app, 3000);
+        const uint32_t before = sim::setPrograms;
+        app.press(KeyTrig);
+        sim::advance(uint64_t(i % 2));
+        for (int n = 0; n < 200000 && (app.drawing() || app.acquisition().state() != Acquisition::State::Search); ++n) app.tick();
+        written += int(sim::setPrograms) > before;
+    }
+    CHECK(written == 10);
 }
 // Поиску не до рисования: частые фронты или конец записи сразу за триггером. Экран всё равно не должен застыть.
 static void busySearchStillDraws() {
@@ -3129,19 +3242,17 @@ static void firstEventDrawsOnce() {
     app.press(KeyTrig);
     runFor(app, 3000);
     CHECK(app.watchShown() == 100);
-    int away[3] = {};
-    for (int& ms : away) {
-        const uint32_t before = app.acquisition().stats().records;
+    // Считаем выведенные точки поля, а не время остановки: рисуя, прибор её больше не делает.
+    uint32_t drawnPx[3] = {};
+    for (uint32_t& px : drawnPx) {
+        const uint32_t before = app.acquisition().stats().records, from = sim::fieldPixels;
         at = double(hal::now()) / hal::kCpuHz + 0.02;
-        for (int i = 0; i < 300; ++i) {
-            runFor(app, 1);
-            const auto st = app.acquisition().state();
-            ms += app.acquisition().stats().records > before && st != Acquisition::State::Search && st != Acquisition::State::Tail;
-        }
+        runFor(app, 300);
+        px = sim::fieldPixels - from;
         CHECK(app.acquisition().stats().records == before + 1);
     }
-    CHECK(away[0] <= std::max(away[1], away[2]) + 3);
-    if (away[0] > std::max(away[1], away[2]) + 3) std::printf("  capture stopped for %d, %d, %d ms\n", away[0], away[1], away[2]);
+    std::printf("  field pixels per event: %u, %u, %u\n", drawnPx[0], drawnPx[1], drawnPx[2]);
+    CHECK(drawnPx[0] > 0 && drawnPx[0] <= std::max(drawnPx[1], drawnPx[2]) * 5 / 4);
 }
 static void menuRowsFit() {
     // Каждое значение каждого пункта на обоих языках: в строку входит 16 знаков, зазор между словами даёт сама разметка.
@@ -4922,7 +5033,7 @@ int main(int argc, char** argv) {
         {"fastestTimebase", fastestTimebase}, {"afterglowIsSeparate", afterglowIsSeparate}, {"afterglowGradesTheEdges", afterglowGradesTheEdges},
         {"averagedDotsStayDots", averagedDotsStayDots}, {"messagesAreLarge", messagesAreLarge}, {"rareEventStaysInPlace", rareEventStaysInPlace},
         {"fadeTakesItsTime", fadeTakesItsTime}, {"unevenEventIsNotLost", unevenEventIsNotLost},
-        {"partialFrameIsWhole", partialFrameIsWhole}, {"closedMenuLeavesNothing", closedMenuLeavesNothing}, {"redrawDoesNotBlind", redrawDoesNotBlind}, {"busySearchStillDraws", busySearchStillDraws}, {"beamAloneIsCheap", beamAloneIsCheap},
+        {"partialFrameIsWhole", partialFrameIsWhole}, {"closedMenuLeavesNothing", closedMenuLeavesNothing}, {"redrawDoesNotBlind", redrawDoesNotBlind}, {"busySearchStillDraws", busySearchStillDraws}, {"stillPartSeesEverything", stillPartSeesEverything}, {"shortTailDrawsAtOnce", shortTailDrawsAtOnce}, {"stopKeepsShownFrame", stopKeepsShownFrame}, {"settingsBeforeWaiting", settingsBeforeWaiting}, {"beamAloneIsCheap", beamAloneIsCheap},
         {"randomKeysAreSafe", randomKeysAreSafe}};
     for (const T& t : tests) {
         if (argc > 1 && !std::strstr(argv[1], t.name)) continue;   // можно назвать нужные тесты

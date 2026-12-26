@@ -19,7 +19,7 @@ constexpr uint64_t kFrame = 60 * kMs;
 constexpr uint32_t kLiveStep = 22'000;
 // Спокойный поиск отпускает рисовать каждые 0,3 мс, занятый частыми фронтами раз в пару миллисекунд, и экран застывал бы на секунду.
 // Каждый кусок возвращает часть срока, поэтому истекает он только при медленном темпе, и тогда поиск прерываем.
-constexpr uint64_t kLivePatience = 150 * kMs, kLiveCredit = kMs / 2;
+constexpr uint64_t kLivePatience = 40 * kMs, kLiveCredit = kMs * 6 / 5;
 constexpr uint64_t kBatteryEvery = 10'000 * kMs;
 constexpr uint64_t kBatteryForget = 30'000 * kMs;   // после такого перерыва прошлый замер в среднее не берём
 constexpr uint64_t kBatteryOld = 300'000 * kMs;     // а после такого число уже не похоже на правду
@@ -96,7 +96,7 @@ bool App::settingsWritten(uint64_t t) {
     store_.offer(toSave());
     store_.flush();
     if (!flushFrom_) flushFrom_ = t | 1;
-    if (store_.working() && t - flushFrom_ < 1000 * kMs) return false;   // микросхема молчит: ждать вечно не станем
+    if (store_.working() && t < flushFrom_ + 1000 * kMs) return false;   // микросхема молчит: ждать вечно не станем
     flushFrom_ = 0;
     touched_ = false;
     return true;
@@ -435,7 +435,8 @@ void App::restart(bool shown) {
     acq_.start(c);
     showPlan(plan, c);
     fast_ = plan.period < drawSafe_;
-    drawsLive_ = plan.live && drawLive_ && plan.period >= drawLive_;
+    // В Auto ждать редкое событие незачем, а с остановкой STOP оставляет тот самый кадр, что на экране.
+    drawsLive_ = mode_ != TrigMode::Auto && drawLive_ && plan.period >= drawLive_ && acq_.everSpares(kLiveStep);
     liveFrom_ = hal::now();
     pending_ = startAfterDraw_ = false;
     recLive_ = false;                       // DMA уже пишет поверх прошлой записи
@@ -1662,7 +1663,8 @@ void App::tick() {
         if (!work) liveFrom_ = hal::now();
         if (drawsLive_ && auto_ == Auto::Off && hal::now() - liveFrom_ < kLivePatience) {   // не t: захват могли запустить уже в этом проходе
             if ((work || store_.working()) && acq_.canSpare(kLiveStep)) {
-                if (drawing()) drawStep(); else store_.step();   // события можно ждать часами, а настройки должны записаться
+                if (!drawing()) store_.step();             // события можно ждать часами, а настройки должны записаться
+                else if (drawStep(); onlyBeam_ && !dirty_ && drawX_ < fieldEnd() && acq_.canSpare(kLiveStep)) drawStep();
                 liveFrom_ = std::min(liveFrom_ + kLiveCredit, hal::now());
             }
             return;
@@ -1857,7 +1859,7 @@ bool App::drawNext() {
         if (!fieldDirty_) return false;
         startDrawing();
     }
-    drawColumns(drawFeed && fast_ ? onlyBeam_ ? 2 : 1 : 8);
+    drawColumns(drawFeed && fast_ ? 1 : 8);
     return true;
 }
 
