@@ -2601,6 +2601,86 @@ static void tapeComesBackWhole() {
         }
     }
 }
+// Редкие пути прошлого события: развёртку сменили, пока кадр ещё рисуется, между событием и STOP была лента,
+// окно лежит рядом со средним, а быстрый сигнал появился раньше, чем досчитаны цифры.
+static void keptOnRarePaths() {
+    static double at, noisy, width;
+    const auto begin = [](int tb) -> App& {
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        at = noisy = 1e9;
+        width = double(timebaseNs(tb)) * 2e-9;
+        sim::setSignal([](double t) { return t >= at && t < at + width ? 3.0 : t >= noisy ? 0.7 + 0.7 * std::sin(6.283185307 * 1.0003e6 * t) : 0.0; });
+        toTimebase(app, tb);
+        levelTo(app, 2'200'000);
+        app.press(KeyTrig);
+        runFor(app, 600);
+        return app;
+    };
+    const auto fire = [] { at = double(hal::now()) / hal::kCpuHz + 0.01; };
+    const auto halt = [](App& app) {
+        app.press(KeyRun);
+        for (int i = 0; i < 150 && app.running(); ++i) runFor(app, 100);
+        CHECK(!app.running());
+    };
+    {
+        App& app = begin(7);
+        const uint32_t before = app.acquisition().stats().records;
+        fire();
+        for (int i = 0; i < 200 && app.acquisition().stats().records == before; ++i) runFor(app, 1);
+        CHECK(app.inMemory());                                                    // ещё рисуется
+        app.press(KeyLeft);
+        runFor(app, 600);
+        CHECK(app.running() && !app.inMemory() && app.timebase() == 6);
+        halt(app);
+        app.press(KeyRight);                                                      // на прежней развёртке экран полон
+        runFor(app, 300);
+        int blank = 0;
+        for (const Column& c : app.scene().view->col) blank += c.lo > c.hi;
+        CHECK(app.inMemory() && app.timebase() == 7 && blank <= 1);
+    }
+    {
+        App& app = begin(11);
+        fire();
+        runFor(app, 600);
+        toTimebase(app, 19);
+        app.press(KeyTrig); app.press(KeyTrig);                                   // Auto: лента
+        runFor(app, 3000);
+        CHECK(app.running() && app.measurement().max < 140);
+        app.press(KeyTrig);
+        runFor(app, 300);
+        halt(app);
+        CHECK(!app.inMemory() || !app.shown().triggered);
+    }
+    for (bool normal : {false, true}) {
+        static std::vector<Column> want;
+        App& app = withoutPopup(freshApp("square", true, 8, 8));
+        setItem(app, MenuPage::Display, MenuItem::Trace, 4);
+        toTimebase(app, 11);
+        runFor(app, 500);
+        app.press(KeyHalf);
+        if (normal) app.press(KeyTrig);
+        runFor(app, 4000);
+        CHECK(app.averaged() >= 16);
+        const auto& col = app.scene().view->col;
+        if (!normal) { want.assign(col, col + kWaveW); continue; }
+        int off = 0;
+        for (int x = 0; x < kWaveW; ++x) off += std::abs(col[x].lo - want[x].lo) > 64 || std::abs(col[x].hi - want[x].hi) > 64;
+        if (off > 12) std::printf("  average beside the window: %d columns off\n", off);
+        CHECK(off <= 12);                                                         // сами фронты могут сдвинуться на столбец
+    }
+    {
+        App& app = begin(11);
+        fire();
+        runFor(app, 80);
+        fire();                                                                   // цифры второго ещё не посчитаны
+        runFor(app, 50);
+        noisy = 0;
+        for (Key k : {KeyUp, KeyDown, KeyUp, KeyDown}) { app.press(k); runFor(app, 45); }
+        runFor(app, 1000);
+        CHECK(app.running() && !app.inMemory());
+        CHECK(app.measurement().valid && !app.measurement().periodic);
+    }
+}
 static void toFile(App& app, MenuItem what) {              // новейший файл, пункт его меню
     while (app.menu().open()) app.press(KeyMenu);
     app.press(KeyMenu);
@@ -4829,7 +4909,7 @@ int main(int argc, char** argv) {
         {"reportFits", reportFits},
         {"fileStorage", fileStorage}, {"filePowerLoss", filePowerLoss}, {"compression", compression},
         {"savedRecordComesBack", savedRecordComesBack}, {"pictureIsTheScreen", pictureIsTheScreen}, {"saveQuestion", saveQuestion},
-        {"rareEventInNormal", rareEventInNormal}, {"keptWindowIsTrue", keptWindowIsTrue}, {"normalKeepsTheLastEvent", normalKeepsTheLastEvent}, {"keptEventIsNeverStale", keptEventIsNeverStale}, {"keptSurvivesTheWait", keptSurvivesTheWait}, {"numbersFollowTheLastEvent", numbersFollowTheLastEvent}, {"tapeComesBackWhole", tapeComesBackWhole}, {"filesSpareTheRoll", filesSpareTheRoll}, {"fileKeepsItsVolts", fileKeepsItsVolts},
+        {"rareEventInNormal", rareEventInNormal}, {"keptWindowIsTrue", keptWindowIsTrue}, {"normalKeepsTheLastEvent", normalKeepsTheLastEvent}, {"keptEventIsNeverStale", keptEventIsNeverStale}, {"keptSurvivesTheWait", keptSurvivesTheWait}, {"numbersFollowTheLastEvent", numbersFollowTheLastEvent}, {"tapeComesBackWhole", tapeComesBackWhole}, {"keptOnRarePaths", keptOnRarePaths}, {"filesSpareTheRoll", filesSpareTheRoll}, {"fileKeepsItsVolts", fileKeepsItsVolts},
         {"savedOverTheList", savedOverTheList}, {"settingsDoNotBreakWaiting", settingsDoNotBreakWaiting},
         {"fileList", fileList}, {"unsavedRecordIsAsked", unsavedRecordIsAsked}, {"damagedRecordsAreRefused", damagedRecordsAreRefused},
         {"russianText", russianText}, {"menuRowsFit", menuRowsFit}, {"popupShowsTheValue", popupShowsTheValue}, {"popupFits", popupFits}, {"popupKeepsSearching", popupKeepsSearching}, {"firstEventDrawsOnce", firstEventDrawsOnce}, {"russianKeysAreSafe", russianKeysAreSafe},

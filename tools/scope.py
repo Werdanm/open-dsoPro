@@ -288,7 +288,7 @@ class Scope:
                 return
             if now != seen:
                 seen, stuck = now, time.time()
-            elif time.time() - stuck > 10:
+            elif time.time() - stuck > (10 if self.ocd.proc else 60):              # чужой порт: там может быть эмулятор, он медленный
                 raise Error('прошивка не отвечает: часы прибора стоят. Где именно, покажет scope.py crash')
             time.sleep(min(0.05, ms / 4000))
 
