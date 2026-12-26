@@ -1,92 +1,83 @@
 # open-dsoPro
 
-Открытая прошивка осциллографа FNIRSI DSO Pro: GD32F103RCT6 (Cortex-M3, 120 МГц, 256 КБ flash, 48 КБ RAM),
-АЦП TLC5510, экран 320×240. C++20, PlatformIO. Одно ядро и три сборки: плата, симулятор Windows, тесты.
+Open firmware for the FNIRSI DSO Pro oscilloscope: GD32F103RCT6 (Cortex-M3, 120 MHz, 256 KB flash, 48 KB RAM),
+TLC5510 ADC, 320×240 screen. C++20, PlatformIO. One core, three builds: board, Windows simulator, tests.
 
-Этот файл заменяет повторное изучение проекта. Подробности для пользователя прибора в README.md.
+Reply to the user in Russian.
 
-## Как читать код
+If you are a review session, follow REVIEW.md
 
-- Начинать с карты ниже, затем открывать `.hpp`: в шапке каждого описано, что он делает и почему так.
-- Большие файлы целиком не читать. Найти место и прочитать нужный кусок:
-  - `src/core/app.cpp`: `grep -n '^// ---' src/core/app.cpp` даёт разделы, `grep -n ' App::' src/core/app.cpp` функции
-  - `src/tests/main.cpp`: `grep -n '^static void ' src/tests/main.cpp`
-  - `README.md`: `grep -n '^##' README.md`
-  - `src/core/font/font_data.hpp` создан скриптом, читать незачем
-- После чужого коммита смотреть `git show HEAD` или `git diff <прежний коммит>..HEAD`, а не файлы заново.
-- Перед правкой прочитать изменяемое место, если с прошлого чтения был чужой коммит или сжатие контекста.
-- Вывод сборки и тестов сокращать, целиком он нужен только при ошибке.
+## File map
 
-## Карта
+Start here, then open the `.hpp`: its header says what the module does and why. Don't read large files whole,
+see [how to search them](docs/development.md#reading-the-code).
 
-`src/core`: ядро, о железе не знает.
+`src/core`: the core, knows nothing about the hardware.
 
-| Файлы | Что там |
+| Files | Contents |
 |---|---|
-| `hal.hpp` | граница с железом, общая память `ring`, разрешённые адреса SPI-флеш |
-| `app` | прибор целиком: кнопки, меню, автонастройка, файлы, главный цикл `tick`, экран |
-| `acquisition` | захват: предзапись, поиск триггера, упаковка точек, Peak и HD |
-| `trigger`, `adc_code.hpp` | программный триггер; порядок битов АЦП на порту C |
-| `record.hpp` | готовая запись, виды хранения Raw, Packed, Peak, Hd |
-| `scales` | развёртки, пределы, выбор частоты выборки |
-| `view`, `phosphor`, `average`, `reference` | запись в 300 столбцов, люминофор, усреднение, опорная кривая |
-| `paint`, `font/`, `lang.hpp`, `menu` | рисование, шрифт, перевод, состав меню |
-| `files`, `capture_file`, `screenshot`, `deflate`, `crc.hpp` | файлы на SPI-флеш, запись в `.gz`, PNG, сжатие |
-| `calibration`, `settings_store`, `battery.hpp` | калибровка, настройки, заряд |
-| `remote` | управление с ПК через отладчик, вторая половина в `tools/scope.py` |
+| `hal.hpp` | hardware boundary, shared memory `ring`, allowed SPI flash addresses |
+| `app` | the whole instrument: buttons, menu, autoset, files, main loop `tick`, screen |
+| `acquisition` | capture: pretrigger, trigger search, point packing, Peak and HD |
+| `trigger`, `adc_code.hpp` | software trigger; ADC bit order on port C |
+| `record.hpp` | finished record, storage kinds Raw, Packed, Peak, Hd |
+| `scales` | timebases, voltage ranges, sample rate selection |
+| `view`, `phosphor`, `average`, `reference` | record to 300 columns, phosphor, averaging, reference curve |
+| `paint`, `font/`, `lang.hpp`, `menu` | drawing, font (`font_data.hpp` is generated), translation, menu contents |
+| `files`, `capture_file`, `screenshot`, `deflate`, `crc.hpp` | files on SPI flash, saving to `.gz`, PNG, compression |
+| `calibration`, `settings_store`, `battery.hpp` | calibration, settings, battery charge |
+| `remote` | control from the PC through the debugger; the other half is `tools/scope.py` |
 
-Остальное:
-
-| Где | Что там |
+| Elsewhere | Contents |
 |---|---|
-| `src/target` | плата: `hal_gd32.cpp` железо, `main.cpp` запуск и самопроверка, `startup.cpp` векторы и сбои, `fast_capture.S` чтение АЦП на 20 млн/с |
-| `src/sim` | `sim_hal.cpp` модель платы с виртуальным временем, `main.cpp` окно и снимки, `debugger.cpp` изображает OpenOCD |
-| `src/tests/main.cpp` | все тесты, список в `main()` в конце файла |
-| `tools` | `scope.py` управление прибором, `emulate.py` запуск настоящей `firmware.elf` на ПК, `check_*.py` проверки, `bench.py` прогон на сигналах с ESP32, `signals.py` те же сигналы для проверки руками, `generator/` её прошивка (отдельный проект) |
-| `docs` | `hardware-limits.md` пределы железа, `raw-format.md` формат записи |
-| `local/` | разбор стока и копии флеш, в git не входит |
+| `src/target` | board: `hal_gd32.cpp` hardware, `main.cpp` startup and self-test, `startup.cpp` vectors and faults, `fast_capture.S` ADC reads at 20 MSa/s |
+| `src/sim` | `sim_hal.cpp` board model with virtual time, `main.cpp` window and screenshots, `debugger.cpp` imitates OpenOCD |
+| `src/tests/main.cpp` | all tests; list them in `main()` at the end of the file, otherwise they don't run |
+| `tools` | device control, board emulator, checks, signal generator: [details](docs/development.md#tools) |
+| `docs` | `development.md` working on the code, `hardware-limits.md` hardware limits, `raw-format.md` record format; `ru/` Russian versions for people |
+| `local/` | stock firmware analysis, flash dumps, `dap.md`; not in git, so only in the main checkout |
 
-## Команды
+## Build and test
 
-`pio` может не быть в PATH: тогда `~/.platformio/penv/Scripts/pio.exe`. Запускать из корня.
+Run from the root. If `pio` is not in PATH, use `~/.platformio/penv/Scripts/pio.exe`. Show full output only on errors.
 
 ```
-pio run -s -e tests                                        собрать тесты
-.pio/build/tests/program.exe "adcBits,menuRowsFit"         только названные тесты
-sh tools/run_tests.sh                                      все тесты и проверка scope.py, около минуты
-pio run -e dsopro                                          прошивка, в конце занятые RAM и flash
-python tools/check_board.py                                собранная прошивка в эмуляторе (pip install unicorn)
-.pio/build/sim/program.exe --signal runt --keys "auto wait500 menu" --shot out.png     снимок экрана без окна
-.pio/build/sim/program.exe --gen "square 10 500" --keys auto --shot out.png     то же с сигналом генератора, команды в tools/generator/src/command.hpp
+pio run -s -e tests                                  build the tests
+.pio/build/tests/program.exe "adcBits,menuRowsFit"   only the named tests
+sh tools/run_tests.sh                                all tests, scope.py check, bench.py --sim; about a minute
+pio run -e dsopro                                    firmware, prints RAM and flash usage
+python tools/check_board.py                          built firmware in the emulator (pip install unicorn)
 ```
 
-- По ходу работы запускать названные тесты, перед завершением все, плюс сборку `dsopro`.
-- После правок в `src/target`, `hal.hpp`, `remote` или `scope.py` ещё и `check_board.py`.
-- Новый тест обязательно добавить в список в `main()`, иначе он не запустится.
-- Эмулятор не знает настоящей скорости команд. Скорость проверяется только самопроверкой на приборе.
+- While working, run the named tests. Before finishing, run all of them and build `dsopro`.
+- After changes in `src/target`, `hal.hpp`, `remote` or `scope.py`, also run `check_board.py`.
+- Simulator screenshots, `bench.py` and the real device: [docs/development.md](docs/development.md).
 
-- `python tools/bench.py --sim [проверка]` гоняет все проверки в симуляторе, секунд семь. На приборе по умолчанию идёт короткий набор, до трёх минут: только то, что зависит от железа. Рисование и расчёты проверять в симуляторе, на прибор их не добавлять. На приборе он сбрасывает настройки.
+## Never break
 
-## Связь с прибором
+- Flash the device (`-t upload`, `-t esp32`, `scope.py program`) and especially run `scope.py unlock` only when the user
+  directly asks. `unlock` erases the internal flash.
+- The firmware writes only to the SPI flash areas allowed in `hal.hpp`. Never touch the stock activation key at 0x190000...0x192FFF.
+- `stock-backup/` is closed to agents in `.claude/settings.json`: don't read it or work around the ban.
+- The core reaches hardware only through `hal::` and has no heap, exceptions or floating point.
+  Before editing code, read the [code rules](docs/development.md#code-rules).
 
-- Прибор подключён через ESP32 (DAP) по Wi-Fi. Перед работой с ним прочитать `local/dap.md`: там адрес DAP, проверка связи и разбор ошибок.
-- DAP сама подключается к домашней сети. Точку доступа на ноутбуке не включать, она нужна только вне дома.
-- Указывать IP из `local/dap.md`, а не `dap.local`: имя может вести на старый адрес.
+## Commits
 
-## Правила кода
+- Commit only when the user asks. Never commit the stock firmware, flash dumps or anything from `local/`.
+- Messages are in Russian. The title says what was done, a list of changes with hyphens goes below.
+- State what was checked and where: tests, simulator, emulator or the real device.
+- If behavior changes, update README in the same commit. README and code comments are in Russian,
+  `docs/*.md` in English; if a file also exists in `docs/ru/`, change both.
+- If the working tree has changes that aren't yours, add only your own files by name, without `git add -A` or `git add -u`.
 
-- Ядро обращается к железу только через `hal::`. Новая функция там нужна в обеих реализациях: `hal_gd32.cpp` и `sim_hal.cpp`.
-- В ядре нет кучи, исключений и чисел с плавающей точкой. Стек 4 КБ, RAM почти занята: большие буферы брать из общей памяти `ring`.
-- Прошивка пишет только в разрешённые области SPI-флеш: файлы, калибровка, настройки. Адреса заданы в `hal.hpp`. Ключ активации стока 0x190000...0x192FFF не трогать.
-- Потерянные выборки и пропущенные события прибор показывает честно, прятать их нельзя.
-- Новый текст на экране сразу на двух языках: `tr("Long", "Долгое"_ru)`. Строку меню проверяет `menuRowsFit`.
-- Комментарии, README и описания коммитов на русском. Комментарий объясняет, почему так.
-- Меняется поведение: обновить README. Проверенное на приборе отличать от расчётного и проверенного в симуляторе.
-- Картинки в README и `docs/` сжимать без потерь, PNG с палитрой.
+## Receiving a review
 
-## Осторожно
+For the main session, when a review report arrives:
 
-- Прошивка прибора (`-t upload`, `-t esp32`, `scope.py program`) и особенно `scope.py unlock` только по прямой просьбе. `unlock` стирает внутреннюю flash.
-- `stock-backup/` закрыт для агентов в `.claude/settings.json`: не читать и не обходить запрет.
-- Стоковую прошивку, копии флеш и содержимое `local/` не коммитить.
-- Коммит только по просьбе. Заголовок: что сделано, ниже список изменений через дефис.
+1. Read the whole report file, not the truncated notification.
+2. Show the user the list of findings as is, with your opinion on each, and pass on the questions word for word.
+3. Make fixes only after the user answers.
+4. After the fixes, add a status table to the report: finding number, status (внесено / частично / не внесено), why, commit.
+   Every finding has a status before you commit. Fill in the commit hash right after committing.
+5. Add the line `Ревью <тема>: R1–R5` to the commit message, with the actual finding numbers.

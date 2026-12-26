@@ -1,119 +1,122 @@
-# Ограничения железа
+# Hardware limits
 
-Здесь то, что прошивкой не исправить. Прочитать до того, как искать неисправность в схеме.
+[Russian version](ru/hardware-limits.md)
 
-Пометки: **[сток]** следует из кода заводской прошивки, **[расчёт]** посчитано из этих данных,
-**[оценка]** зависит от щупа и экземпляра, **[?]** не проверено. На реальной плате пока измерена скорость (DMA и чтение АЦП процессором),
-проверены переключение AC/DC и сходство грубых ступеней усиления между собой. Точность вольт не сверялась.
+What firmware cannot fix. Read this before looking for a fault in the circuit.
 
-## 1. Щуп X10 рисует выброс, которого нет
+Marks: **[stock]** follows from the stock firmware code, **[calculated]** computed from that data,
+**[estimate]** depends on the probe and the unit, **[?]** not verified. So far, what has been measured on the real board is speed
+(DMA and ADC reads by the CPU); AC/DC switching and the agreement of the coarse gain steps with each other have been checked.
+Voltage accuracy has not been verified.
 
-**Как выглядит.** На каждом крутом фронте острый пик, который за 100...200 мкс спадает до ровной полки.
-Так было на дешёвом инверторе 220 В с модифицированной синусоидой: выброс искали в инверторе,
-а его там не было.
+## 1. The X10 probe draws an overshoot that isn't there
 
-**Почему.** Щуп X10 рассчитан на вход 1 МОм, а здесь около 400 кОм [расчёт]. Щуп делит сигнал двумя путями:
+**What it looks like.** Every steep edge has a sharp peak that decays to a flat level in 100...200 µs.
+This happened on a cheap 220 V modified sine inverter: the overshoot was searched for in the inverter, but it wasn't there.
 
-- медленную часть делят резисторы: (9 МОм + 400 кОм) / 400 кОм = **23,5**;
-- быстрый фронт делят конденсаторы. У щупа, настроенного на обычном осциллографе, это **10**.
+**Why.** The X10 probe is designed for a 1 MΩ input, and here it is about 400 kΩ [calculated]. The probe divides the signal in two ways:
 
-Прибор умножает всё на 23,5. Полка получается верной, а фронт завышен до 23,5 / 10 ≈ **2,35 раза** [расчёт].
-Перепад 300 В может начаться с пика около 700 В, если его не обрежет край диапазона.
-Пик спадает с постоянной времени около 50 мкс [оценка].
+- resistors divide the slow part: (9 MΩ + 400 kΩ) / 400 kΩ = **23.5**;
+- capacitors divide the fast edge. For a probe adjusted on an ordinary oscilloscope this is **10**.
 
-**Как проверить, настоящий ли выброс**
+The device multiplies everything by 23.5. The flat level is right, but the edge is too high by 23.5 / 10 ≈ **2.35 times** [calculated].
+A 300 V step may start with a peak of about 700 V, unless the edge of the range clips it.
+The peak decays with a time constant of about 50 µs [estimate].
 
-1. Подать на щуп X10 чистый прямоугольник 1 кГц в несколько вольт с генератора или с калибратора
-   другого осциллографа. Если выброс той же формы есть и там, его рисует щуп.
-2. Посмотреть тот же низковольтный прямоугольник в X1. Там делителя нет, и выброс должен исчезнуть.
-3. Признак ложного выброса: его высота всегда одна и та же доля перепада, а длительность не зависит
-   от нагрузки и частоты.
+**How to check whether the overshoot is real**
 
-Сеть и инвертор 220 В в X1 не подключать: в этом режиме прибор измеряет только до ±23 В.
+1. Feed the X10 probe a clean 1 kHz square wave of a few volts from a generator or another oscilloscope's calibrator.
+   If an overshoot of the same shape is there too, the probe draws it.
+2. Look at the same low-voltage square wave in X1. There is no divider, so the overshoot should disappear.
+3. Sign of a false overshoot: its height is always the same fraction of the step, and its duration doesn't depend
+   on load or frequency.
 
-**Что делать**
+Do not connect mains or a 220 V inverter in X1: in this mode the device measures only up to ±23 V.
 
-- Покрутить подстроечный конденсатор щупа по прямоугольнику. Его хода может не хватить [оценка].
-- Если не хватило, поставить параллельно входу прибора конденсатор, примерно 150...200 пФ [оценка],
-  и подстроить точно щупом. В X1 он будет дополнительно нагружать измеряемую схему.
-- Если ничего не менять, верить полкам и частоте, но не высоте и форме фронтов. Vpp, Max и Min
-  берут самый пик, поэтому тоже завышены.
+**What to do**
 
-**Старые записи в ×10.** На другом осциллографе этот щуп делит на 10, здесь на 23,0...24,0 в зависимости
-от ступени. Если считать, что здесь тоже 10, напряжение выйдет заниженным в 2,3 раза.
+- Turn the probe's trimmer capacitor using a square wave. Its range may not be enough [estimate].
+- If it isn't, put a capacitor of about 150...200 pF [estimate] in parallel with the device input
+  and fine-tune with the probe. In X1 it will additionally load the circuit under test.
+- If you change nothing, trust the flat levels and frequency, but not the height and shape of edges. Vpp, Max and Min
+  take the very peak, so they are too high as well.
 
-## 2. Настоящей чувствительности 50 мВ/дел нет
+**Old records in ×10.** On another oscilloscope this probe divides by 10, here by 23.0...24.0 depending on the gain step.
+Assuming 10 here too gives a voltage that is 2.3 times too low.
 
-Самая чувствительная аппаратная ступень в стоке подписана **200 мВ/дел**. Пределы 100 и 50 мВ/дел
-включают её же и просто растягивают картинку в 2 и 4 раза. То же с 500 мВ/дел: это растянутая
-ступень 1 В/дел [сток].
+## 2. There is no real 50 mV/div sensitivity
 
-Один шаг АЦП на этой ступени равен **4,25 мВ** [расчёт]. Поэтому:
+The most sensitive hardware step is labeled **200 mV/div** in the stock firmware. The 100 and 50 mV/div ranges
+use the same step and just stretch the picture 2 and 4 times. The same goes for 500 mV/div: it is the stretched
+1 V/div step [stock].
 
-- на 50 мВ/дел в клетке всего 12 шагов, линия ступенчатая;
-- сигнал 10 мВ занимает 2...3 шага, о его форме судить нельзя;
-- сигнал меньше 4 мВ может не появиться совсем;
-- пульсации питания в единицы милливольт этим прибором не измерить, нужен внешний усилитель.
+One ADC step here is **4.25 mV** [calculated]. So:
 
-Режим HD усредняет выборки и на медленных развёртках уменьшает шум, но усиления не добавляет.
+- at 50 mV/div a division has only 12 steps, the line looks like stairs;
+- a 10 mV signal takes 2...3 steps, its shape cannot be judged;
+- a signal below 4 mV may not appear at all;
+- power supply ripple of a few millivolts cannot be measured with this device, an external amplifier is needed.
 
-В X10 всё в 23,5 раза грубее: шаг не меньше **0,1 В**. Для слабых сигналов нужен X1.
+HD mode averages samples and reduces noise on slow timebases, but adds no gain.
 
-## 3. Что видит каждая ступень
+In X10 everything is 23.5 times coarser: a step is at least **0.1 V**. Weak signals need X1.
 
-Аппаратных ступеней пять. Пределы здесь как в open-dsoPro, цифры [расчёт] по коэффициентам стока.
-Размах указан при нуле в середине экрана.
+## 3. What each step sees
 
-| X1, на клетку | X10, на клетку | Шаг X1 | Размах X1 | Шаг X10 | Размах X10 |
+There are five hardware steps. The ranges are those of open-dsoPro, the numbers are [calculated] from the stock coefficients.
+The span is given with zero in the middle of the screen.
+
+| X1, per division | X10, per division | X1 step | X1 span | X10 step | X10 span |
 |---|---|---|---|---|---|
-| 10 и 5 В | 200 и 100 В | 183 мВ | ±23 В | 4,2 В | ±535 В |
-| 2 В | 50 В | 92 мВ | ±11,7 В | 2,2 В | ±273 В |
-| 1 В | 20 В | 38 мВ | ±4,8 В | 0,9 В | ±114 В |
-| 500 и 200 мВ | 10 и 5 В | 18,5 мВ | ±2,3 В | 0,44 В | ±56 В |
-| 100 и 50 мВ | 2 и 1 В | 4,25 мВ | ±0,54 В | 0,1 В | ±13 В |
+| 10 and 5 V | 200 and 100 V | 183 mV | ±23 V | 4.2 V | ±535 V |
+| 2 V | 50 V | 92 mV | ±11.7 V | 2.2 V | ±273 V |
+| 1 V | 20 V | 38 mV | ±4.8 V | 0.9 V | ±114 V |
+| 500 and 200 mV | 10 and 5 V | 18.5 mV | ±2.3 V | 0.44 V | ±56 V |
+| 100 and 50 mV | 2 and 1 V | 4.25 mV | ±0.54 V | 0.1 V | ±13 V |
 
-- АЦП восьмибитный: всего 256 уровней. Точнее одного шага прибор не измеряет.
-- На 10 В/дел видно только ±2,3 клетки из ±4, на 200 В/дел со щупом X10 ±2,7. Дальше сигнал обрезан, вверху справа появится `CLIP`.
-  Более грубой ступени у прибора нет. Недоступная часть экрана закрашена:
+- The ADC is 8-bit: only 256 levels. The device cannot measure more precisely than one step.
+- At 10 V/div only ±2.3 divisions out of ±4 are visible, at 200 V/div with the X10 probe ±2.7. Beyond that the signal is clipped
+  and `CLIP` appears at the top right. The device has no coarser step. The unavailable part of the screen is shaded:
 
-  ![10 В/дел](blind-area.png)
-- Для последней ступени в X10 у стока нет коэффициента, взято среднее по остальным.
-- Размах в таблице говорит, что поместится в АЦП, а **не** какое напряжение безопасно. Допустимое
-  напряжение входа неизвестно [?], у щупа оно написано на корпусе.
+  ![10 V/div](blind-area.png)
+- The stock firmware has no coefficient for the last step in X10, the average of the others is used.
+- The span in the table says what fits into the ADC, **not** what voltage is safe. The maximum allowed input
+  voltage is unknown [?]; the probe has its own printed on the body.
 
-## 4. Скорость
+## 4. Speed
 
-- АЦП TLC5510 рассчитан не больше чем на **20 млн выборок в секунду**. Сток на пределах до 2 мкс/дел
-  столько и берёт, читая АЦП процессором [сток]. open-dsoPro делает так же до 20 мкс/дел, если включена настройка 20MSa/s (темп чтения на приборе проверен),
-  без неё и на 50 мкс/дел 15 млн, дальше 10 млн и меньше.
-- При 20 млн на период 1 МГц приходится 20 точек, на период 10 МГц две. Форму прямоугольника
-  разумно смотреть примерно до 1 МГц.
-- Сигнал быстрее половины частоты выборки (10 МГц при 20 млн) не пропадает, а **притворяется медленным** (наложение частот). Если частота
-  на экране странная, переключить развёртку: у настоящего сигнала показания Freq не изменятся.
-- Полоса входных цепей точно не измерена. На меандре 500 кГц в X1 фронт нарастает с постоянной времени около 70 нс,
-  это примерно 2 МГц [оценка]. Сюда входят щуп и источник сигнала, сам прибор может быть быстрее.
-- **На 20 млн выборок Single и Normal пропускают события**: процессор занят чтением АЦП целиком,
-  искать одновременно ему нечем. Это потолок железа. Поэтому по умолчанию все режимы работают на 15 млн
-  без пауз (проверено на приборе), поиск импульса по ширине на 10 млн. 20 млн включаются настройкой Menu, Trigger, 20MSa/s. Подробно в README.
+- The TLC5510 ADC is rated for at most **20 MSa/s**. On ranges up to 2 µs/div the stock firmware
+  uses exactly that, reading the ADC with the CPU [stock]. open-dsoPro does the same up to 20 µs/div if the 20MSa/s setting is on
+  (the read rate has been verified on the device); without it and at 50 µs/div it is 15 MSa/s, then 10 MSa/s and below.
+- At 20 MSa/s a 1 MHz period gets 20 points, a 10 MHz period gets two. It makes sense to look at the shape
+  of a square wave up to about 1 MHz.
+- A signal faster than half the sample rate (10 MHz at 20 MSa/s) doesn't disappear but **pretends to be slow** (aliasing).
+  If the frequency on the screen is strange, switch the timebase: for a real signal the Freq reading won't change.
+- The bandwidth of the input circuits hasn't been measured precisely. On a 500 kHz square wave in X1 the edge rises with a time
+  constant of about 70 ns, which is about 2 MHz [estimate]. This includes the probe and the signal source, the device itself may be faster.
+- **At 20 MSa/s Single and Normal miss events**: the CPU is fully busy reading the ADC
+  and has nothing left to search with. This is a hardware ceiling. So by default all modes run at 15 MSa/s
+  without gaps (verified on the device), and the pulse width search at 10 MSa/s. 20 MSa/s is turned on by Menu, Trigger, 20MSa/s. Details in README.
 
-## 5. Безопасность
+## 5. Safety
 
-- Гальванической развязки между щупом, USB и отладчиком нет: считать так, пока не доказано обратное [?].
-- **Земля щупа, похоже, не то же самое, что GND на разъёме SWD.** Если соединить их снаружи (отладчик и источник сигнала включены
-  в один компьютер), сигнал уходит в зашкал вниз: проверено на приборе. Вероятно, между ними есть напряжение [?], тогда такое
-  соединение замыкает его накоротко. Отладчик питать отдельно от измеряемой схемы. С USB самого прибора, возможно, то же [?].
-- В сети и на выходе инвертора 220 В любой провод может быть под напряжением. Зажим земли сделает
-  таким же весь прибор вместе с разъёмом USB. Измерять только от батареи, без USB,
-  и не касаться прибора во время измерения.
-- Надёжнее дифференциальный щуп.
+- There is no galvanic isolation between the probe, USB and the debugger: assume so until proven otherwise [?].
+- **The probe ground is apparently not the same as GND on the SWD connector.** If they are connected externally (the debugger and the
+  signal source are plugged into one computer), the signal goes off scale downwards: verified on the device. There is probably a voltage
+  between them [?], in which case such a connection short-circuits it. Power the debugger separately from the circuit under test.
+  The device's own USB may behave the same way [?].
+- In mains and at the output of a 220 V inverter any wire may be live. The ground clip puts the whole device,
+  including the USB connector, at the same potential. Measure only on battery power, without USB,
+  and don't touch the device during the measurement.
+- A differential probe is safer.
 
-## Что измерить на плате
+## What to measure on the board
 
-| Что | Как | Ожидается |
+| What | How | Expected |
 |---|---|---|
-| Сопротивление входа | мультиметром на выключенном приборе, режим DC | около 400 кОм |
-| Деление щупа | одно известное напряжение в X1 и в X10 | показания совпадают |
-| Ложный выброс | прямоугольник 1 кГц в X10 до и после подстройки щупа | до подстройки пик до 2,35 перепада |
-| Напряжение между землёй щупа и GND разъёма SWD | мультиметром на включённом приборе, от батареи, отладчик и щуп отключены | неизвестно, записать сюда |
-| Шум входа | вход замкнут, предел 50 мВ/дел | 24.12.2026, щуп X1 на выключенной плате, AC: случайный шум меньше 0,25 кода на 50 мВ/дел, на 0,2 и 1 В/дел не виден совсем. Но чётные и нечётные выборки постоянно отличаются на 1 код: вероятно, у АЦП два поочерёдно работающих блока [?] |
-| Полоса | синус постоянной амплитуды, поднимать частоту до падения до 0,7 | неизвестно, записать сюда |
+| Input resistance | multimeter on the switched-off device, DC mode | about 400 kΩ |
+| Probe division | one known voltage in X1 and X10 | readings match |
+| False overshoot | 1 kHz square wave in X10 before and after adjusting the probe | before adjustment, a peak of up to 2.35 of the step |
+| Voltage between probe ground and GND of the SWD connector | multimeter on the switched-on device, on battery, debugger and probe disconnected | unknown, record it here |
+| Input noise | input shorted, 50 mV/div range | 24.12.2026, X1 probe on a switched-off board, AC: random noise below 0.25 code at 50 mV/div, not visible at all at 0.2 and 1 V/div. But even and odd samples constantly differ by 1 code: the ADC probably has two blocks working in turn [?] |
+| Bandwidth | sine of constant amplitude, raise the frequency until it falls to 0.7 | unknown, record it here |

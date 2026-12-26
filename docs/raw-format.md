@@ -1,40 +1,42 @@
-# Формат сырой записи
+# Raw record format
 
-Файл `.gz` обычный: его распакует любой архиватор или `gzip` в Python. Внутри один файл `dsoN.raw`:
-заголовок 64 байта и точки. Все числа младшим байтом вперёд.
+[Russian version](ru/raw-format.md)
 
-| Смещение | Тип | Что |
+The `.gz` file is ordinary: any archiver or Python's `gzip` unpacks it. Inside is one file, `dsoN.raw`:
+a 64-byte header and the points. All numbers are little-endian.
+
+| Offset | Type | Contents |
 |---|---|---|
-| 0 | 5 байт | `DSOR` и версия формата, сейчас 1 |
-| 5 | u8 | вид точек: 0 и 1 обычные, 2 Peak, 3 HD |
-| 6 | u8 | бит 0: был триггер, бит 1: щуп X10, бит 2: AC |
-| 7 | u8 | аппаратная ступень усиления, 0...4 |
-| 8 | u32 | сколько точек, N |
-| 12 | u32 | тактов на точку |
-| 16 | u32 | тактов на выборку АЦП |
-| 20 | u32 | тактов в секунде, 120 000 000 |
-| 24 | i64 | номер точки триггера × 65536, дробный |
-| 32 | u32 | сколько выборок потерял DMA; не 0: время в записи неверно |
-| 36 | i32 | микровольт на код АЦП, с калибровкой и щупом |
-| 40 | i16 | код нуля вольт |
-| 42 | i16 | сдвиг нуля на экране, пиксели |
-| 44 | i32 | столбец экрана, где стоит триггер |
-| 48 | i32 | уровень триггера, мкВ |
-| 52 | u8, u8 | номера развёртки и предела в `src/core/scales.hpp` |
-| 54 | u8, u8 | тип триггера и условие ширины |
-| 56 | u32 | ширина импульса, нс |
-| 60 | 4 байта | нули |
+| 0 | 5 bytes | `DSOR` and the format version, currently 1 |
+| 5 | u8 | point kind: 0 and 1 normal, 2 Peak, 3 HD |
+| 6 | u8 | bit 0: triggered, bit 1: X10 probe, bit 2: AC |
+| 7 | u8 | hardware gain step, 0...4 |
+| 8 | u32 | number of points, N |
+| 12 | u32 | clock cycles per point |
+| 16 | u32 | clock cycles per ADC sample |
+| 20 | u32 | clock cycles per second, 120,000,000 |
+| 24 | i64 | trigger point number × 65536, fractional |
+| 32 | u32 | samples lost by DMA; if not 0, time in the record is wrong |
+| 36 | i32 | microvolts per ADC code, including calibration and probe |
+| 40 | i16 | code of zero volts |
+| 42 | i16 | zero offset on the screen, pixels |
+| 44 | i32 | screen column of the trigger |
+| 48 | i32 | trigger level, µV |
+| 52 | u8, u8 | timebase and voltage range numbers in `src/core/scales.hpp` |
+| 54 | u8, u8 | trigger type and width condition |
+| 56 | u32 | pulse width, ns |
+| 60 | 4 bytes | zeros |
 
-**Точки** записаны разностями соседних, так они сжимаются вдвое лучше. Первая разность берётся от нуля.
+**Points** are stored as differences between neighbors, which compresses twice as well. The first difference is taken from zero.
 
-- **Обычные:** N байт. Код точки = предыдущий код + байт, по модулю 256.
-- **Peak:** N байт разностей минимума, затем N байт «максимум минус минимум» той же точки.
-- **HD:** значение равно коду × 16. N младших байтов разности, затем N старших. Сложение по модулю 65536.
+- **Normal:** N bytes. Point code = previous code + byte, modulo 256.
+- **Peak:** N bytes of minimum differences, then N bytes of "maximum minus minimum" for the same point.
+- **HD:** the value equals code × 16. N low bytes of the difference, then N high bytes. Addition is modulo 65536.
 
-Время точки `i` от триггера: `(i - триггер / 65536) × тактов на точку / 120 000 000` секунд.
-Напряжение: `(код - код нуля) × микровольт на код`.
+Time of point `i` from the trigger: `(i - trigger / 65536) × cycles per point / 120,000,000` seconds.
+Voltage: `(code - zero code) × microvolts per code`.
 
-Готовый разбор: `python tools/scope.py csv=dso12.gz` или класс `Raw` в `tools/scope.py`.
+Ready-made parser: `python tools/scope.py csv=dso12.gz` or the `Raw` class in `tools/scope.py`.
 
-**Обратно в прибор** годится только gzip с повторами не дальше 512 байт: на большее у него нет памяти.
-`scope.py put=файл.gz` пересжимает сам, поэтому подойдёт и файл, перепакованный другой программой.
+**Back to the device** only gzip with matches no farther than 512 bytes works: it has no memory for more.
+`scope.py put=file.gz` recompresses by itself, so a file repacked by another program is fine too.
