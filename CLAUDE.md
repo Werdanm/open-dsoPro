@@ -34,7 +34,7 @@ see [how to search them](docs/development.md#reading-the-code).
 | `src/sim` | `sim_hal.cpp` board model with virtual time, `main.cpp` window and screenshots, `debugger.cpp` imitates OpenOCD |
 | `src/tests/main.cpp` | all tests; list them in `main()` at the end of the file, otherwise they don't run |
 | `tools` | device control, board emulator, checks, signal generator: [details](docs/development.md#tools) |
-| `docs` | `development.md` working on the code, `hardware-limits.md` hardware limits, `raw-format.md` record format; `ru/` Russian versions for people |
+| `docs` | `development.md` working on the code, `hardware-limits.md` hardware limits, `raw-format.md` record format; `ru/` user documentation in Russian: device behavior, flashing, PC tools |
 | `local/` | stock firmware analysis, flash dumps, `dap.md`; not in git, so only in the main checkout |
 
 ## Build and test
@@ -67,8 +67,8 @@ python tools/check_board.py                          built firmware in the emula
 - Commit only when the user asks. Never commit the stock firmware, flash dumps or anything from `local/`.
 - Messages are in Russian. The title says what was done, a list of changes with hyphens goes below.
 - State what was checked and where: tests, simulator, emulator or the real device.
-- If behavior changes, update README in the same commit. README and code comments are in Russian,
-  `docs/*.md` in English; if a file also exists in `docs/ru/`, change both.
+- If behavior changes, update `docs/ru/` (and README if its overview is affected) in the same commit. README, `docs/ru/` and code
+  comments are in Russian, `docs/*.md` in English. `hardware-limits.md` and `raw-format.md` exist in both languages: change both.
 - If the working tree has changes that aren't yours, add only your own files by name, without `git add -A` or `git add -u`.
 
 ## Receiving a review
