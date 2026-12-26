@@ -22,13 +22,18 @@ bool joined(const View& v, int x, Column& c) {
 constexpr int kPen = 13;                                  // половина толщины луча, 1/16 пикселя
 constexpr uint64_t kBigDot = 65536 / 4;                   // от четырёх пикселей между выборками точка 3×3
 
-// Вертикальный штрих; края сглажены по доле пикселя.
-// coarse: меньше оттенков. С двумя кривыми иначе набралось бы больше 256 цветов, а в PNG их столько.
-void stroke(uint16_t* buf, const Vertical& v, Column c, int pen, uint16_t color, bool coarse) {
+// Строки, которые займёт штрих.
+Rows strokeRows(const Vertical& v, Column c, int pen) {
     const int top = v.rowQ4(c.hi) - pen + 8, bottom = v.rowQ4(c.lo) + pen + 8;
-    if (bottom <= 0 || top >= kWaveH * 16) return;
-    const int r0 = std::clamp(top >> 4, 0, kWaveH - 1), r1 = std::clamp((bottom - 1) >> 4, 0, kWaveH - 1);
-    for (int r = r0; r <= r1; ++r) {
+    if (bottom <= 0 || top >= kWaveH * 16) return {};
+    return {std::clamp(top >> 4, 0, kWaveH - 1), std::clamp((bottom - 1) >> 4, 0, kWaveH - 1)};
+}
+// Вертикальный штрих; края сглажены по доле пикселя.
+// Только строки from...to. coarse: меньше оттенков. С двумя кривыми иначе набралось бы больше 256 цветов, а в PNG их столько.
+void stroke(uint16_t* buf, const Vertical& v, Column c, int pen, uint16_t color, bool coarse, int from, int to) {
+    const int top = v.rowQ4(c.hi) - pen + 8, bottom = v.rowQ4(c.lo) + pen + 8;
+    const Rows rows = strokeRows(v, c, pen);
+    for (int r = std::max(rows.top, from); r <= std::min(rows.bottom, to); ++r) {
         const int cover = std::min(bottom, r * 16 + 16) - std::max(top, r * 16);
         const int alpha = std::clamp(cover, 0, 16) * 2;
         buf[r] = blend(buf[r], color, coarse ? (alpha + 4) & ~7 : alpha);
@@ -227,17 +232,86 @@ static void popupColumn(uint16_t* plot, const Popup& p, int x, const Theme& t) {
     stretchedColumn(plot, 0, kPlotH, x, centered(p.value, Popup::kValue), kTop + 4 + 2 * Popup::kCaption, Popup::kValue, p.color, p.value);
 }
 
-void drawField(const Scene& s, int from, int to) {
+uint32_t stillPart(const Scene& s, int end) {
+    uint32_t h = 2166136261u;
+    const auto add = [&h](uint32_t v) { h = (h ^ v) * 16777619u; h ^= h >> 15; };
+    const auto word = [&](const char* t) { do add(uint8_t(*t)); while (*t++); };
+    for (const int v : {end, int(s.grid), s.groundY, s.seenTop, s.seenBottom, s.levelY, s.trigX, int(s.levelActive) | int(s.positionActive) << 1 | int(s.cursors) << 2,
+                        s.cursorActive, s.texts}) add(uint32_t(v));
+    add(uint32_t(reinterpret_cast<uintptr_t>(s.theme)));
+    if (s.cursors) for (int i = 0; i < 2; ++i) { add(uint32_t(s.cursorX[i])); add(uint32_t(s.cursorY[i])); }
+    for (int i = 0; i < s.texts; ++i) {
+        const TextItem& t = s.text[i];
+        add(uint32_t(t.x) << 16 | uint16_t(t.y));
+        add(uint32_t(t.font) << 16 | t.color);
+        word(t.text);
+    }
+    add(s.popup != nullptr);
+    if (s.popup) {
+        for (const int v : {s.popup->x, s.popup->w, int(s.popup->color)}) add(uint32_t(v));
+        word(s.popup->caption);
+        word(s.popup->value);
+    }
+    add(s.ref != nullptr);
+    if (s.ref) {
+        for (const int v : {int(s.refStep), int(s.refStep >> 32), int(s.refScale.pxPerCodeQ12), s.refScale.ground, s.refScale.groundY, s.time.trigX, s.ref->trigX}) add(uint32_t(v));
+        for (const Column c : s.ref->col) add(uint32_t(c.lo) << 16 | c.hi);
+        hal::spent(kWaveW * 10);
+    }
+    return h ? h : 1;
+}
+
+void drawField(const Scene& s, int from, int to, Painted* was, bool only) {
     const Theme& t = *s.theme;
     uint16_t plot[kPlotH];
     uint8_t alpha[kWaveH], levels[16];
     if (s.map) s.map->alphas(levels);
     const uint16_t veil = blend(t.bg, t.muted, 7);        // чего АЦП не видит
     for (int sx = from; sx < to; ++sx) {
-        hal::spent(6300 + 20 * uint32_t(s.seenTop + kWaveH - s.seenBottom));   // вместе с выводом 12 200 тактов, измерено на приборе
         const int x = sx - kFieldX;
-        uint16_t* buf = plot + 1;                         // строка 0 поля
-        if (x < 0 || x >= kWaveW) {
+        const bool side = x < 0 || x >= kWaveW;
+        if (side && only) continue;                       // на полях луча не бывает
+        uint16_t* const buf = plot + 1;                   // строка 0 поля
+
+        // Сначала узнаём, где пройдёт луч: от этого зависит, какие строки собирать.
+        Rows beam;
+        Column c;
+        bool line = false;
+        const int spread = s.view && s.view->dot ? s.view->dot - 1 : 0;   // крупная точка заходит в соседние столбцы
+        const auto dotPen = [&](int i) { return !spread ? 16 : i == x ? 24 : 14; };
+        if (side) {
+        } else if (s.map) {
+            beam = s.map->lit(x);
+        } else if (s.dwell) {
+            if (!dwellColumn(*s.dwell, s.time, s, x, alpha, &beam)) beam = {};
+        } else if (s.view && s.view->dot) {
+            for (int i = std::max(x - spread, 0); i <= std::min(x + spread, kWaveW - 1); ++i)
+                if (const Column d = s.view->col[i]; d.lo <= d.hi) beam.add(strokeRows(s, d, dotPen(i)));
+        } else if (s.view && joined(*s.view, x, c)) {
+            line = true;
+            beam = strokeRows(s, c, kPen);
+        }
+        int r0 = -1, r1 = kWaveH;                         // строки, которые выводим, вместе с рамкой
+        if (was && !side) {
+            Rows both = beam;
+            if (only && was->top[x] <= was->bottom[x]) both.add({was->top[x], was->bottom[x]});
+            was->top[x] = uint8_t(beam.empty() ? 1 : beam.top);
+            was->bottom[x] = uint8_t(beam.empty() ? 0 : beam.bottom);
+            if (only) {
+                if (both.empty()) continue;
+                r0 = both.top;
+                r1 = both.bottom;
+            }
+        }
+        const int a = std::max(r0, 0), b = std::min(r1, kWaveH - 1);
+        // Весь столбец вместе с выводом 12 200 тактов, измерено на приборе. Доли постоянной части и строк оценены.
+        hal::spent(uint32_t(900 + 27 * (r1 - r0 + 1) + 20 * (std::max(0, std::min(b + 1, s.seenTop) - a) + std::max(0, b + 1 - std::max(a, s.seenBottom)))));
+        // Каждая step-я строка от first.
+        const auto dots = [&](int first, int step, uint16_t color) {
+            for (int r = first >= a ? first : first + (a - first + step - 1) / step * step; r <= b; r += step) buf[r] = color;
+        };
+        const auto dot = [&](int r, uint16_t color) { if (r >= a && r <= b) buf[r] = color; };
+        if (side) {
             const bool frame = x == -1 || x == kWaveW;
             std::fill(plot, plot + kPlotH, frame ? t.frame : t.bar);
             // Метки: слева ноль вольт, справа уровень триггера. Остриём к полю.
@@ -250,69 +324,68 @@ void drawField(const Scene& s, int from, int to) {
                 for (int d = -half; d <= half; ++d)
                     if (row + d >= -1 && row + d <= kWaveH) buf[row + d] = color;
         } else {
-            std::fill(plot, plot + kPlotH, t.bg);
-            plot[0] = plot[kPlotH - 1] = t.frame;
+            std::fill(buf + r0, buf + r1 + 1, t.bg);
+            if (r0 < 0) plot[0] = t.frame;
+            if (r1 >= kWaveH) plot[kPlotH - 1] = t.frame;
             if (s.grid != Grid::Off) {
                 const bool axis = x == kWaveW / 2;
                 const bool nearAxis = x >= kWaveW / 2 - 2 && x <= kWaveW / 2 + 2;
                 if (s.grid == Grid::Full) {
-                    if (x % kDivX == 0) for (int r = 5; r < kWaveH; r += 5) buf[r] = t.grid;
-                    if (x % 6 == 0) for (int r = kDivY; r < kWaveH; r += kDivY) buf[r] = t.grid;
+                    if (x % kDivX == 0) dots(5, 5, t.grid);
+                    if (x % 6 == 0) dots(kDivY, kDivY, t.grid);
                 }
-                if (axis) for (int r = 0; r < kWaveH; ++r) buf[r] = t.axis;
-                if (nearAxis) for (int r = 5; r < kWaveH; r += 5) buf[r] = t.axis;
-                buf[kWaveH / 2] = t.axis;
-                if (x % 6 == 0) for (int d = -2; d <= 2; ++d) buf[kWaveH / 2 + d] = t.axis;
+                if (axis) dots(0, 1, t.axis);
+                if (nearAxis) dots(5, 5, t.axis);
+                dot(kWaveH / 2, t.axis);
+                if (x % 6 == 0) for (int d = -2; d <= 2; ++d) dot(kWaveH / 2 + d, t.axis);
             }
-            for (int r = 0; r < s.seenTop; ++r) buf[r] = blend(buf[r], veil, 24);
-            for (int r = s.seenBottom; r < kWaveH; ++r) buf[r] = blend(buf[r], veil, 24);
-            if (s.levelY >= 0 && s.levelY < kWaveH && x % 6 < 3)
+            for (int r = a; r <= std::min(b, s.seenTop - 1); ++r) buf[r] = blend(buf[r], veil, 24);
+            for (int r = std::max(a, s.seenBottom); r <= b; ++r) buf[r] = blend(buf[r], veil, 24);
+            if (s.levelY >= a && s.levelY <= b && x % 6 < 3)
                 buf[s.levelY] = blend(buf[s.levelY], t.trigger, s.levelActive ? kOpaque : 18);
             if (s.trigX >= 0 && s.trigX < kWaveW) {
-                if (x == s.trigX) for (int r = 0; r < kWaveH; r += 2) buf[r] = blend(buf[r], t.trigger, 14);
+                if (x == s.trigX) for (int r = (a + 1) & ~1; r <= b; r += 2) buf[r] = blend(buf[r], t.trigger, 14);
                 const int off = x > s.trigX ? x - s.trigX : s.trigX - x;
-                for (int r = 0; r < 7 - off; ++r) buf[r] = s.positionActive ? t.focus : t.trigger;
+                for (int r = a; r < std::min(7 - off, b + 1); ++r) buf[r] = s.positionActive ? t.focus : t.trigger;
             }
-            Column c;
-            if (s.ref && s.ref->column(x, s.refStep, s.time.trigX, c)) {
+            Column q;
+            if (s.ref && s.ref->column(x, s.refStep, s.time.trigX, q)) {
                 hal::spent(600);
-                if (Column p; x > 0 && s.ref->column(x - 1, s.refStep, s.time.trigX, p)) join(c, p);
-                stroke(buf, s.refScale, c, kPen, t.ref, true);
+                if (Column p; x > 0 && s.ref->column(x - 1, s.refStep, s.time.trigX, p)) join(q, p);
+                stroke(buf, s.refScale, q, kPen, t.ref, true, a, b);
             }
+            const uint16_t color = s.dimmed ? t.traceDim : t.trace;
             if (s.map) {
-                hal::spent(1500);
-                for (int r = 0; r < kWaveH; ++r)
+                hal::spent(uint32_t(beam.bottom - beam.top + 1) * 8);
+                for (int r = beam.top; r <= beam.bottom; ++r)
                     if (const int l = s.map->level(x, r)) buf[r] = blend(buf[r], t.trace, levels[l]);
             } else if (s.dwell) {
-                if (dwellColumn(*s.dwell, s.time, s, x, alpha))
-                    for (int r = 0; r < kWaveH; ++r) if (alpha[r]) buf[r] = blend(buf[r], t.trace, alpha[r]);
+                for (int r = beam.top; r <= beam.bottom; ++r) if (alpha[r]) buf[r] = blend(buf[r], t.trace, alpha[r]);
+            } else if (line) {
+                stroke(buf, s, c, kPen, color, s.ref, a, b);
             } else if (s.view && s.view->dot) {
-                const int side = s.view->dot - 1;         // крупная точка заходит в соседние столбцы
-                for (int i = std::max(x - side, 0); i <= std::min(x + side, kWaveW - 1); ++i)
-                    if (c = s.view->col[i]; c.lo <= c.hi)
-                        stroke(buf, s, c, !side ? 16 : i == x ? 24 : 14, s.dimmed ? t.traceDim : t.trace, s.ref);
-            } else if (s.view && joined(*s.view, x, c)) {
-                stroke(buf, s, c, kPen, s.dimmed ? t.traceDim : t.trace, s.ref);
+                for (int i = std::max(x - spread, 0); i <= std::min(x + spread, kWaveW - 1); ++i)
+                    if (const Column d = s.view->col[i]; d.lo <= d.hi) stroke(buf, s, d, dotPen(i), color, s.ref, a, b);
             }
             if (s.cursors) {
                 for (int k = 0; k < 2; ++k) {
-                    if (x == s.cursorX[k])
-                        for (int r = 0; r < kWaveH; ++r) if (s.cursorActive == k || r % 4 < 2) buf[r] = t.cursor;
-                    if (s.cursorActive == k + 2 || x % 4 < 2) buf[s.cursorY[k]] = t.cursor;
+                    if (x == s.cursorX[k]) for (int r = a; r <= b; ++r) if (s.cursorActive == k || r % 4 < 2) buf[r] = t.cursor;
+                    if (s.cursorActive == k + 2 || x % 4 < 2) dot(s.cursorY[k], t.cursor);
                 }
             }
         }
+        const int y0 = kPlotY + 1 + r0, h = r1 - r0 + 1;  // что выводим, в строках экрана
         for (int i = 0; i < s.texts; ++i) {
             const TextItem& it = s.text[i];
+            if (it.y >= y0 + h || it.y + fontH(it.font) <= y0) continue;
             if (sx < it.x - 1 || sx > it.x + textW(it.text, it.font)) continue;
             // Слегка приглушаем то, что под текстом: показания читаются и поверх луча.
-            const int y0 = it.y - kPlotY;
             hal::spent(800);
-            for (int r = std::max(y0, 0); r < std::min(y0 + fontH(it.font), kPlotH); ++r) plot[r] = blend(plot[r], t.bg, 17);
-            textColumn(plot, kPlotY, kPlotH, sx, it);
+            for (int y = std::max<int>(it.y, y0); y < std::min(it.y + fontH(it.font), y0 + h); ++y) plot[y - kPlotY] = blend(plot[y - kPlotY], t.bg, 17);
+            textColumn(buf + r0, y0, h, sx, it);
         }
         if (s.popup) popupColumn(plot, *s.popup, sx, t);
-        hal::blit(sx, kPlotY, 1, kPlotH, plot);
+        hal::blit(sx, y0, 1, h, buf + r0);
         feedWhileDrawing();                               // столбец с текстом рисуется до 0,2 мс
     }
 }

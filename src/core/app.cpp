@@ -13,7 +13,7 @@ namespace {
 constexpr uint64_t kMs = hal::kCpuHz / 1000;
 constexpr int kAutoSlow = 15, kAutoLast = 16;   // AUTO: где меряем размах и где кончаем искать период, 20 и 50 мс/дел
 constexpr int kRollFrom = 17;               // с 100 мс/дел в Auto показываем ленту
-// Послесвечение и среднее: копим захваты, экран обновляем реже. Кадр рисуется больше 30 мс, и всё это время захват стоит.
+// Послесвечение и среднее: копим захваты, экран обновляем реже. Полный кадр рисуется больше 30 мс, и всё это время захват стоит.
 constexpr uint64_t kFrame = 60 * kMs;
 constexpr uint64_t kBatteryEvery = 10'000 * kMs;
 constexpr uint64_t kBatteryForget = 30'000 * kMs;   // после такого перерыва прошлый замер в среднее не берём
@@ -1685,6 +1685,7 @@ void App::redrawAll() {
     }
     dirty_ = PBars | (menu_.open() ? uint32_t(PMenuAll) : 0u);
     fieldDirty_ = textDirty_ = true;
+    wipeField();
 }
 
 // Снимок берём между кадром и новым захватом: запись ещё цела, и на ПК уйдёт то же, что на экране.
@@ -1801,14 +1802,23 @@ void App::startDrawing() {
     s.cursors = cursors_;
     for (int i = 0; i < 2; ++i) { s.cursorX[i] = curX_[i]; s.cursorY[i] = curY_[i]; }
     s.cursorActive = focus_ == Focus::Cursor ? cursor_ : -1;
+    // Прошлый кадр мог остаться недорисованным: пока полный не дошёл до конца, следующий тоже полный.
+    end_ = fieldEnd();
+    still_ = stillPart(s, end_);
+    onlyBeam_ = still_ == shownStill_;
+    if (!onlyBeam_) shownStill_ = 0;
     drawX_ = 0;
     fieldDirty_ = false;
 }
 
 void App::drawColumns() {
+    // Посреди кадра меню закрыли, и поле стало шире: справа на экране ещё меню, строк луча там мало.
+    if (fieldEnd() != end_) { end_ = fieldEnd(); onlyBeam_ = false; wipeField(); }
     const int to = std::min(drawX_ + 8, fieldEnd());
-    drawField(scene_, drawX_, to);
+    // Снимок в файл собирается полосами в памяти: там нужны целые столбцы, а на экране ничего не меняется.
+    drawField(scene_, drawX_, to, hal::tap ? nullptr : &painted_, onlyBeam_ && !hal::tap);
     drawX_ = to;
+    if (drawX_ >= fieldEnd() && !hal::tap) shownStill_ = still_;
 }
 
 // Один небольшой кусок экрана за вызов, чтобы поиск триггера не отставал.
@@ -1891,7 +1901,10 @@ void App::drawPart(uint32_t part) {
             solid(kRateX, 320 - kRateX, b, false);
             break;
         }
-        default: drawMenuRow(std::countr_zero(part) - std::countr_zero(uint32_t(PMenu0))); break;
+        default:
+            if (!hal::tap) wipeField();                   // меню легло поверх поля
+            drawMenuRow(std::countr_zero(part) - std::countr_zero(uint32_t(PMenu0)));
+            break;
     }
 }
 

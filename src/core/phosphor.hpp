@@ -5,6 +5,7 @@
 // пиксель поднимается с вероятностью вдвое меньшей, чем на предыдущий. Прямой счёт в 4 бита показал бы одинаково бледными
 // всё, что бывает реже одного раза из 15, а любой крутой фронт, где луч в каждой строке лишь мгновение, всегда.
 #pragma once
+#include <algorithm>
 #include <cstdint>
 
 #include "core/record.hpp"
@@ -32,7 +33,13 @@ int curveAt(const Record& r, int64_t posQ16);
 int lineAt(const Record& r, int64_t posQ16);              // то же по прямой между соседними точками
 
 // Прозрачность луча 0..32 для столбца x по одной записи. false: данных нет.
-bool dwellColumn(const Record& r, const Horizontal& h, const Vertical& v, int x, uint8_t alpha[kWaveH]);
+// rows: строки, вне которых луча точно нет.
+struct Rows {
+    int top = kWaveH, bottom = -1;           // обе включительно; top > bottom = пусто
+    bool empty() const { return top > bottom; }
+    void add(Rows r) { top = std::min(top, r.top); bottom = std::max(bottom, r.bottom); }
+};
+bool dwellColumn(const Record& r, const Horizontal& h, const Vertical& v, int x, uint8_t alpha[kWaveH], Rows* rows = nullptr);
 
 class Phosphor {
 public:
@@ -49,6 +56,7 @@ public:
         const uint8_t b = hal::store()[x * (kWaveH / 2) + row / 2];
         return row & 1 ? b >> 4 : b & 15;
     }
+    Rows lit(int x) const;                  // строки столбца, где карта не пуста
     void alphas(uint8_t table[16]) const;   // уровень -> прозрачность, самый яркий всегда 32
 
 private:

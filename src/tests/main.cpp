@@ -1950,6 +1950,91 @@ static void randomKeysAreSafe() {
     CHECK(sim::offScreen == 0);
 }
 
+// Кадр дорисован только что: на экране должно быть то же, что дал бы полный.
+static bool wholeFrame(App& app) {
+    static std::vector<uint16_t> whole;
+    const int end = app.menu().open() ? 161 : 320;
+    whole.assign(size_t(320 * kPlotH), 0);
+    hal::tap = [](int x, int y, int w, int h, const uint16_t* px, uint16_t) {
+        for (int r = 0; r < h; ++r) for (int c = 0; c < w; ++c) whole[size_t((y - kPlotY + r) * 320 + x + c)] = px[r * w + c];
+        return true;
+    };
+    drawField(app.scene(), 0, end);
+    hal::tap = nullptr;
+    for (int y = 0; y < kPlotH; ++y) for (int x = 0; x < end; ++x)
+        if (whole[size_t(y * 320 + x)] != sim::screen[(y + kPlotY) * sim::kW + x]) {
+            std::printf("  column %d, row %d differs\n", x, y - 1);
+            return false;
+        }
+    return true;
+}
+// Обычно выводятся только строки луча, но картинка обязана совпасть с нарисованной целиком: что бы ни нажимали,
+// какие бы линия, сетка, курсоры, меню и окна ни были на экране.
+static void partialFrameIsWhole() {
+    uint32_t x = 777;
+    auto rnd = [&] { x ^= x << 13; x ^= x >> 17; x ^= x << 5; return x; };
+    for (const char* signal : {"sine", "square", "noisy"}) for (int trace = 0; trace < 4; ++trace) {
+        App& app = freshApp(signal, true, 8, 8);
+        if (trace) setItem(app, MenuPage::Display, MenuItem::Trace, trace);
+        if (trace == 0) setItem(app, MenuPage::Display, MenuItem::Reference, 1);
+        int frames = 0, parts = 0;
+        bool good = true;
+        for (int i = 0; i < 250 && good; ++i) {
+            if (i % 3 == 0) {
+                Key k = Key(1 + rnd() % 12);
+                if (k == KeyAuto && rnd() % 4) k = KeyRight;      // автонастройка заняла бы всё время
+                if (rnd() % 6 == 0) app.longPress(k); else app.press(k);
+            }
+            if (app.running() == false && rnd() % 3 == 0) app.press(KeyRun);
+            const uint64_t until = hal::now() + (5 + rnd() % 40) * 120'000ull;
+            while (good && hal::now() < until) {
+                const bool done = app.fieldDone(), busy = app.drawing();
+                const uint32_t before = sim::shortColumns;
+                app.tick();
+                parts += sim::shortColumns != before;
+                if (app.drawing() || app.showsPicture()) continue;
+                // Кадр только что дорисован или рисовать больше нечего: без нового кадра остаток меню так и висел бы на экране.
+                // Карта послесвечения копится и между кадрами, поэтому её сверяем только сразу после кадра.
+                const bool settled = busy && !app.scene().map;
+                if (!settled && (done || !app.fieldDone())) continue;
+                // Запись послесвечения могли затереть посреди кадра: такой кадр не повторить.
+                if (app.scene().dwell && !app.inMemory()) continue;
+                ++frames;
+                good = wholeFrame(app);
+            }
+        }
+        if (!good || frames < 30 || parts < frames) std::printf("  %s, trace %d: frames %d, partial steps %d\n", signal, trace, frames, parts);
+        CHECK(good);
+        CHECK(frames >= 30 && parts >= frames);
+    }
+}
+// AUTO закрывает меню посреди кадра: поле становится шире, и под меню надо вывести столбцы целиком, а не строки луча.
+static void closedMenuLeavesNothing() {
+    int middle = 0;
+    for (int i = 0; i < 40; ++i) {
+        App& app = withoutPopup(freshApp("sine", true, 8, 8));
+        toTimebase(app, 6);
+        app.press(KeyMenu);
+        runFor(app, 300 + i * 0.37);
+        middle += !app.fieldDone();
+        app.press(KeyAuto);
+        for (int n = 0; n < 2000 && app.drawing(); ++n) app.tick();
+        CHECK(!app.menu().open() && !app.drawing() && wholeFrame(app));
+    }
+    CHECK(middle > 5);                                    // часть нажатий и правда пришлась на середину кадра
+}
+// Обычный кадр выводит малую часть поля.
+static void beamAloneIsCheap() {
+    App& app = withoutPopup(freshApp("sine", true, 8, 8));
+    toTimebase(app, 6);
+    runFor(app, 1000);
+    const uint32_t frames = app.acquisition().stats().records, from = sim::fieldPixels;
+    runFor(app, 1000);
+    const uint32_t each = (sim::fieldPixels - from) / (app.acquisition().stats().records - frames);
+    std::printf("  pixels per frame: %u of %d\n", each, 320 * kPlotH);
+    CHECK(each * 5 < 320 * kPlotH);
+}
+
 // ---------------------------------------------------------------- файлы
 
 static std::vector<uint8_t> noise(uint32_t n, uint32_t seed) {
@@ -3385,7 +3470,8 @@ static void averageStartsOnTheEdge() {
     int starts = 0, falling = 0;
     for (int i = 0; i < 40; ++i) {
         setItem(app, MenuPage::Display, MenuItem::Trace, i ? 0 : 3);
-        app.press(KeyRun); app.press(KeyRun);              // копим заново
+        while (app.running()) app.press(KeyRun);           // посреди записи первое нажатие только просит остановиться
+        app.press(KeyRun);                                 // копим заново
         CHECK(app.averaged() == 0);
         for (int k = 0; k < 3000 && !app.averaged(); ++k) runFor(app, 1);
         const auto mean = [&](int x) { int s = 0; for (int k = -10; k <= 10; ++k) s += app.view().col[x + k].lo; return s; };
@@ -4679,7 +4765,6 @@ static void fadeTakesItsTime() {
 // Интервал неровный: предсказывать нечего, но и терять из-за этого события нельзя.
 static void unevenEventIsNotLost() {
     static double spread;
-    int even = 0;
     for (double s : {0.0, 0.03, 0.9}) {
         App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
         spread = s;
@@ -4695,9 +4780,8 @@ static void unevenEventIsNotLost() {
         const uint32_t before = app.acquisition().stats().records;
         runFor(app, 3000);
         const int n = int(app.acquisition().stats().records - before);
-        if (!s) even = n;
         std::printf("  spread %.0f%%: %d records\n", s * 100, n);
-        CHECK(app.shown().triggered && n > 30 && n > even / 2);
+        CHECK(app.shown().triggered && n > 50);       // неровное событие ждёт удачного куска 20 мс, поэтому с ровным не сравниваем
     }
 }
 static void rareEventStaysInPlace() {
@@ -4788,6 +4872,7 @@ int main(int argc, char** argv) {
         {"fastestTimebase", fastestTimebase}, {"afterglowIsSeparate", afterglowIsSeparate}, {"afterglowGradesTheEdges", afterglowGradesTheEdges},
         {"averagedDotsStayDots", averagedDotsStayDots}, {"messagesAreLarge", messagesAreLarge}, {"rareEventStaysInPlace", rareEventStaysInPlace},
         {"fadeTakesItsTime", fadeTakesItsTime}, {"unevenEventIsNotLost", unevenEventIsNotLost},
+        {"partialFrameIsWhole", partialFrameIsWhole}, {"closedMenuLeavesNothing", closedMenuLeavesNothing}, {"beamAloneIsCheap", beamAloneIsCheap},
         {"randomKeysAreSafe", randomKeysAreSafe}};
     for (const T& t : tests) {
         if (argc > 1 && !std::strstr(argv[1], t.name)) continue;   // можно назвать нужные тесты

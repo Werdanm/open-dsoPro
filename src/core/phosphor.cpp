@@ -101,9 +101,10 @@ int lineAt(const Record& r, int64_t pos) {
     return p + (((q - p) * (int(pos & 0xFFFF) >> 4)) >> 12);
 }
 
-bool dwellColumn(const Record& r, const Horizontal& h, const Vertical& v, int x, uint8_t alpha[kWaveH]) {
+bool dwellColumn(const Record& r, const Horizontal& h, const Vertical& v, int x, uint8_t alpha[kWaveH], Rows* rows) {
     Dwell d;
     if (!collect(d, r, h, v, x)) return false;
+    if (rows) *rows = {d.top, d.bottom};
     std::memset(alpha, 0, kWaveH);
     // Яркость растёт как корень из доли времени и насыщается, когда луч провёл здесь 1/8 столбца.
     const uint32_t gain = (8u << 20) / uint32_t(d.total);
@@ -197,6 +198,16 @@ void Phosphor::add(const Record& r, const Horizontal& h, const Vertical& v) {
         }
     }
     max_ = top;
+}
+
+// С обоих краёв по слову: в нём восемь строк.
+Rows Phosphor::lit(int x) const {
+    constexpr int kWords = kWaveH / 8;
+    const uint32_t* const w = hal::storeWords() + x * kWords;
+    int a = 0, b = kWords;
+    while (a < b && !w[a]) ++a;
+    while (b > a && !w[b - 1]) --b;
+    return {a * 8, b * 8 - 1};
 }
 
 void Phosphor::alphas(uint8_t table[16]) const {

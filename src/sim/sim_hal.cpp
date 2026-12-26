@@ -8,6 +8,7 @@
 #include "core/hal.hpp"
 #include "core/remote.hpp"
 #include "core/scales.hpp"
+#include "core/view.hpp"
 #include "sim/sim.hpp"
 
 namespace {
@@ -133,6 +134,7 @@ bool (*tap)(int, int, int, int, const uint16_t*, uint16_t) = nullptr;
 void blit(int x, int y, int w, int h, const uint16_t* px) {
     if (tap && tap(x, y, w, h, px, 0)) return;
     if (x < 0 || y < 0 || x + w > sim::kW || y + h > sim::kH) ++sim::offScreen;
+    if (w == 1 && y >= dso::kPlotY && y < dso::kPlotY + dso::kPlotH) { sim::shortColumns += h < dso::kPlotH; sim::fieldPixels += uint32_t(h); }
     for (int r = 0; r < h; ++r)
         for (int c = 0; c < w; ++c)
             if (x + c >= 0 && x + c < sim::kW && y + r >= 0 && y + r < sim::kH)
@@ -175,7 +177,7 @@ int64_t powerFailsAfter = -1;
 int setErases = 0, setPrograms = 0;
 int calWrites = 0;
 bool flashBroken = false;
-uint32_t loseEvery = 0, offScreen = 0;
+uint32_t loseEvery = 0, offScreen = 0, shortColumns = 0, fieldPixels = 0;
 std::function<void()> onIdle;
 
 void advance(uint64_t c) { clk += c; pump(); }

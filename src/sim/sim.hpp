@@ -37,6 +37,7 @@ extern uint32_t loseEvery;          // терять каждый N-й запро
 extern int batteryCode;             // код АЦП на делителе батареи
 extern bool charging;
 extern int batteryReads, batteryBadReads;   // замеров всего и посреди захвата: таких быть не должно
+extern uint32_t shortColumns, fieldPixels;   // столбцов поля, выведенных не целиком, и всех его точек
 extern uint32_t offScreen;          // сколько раз рисовали мимо экрана
 extern std::function<void()> onIdle; // прибор ждёт ПК
 bool savePng(const std::string& path);

@@ -66,7 +66,16 @@ struct Scene : Vertical {
     int texts = 0;
     const Popup* popup = nullptr;
 };
-// Столбцы экрана [from, to), 0..319.
-void drawField(const Scene& s, int from, int to);
+// Где на экране сейчас луч. От кадра к кадру меняется только он, поэтому обычно хватает вывести строки, где он был и где стал:
+// это в несколько раз быстрее целого столбца, а пока рисуется быстрая развёртка, захват стоит.
+struct Painted {
+    uint8_t top[kWaveW], bottom[kWaveW];    // строки поля включительно; top > bottom = луча нет
+};
+// Отпечаток всего, кроме луча: сетка, метки, надписи, курсоры, опорная кривая. Другой отпечаток = нужен полный кадр.
+// Новое поле в Scene, которое меняет картинку вне луча, надо добавить и сюда. Проверяет тест partialFrameIsWhole. Нулём не бывает.
+uint32_t stillPart(const Scene& s, int end);
+// Столбцы экрана [from, to), 0..319. only: вывести лишь строки луча, прежние (из was) и новые; остальное на экране уже верно.
+// was = nullptr: рисуем не на экран, запоминать нечего.
+void drawField(const Scene& s, int from, int to, Painted* was = nullptr, bool only = false);
 
 }  // namespace dso

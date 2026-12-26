@@ -54,6 +54,8 @@ public:
     const Settings& settings() const { return set_; }
     const Menu& menu() const { return menu_; }
     bool running() const { return running_; }
+    bool fieldDone() const { return drawX_ >= fieldEnd(); }   // последний начатый кадр дорисован
+    bool showsPicture() const { return picture_; }
     bool inMemory() const { return recLive_; }
     bool drawing() const { return dirty_ || fieldDirty_ || drawX_ < fieldEnd(); }
     const View& view() const { return view_; }
@@ -260,6 +262,11 @@ private:
     bool fast_ = false;                     // при рисовании DMA может терять отсчёты
     bool startAfterDraw_ = false;
     int drawX_ = 320;
+    int end_ = 320;                         // до какого столбца рассчитан этот кадр
+    Painted painted_;                       // где на экране луч
+    uint32_t still_ = 0, shownStill_ = 0;   // отпечаток остального: у этого кадра и на экране, 0 = поле затёрто или не дорисовано
+    bool onlyBeam_ = false;                 // в этом кадре выводим только строки луча
+    void wipeField() { still_ = shownStill_ = 0; }   // что-то нарисовано поверх поля
     bool fieldDirty_ = false, textDirty_ = true;
     bool remeasure_ = true;                 // измерения сняты в прежнем масштабе
     uint32_t dirty_ = PBars;
