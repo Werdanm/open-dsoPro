@@ -3131,6 +3131,28 @@ static void averageKeepsItsPlace() {
     setItem(app, MenuPage::Display, MenuItem::Trace, 3);   // 64, обычный, люминофор
     CHECK(app.settings().average == 0 && app.settings().phosphor);
 }
+static void averageStartsOnTheEdge() {
+    // Шумный синус после смены настройки: размах ещё не измерен, гистерезис мал, и первый захват мог сработать на спаде.
+    App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+    sim::setSignal([](double t) {
+        const uint32_t n = uint32_t(int64_t(t * 125e3)) * 2654435761u;
+        return 1.65 + 1.15 * std::sin(6283.185307 * t) + ((n ^ n >> 15) % 1000 / 1000.0 - 0.5) * 0.8; });
+    levelTo(app, 1'650'000);
+    toTimebase(app, 9);
+    int starts = 0, falling = 0;
+    for (int i = 0; i < 40; ++i) {
+        setItem(app, MenuPage::Display, MenuItem::Trace, i ? 0 : 3);
+        app.press(KeyRun); app.press(KeyRun);              // копим заново
+        CHECK(app.averaged() == 0);
+        for (int k = 0; k < 3000 && !app.averaged(); ++k) runFor(app, 1);
+        const auto mean = [&](int x) { int s = 0; for (int k = -10; k <= 10; ++k) s += app.view().col[x + k].lo; return s; };
+        starts += app.averaged() > 0;
+        falling += mean(app.trigX() + 37) < mean(app.trigX() - 37);
+        runFor(app, 7 + i % 5);
+    }
+    std::printf("  average starts %d, on the falling edge %d\n", starts, falling);
+    CHECK(starts == 40 && falling <= 1);
+}
 static void averageSkipsStrayFrames() {
     // Сигнал пропадает на долю секунды: захваты без триггера в среднее не попадают.
     App& app = freshApp(nullptr, true, 12);
@@ -4497,7 +4519,7 @@ int main(int argc, char** argv) {
         {"savedOverTheList", savedOverTheList}, {"settingsDoNotBreakWaiting", settingsDoNotBreakWaiting},
         {"fileList", fileList}, {"unsavedRecordIsAsked", unsavedRecordIsAsked}, {"damagedRecordsAreRefused", damagedRecordsAreRefused},
         {"russianText", russianText}, {"menuRowsFit", menuRowsFit}, {"popupShowsTheValue", popupShowsTheValue}, {"popupFits", popupFits}, {"popupKeepsSearching", popupKeepsSearching}, {"firstEventDrawsOnce", firstEventDrawsOnce}, {"russianKeysAreSafe", russianKeysAreSafe},
-        {"screenAverage", screenAverage}, {"averageCutsNoise", averageCutsNoise}, {"averageKeepsFastSignals", averageKeepsFastSignals}, {"averageKeepsItsPlace", averageKeepsItsPlace}, {"averageSkipsStrayFrames", averageSkipsStrayFrames},
+        {"screenAverage", screenAverage}, {"averageCutsNoise", averageCutsNoise}, {"averageKeepsFastSignals", averageKeepsFastSignals}, {"averageKeepsItsPlace", averageKeepsItsPlace}, {"averageSkipsStrayFrames", averageSkipsStrayFrames}, {"averageStartsOnTheEdge", averageStartsOnTheEdge},
         {"referenceStaysPut", referenceStaysPut}, {"referenceIsOnlyDrawing", referenceIsOnlyDrawing},
         {"blindPartIsShaded", blindPartIsShaded},
         {"batteryScale", batteryScale}, {"batteryOnScreen", batteryOnScreen}, {"batteryIsNeverStale", batteryIsNeverStale}, {"batterySparesAuto", batterySparesAuto}, {"batterySparesNormal", batterySparesNormal}, {"batterySparesSingle", batterySparesSingle}, {"batterySparesWaiting", batterySparesWaiting},

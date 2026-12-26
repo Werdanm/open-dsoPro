@@ -545,6 +545,12 @@ bool App::addToAverage() {
         average_.clear();
         return true;
     }
+    // Размах в новом масштабе ещё не измерен, и захват шёл с малым гистерезисом: на шумном сигнале он мог сработать на спаде.
+    // Такой кадр только показываем и меряем по нему размах.
+    if (remeasure_ && mode_ == TrigMode::Auto && set_.type <= TrigType::Fall) {
+        average_.clear();
+        return true;
+    }
     lastAvg_ = t;
     average_.add(last_, {spp(), trigX_, set_.curve}, kAverages[set_.average]);
     avgTb_ = tb_;
