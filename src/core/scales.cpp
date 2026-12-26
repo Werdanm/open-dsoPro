@@ -6,7 +6,7 @@ namespace dso {
 
 namespace {
 constexpr uint32_t kRawWindow = 12'000;    // точек на экран: остальное кольцо нужно для поиска
-constexpr uint32_t kMapWindow = 3'000;
+constexpr uint32_t kMapWindow = 3'000, kMapSlowest = 24;   // реже 5 млн/с ради карты не снимаем: терялись бы уже заметные импульсы
 constexpr uint32_t kCpuWindow = 4'500;
 // Поиск без пауз не должен оставить на экране слишком мало точек. Без упаковки это 15 или 10 млн/с,
 // и другого способа ничего не пропустить нет. С упаковкой 2,5 млн/с, тут уже лучше 10 млн с паузами.
@@ -50,12 +50,20 @@ SamplePlan planTimebase(int tb, const PlanLimits& lim) {
         p.period = hal::kCpuPeriod;
         p.store = Store::Raw;
     } else {
-        for (uint32_t t : kPeriods) {
-            if (t < lim.minPeriod || (stream && t < streamFrom) || window > uint64_t(t) * (t >= lim.packFrom ? kPackedWindow : kRawWindow)) continue;
-            p.period = t;
-            p.store = t >= lim.packFrom ? Store::Packed : Store::Raw;
-            break;
-        }
+        const auto pick = [&](bool map) {
+            for (uint32_t t : kPeriods) {
+                const bool pack = t >= lim.packFrom;
+                if (t < lim.minPeriod || (stream && t < streamFrom) || (map && (pack || t > kMapSlowest))) continue;   // упакованная запись лежит на месте карты
+                if (window > uint64_t(t) * (pack ? kPackedWindow : map ? kMapWindow : kRawWindow)) continue;
+                p.period = t;
+                p.store = pack ? Store::Packed : Store::Raw;
+                return true;
+            }
+            return false;
+        };
+        // Ради послесвечения выборка реже, чем могла бы: на 50 мкс/дел 6 млн/с вместо 15. Кто его включил, ищет редкое,
+        // и накопление ему нужнее частоты. Где не помогает и это, карты нет, и частота обычная.
+        if (!lim.afterglow || !pick(true)) pick(false);
         // Реже 4 тыс/с железо не настраиваем: на самой медленной ленте берём каждую N-ю выборку.
         const uint64_t most = uint64_t(p.period) * kPackedWindow;
         if (window > most) p.decim = uint32_t((window + most - 1) / most);

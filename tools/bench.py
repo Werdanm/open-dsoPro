@@ -401,6 +401,9 @@ def pretrigger(b):
     b.scope.timebase(20 * US)
     b.menu(DISPLAY, (TRACE, 'right*2'))                              # послесвечение, маленькое кольцо: запас на остановку самый тесный
     steady('послесвечение 20 мкс', 60)
+    b.signal('square 3000 500')
+    b.scope.timebase(50 * US)                                        # здесь ради карты яркости 6 млн/с вместо 15
+    steady('послесвечение 50 мкс', 60)
 
 
 def peak(b):

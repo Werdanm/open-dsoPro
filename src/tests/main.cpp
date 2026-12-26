@@ -501,6 +501,11 @@ static void timebases() {
                             if (timebaseNs(i) >= 500) CHECK(l.live || l.store != Store::Raw);
                         }
                         const SamplePlan p = planTimebase(i, {minP, pack, acq, ph});
+                        CHECK(p.map == (ph && timebaseNs(i) <= 50'000));
+                        if (ph && !p.map) {                     // карты нет: незачем и замедлять выборку
+                            const SamplePlan plain = planTimebase(i, {minP, pack, acq, false});
+                            CHECK(p.period == plain.period && p.store == plain.store && p.decim == plain.decim);
+                        }
                         CHECK(p.period >= minP && (p.period < 24 || p.period % 12 == 0));
                         CHECK(p.store == Store::Raw || p.period >= pack);
                         const uint32_t points = uint32_t(p.sppQ16 * kWaveW >> 16) + 8;
@@ -869,6 +874,10 @@ static void fifteenWhereItFits() {
     CHECK(period(7, 8, 8, false, 0) == 8);
     CHECK(period(6, 8, 8, false, 0) == 8);                      // без настройки 20MSa/s Auto тоже на 15
     CHECK(period(6, 8, 8, false, 0, true) == 8);                // а с люминофором 20 мкс/дел на 20 не помещается
+    for (bool normal : {false, true}) {                         // на 50 карта помещается только с выборкой 6 млн/с, на 100 никак
+        CHECK(period(7, 8, 8, normal, 0, true) == 20);
+        CHECK(period(8, 8, 8, normal, 0, true) == 12);
+    }
     for (int tb : {3, 7}) CHECK(period(tb, 8, 8, true, pulse) == 12);
     CHECK(period(7, 8, 8, false, pulse) == 12);
     CHECK(period(6, 8, 8, false, pulse) == 12);
@@ -3914,7 +3923,7 @@ static bool says(App& app, const char* word) {
 }
 // Карта послесвечения укорачивает запись до 3k, и рядом с размером написано почему. Где яркость считается по самой записи, пометки нет.
 static void phosphorExplainsTheDepth() {
-    for (int lang : {0, 1}) for (bool on : {false, true}) for (int tb : {2, 6, 7}) {
+    for (int lang : {0, 1}) for (bool on : {false, true}) for (int tb : {2, 7, 8}) {
         App& app = withoutPopup(freshApp("square", true, 8, 8));
         if (lang) setItem(app, MenuPage::System, MenuItem::Language, 1);
         if (on) setItem(app, MenuPage::Display, MenuItem::Trace, 2);
@@ -3922,7 +3931,7 @@ static void phosphorExplainsTheDepth() {
         for (bool stopped : {false, true}) {
             if (stopped) app.press(KeyRun);
             runFor(app, 700);
-            const bool map = on && tb <= 6;
+            const bool map = on && tb <= 7;
             CHECK(app.running() != stopped && std::any_of(app.scene().text, app.scene().text + app.scene().texts, [&](const TextItem& t) { return !std::strcmp(t.text, lang ? "Послесв"_ru : "Persist"); }) == map);
             CHECK(app.capacity() == (map ? 3072 : 15'360) || (stopped && app.capacity() > 0));
         }
@@ -4268,14 +4277,14 @@ static void fastestTimebase() {
 }
 // Послесвечение включают отдельно: просто люминофор на любой развёртке рисует одну запись полной глубины.
 static void afterglowIsSeparate() {
-    for (int tb : {kFastest, 2, 6, 8}) for (int trace : {1, 2}) {
+    for (int tb : {kFastest, 2, 6, 7, 8}) for (int trace : {1, 2}) {
         App& app = withoutPopup(freshApp("square", true, 8, 8));
         toTimebase(app, tb);
         setItem(app, MenuPage::Display, MenuItem::Trace, trace);
-        CHECK(bool(app.message()) == (trace == 2 && tb > 6));   // копить можно до 20 мкс/дел, дальше прибор говорит об этом
-        if (app.message()) CHECK(!std::strcmp(app.message(), "Persistence up to 20\x7Fs/div"));
+        CHECK(bool(app.message()) == (trace == 2 && tb > 7));   // копить можно до 50 мкс/дел, дальше прибор говорит об этом
+        if (app.message()) CHECK(!std::strcmp(app.message(), "Persistence up to 50\x7Fs/div"));
         runFor(app, 700);
-        const bool map = trace == 2 && tb <= 6;
+        const bool map = trace == 2 && tb <= 7;
         CHECK((app.scene().map != nullptr) == map && (app.scene().dwell != nullptr) == !map);
         CHECK((app.shown().length > 10'000) == !map);
         runFor(app, 3000);
