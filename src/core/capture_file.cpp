@@ -66,7 +66,7 @@ bool decode(const uint8_t* h, CaptureInfo& c) {
     c.groundPx = get<int16_t>(h, 42);
     c.trigX = get<int32_t>(h, 44);
     c.levelUv = get<int32_t>(h, 48);
-    c.tb = h[52];
+    c.tb = int8_t(h[52]);                                 // 255 = 100 нс/дел
     c.range = h[53];
     c.type = h[54];
     c.cond = h[55];
@@ -74,7 +74,7 @@ bool decode(const uint8_t* h, CaptureInfo& c) {
     c.rec = r;
     if (r.length < 2 || r.length > r.capacity || !r.basePeriod || r.period < r.basePeriod || r.period > 1u << 30 ||
         r.trigQ16 < -65536 || r.trigQ16 > int64_t(r.length + 1) << 16) return false;
-    if (c.tb >= kTimebases || c.range >= kRangeCount || c.gain > 4 || c.uvPerCode < 1 || c.ground < -255 || c.ground > 510 ||
+    if (c.tb < kFastest || c.tb >= kTimebases || c.range >= kRangeCount || c.gain > 4 || c.uvPerCode < 1 || c.ground < -255 || c.ground > 510 ||
         c.groundPx < -95 || c.groundPx > 95) return false;
     return (windowCycles(c.tb) << 16) / kWaveW / r.period >= 512;     // иначе на пиксель не придётся и доли точки
 }

@@ -12,6 +12,7 @@
 #include "core/remote.hpp"
 #include "core/hal.hpp"
 #include "core/capture_file.hpp"
+#include "core/crc.hpp"
 #include "core/deflate.hpp"
 #include "core/files.hpp"
 #include "core/screenshot.hpp"
@@ -225,7 +226,7 @@ static void triggerStaysInMemory() {
     for (const Case& k : {Case{6, 1000, false, 8, 0, 0}, Case{6, 100'000, false, 8, 0, 0}, Case{4, 5000, false, 8, 0, 0},   // Auto, 20 млн/с кусками
                           Case{7, 1000, false, 8, 0, 0}, Case{7, 700, true, 8, 0, 0}, Case{7, 200'000, false, 8, 0, 0},      // 15 млн/с без пауз
                           Case{7, 3000, false, 0, 0, 0}, Case{9, 1000, false, 12, 0, 0}, Case{3, 100'000, true, 8, 0, 0},
-                          Case{6, 20'000, false, 8, 1, 0}, Case{3, 30'000, true, 8, 1, 0},                                    // люминофор
+                          Case{6, 20'000, false, 8, 2, 0}, Case{3, 30'000, true, 8, 2, 0},                                    // послесвечение
                           Case{10, 1000, false, 8, 0, 0}, Case{10, 300, true, 8, 0, 0}, Case{12, 170, false, 8, 0, 0},
                           Case{13, 100, false, 8, 0, 1}, Case{13, 100, true, 8, 0, 2}})                                       // Peak, HD
         for (int percent : {30, 60}) {
@@ -323,7 +324,7 @@ static void singleFillsTheRecord() {
         sim::setSignal([](double t) { return std::fmod(t * 50e3, 1.0) < 0.5 ? 3.3 : 0.0; });
         levelTo(app, 1'600'000);
         if (k.fast20) setItem(app, MenuPage::Trigger, MenuItem::Fast20, 1);
-        if (k.phosphor) setItem(app, MenuPage::Display, MenuItem::Trace, 1);
+        if (k.phosphor) setItem(app, MenuPage::Display, MenuItem::Trace, 2);
         toTimebase(app, k.tb);
         app.press(KeyTrig);
         runFor(app, 200 + shot * 7.3);
@@ -477,17 +478,17 @@ static void timebases() {
         for (uint32_t pack : {48u, 60u, 72u})
             for (Acquire acq : {Acquire::Auto, Acquire::Normal, Acquire::Peak, Acquire::Hd})
                 for (bool ph : {false, true})
-                    for (int i = 0; i < kTimebases; ++i) {
+                    for (int i = kFastest; i < kTimebases; ++i) {
                         const SamplePlan f = planTimebase(i, {minP, pack, acq, ph, true});
                         const bool cpu = f.period == hal::kCpuPeriod;
-                        CHECK(cpu == (kTimebaseNs[i] <= (ph ? 10'000 : 20'000)));
+                        CHECK(cpu == (timebaseNs(i) <= (ph ? 10'000 : 20'000)));
                         if (cpu) {
                             const uint32_t need = uint32_t(f.sppQ16 * kWaveW >> 16) + 8;
                             CHECK(f.store == Store::Raw && f.map == ph);
                             CHECK(need <= (f.map ? hal::kSmallRing : hal::kCpuRing) * 3 / 4);
                         }
                         const SamplePlan all = planTimebase(i, {minP, pack, acq, ph, false, true});
-                        if (kTimebaseNs[i] >= 50'000) CHECK(all.store != Store::Raw && all.period >= pack);
+                        if (timebaseNs(i) >= 50'000) CHECK(all.store != Store::Raw && all.period >= pack);
                         if (all.store != Store::Raw) CHECK(uint32_t(all.sppQ16 * kWaveW >> 16) >= 399);
                         for (uint32_t live : {8u, 12u, 24u}) {
                             const SamplePlan l = planTimebase(i, {minP, pack, acq, ph, false, true, live});
@@ -497,7 +498,7 @@ static void timebases() {
                             const uint32_t points = uint32_t(l.sppQ16 * kWaveW >> 16) + 8;
                             if (l.store == Store::Raw) CHECK(l.live == (l.period >= std::max(live, minP)));
                             if (l.live) CHECK((points >= 24 + 8 || l.period == minP) && points <= (l.map ? hal::kSmallRing : hal::kRingSize) * 3 / 4);
-                            if (kTimebaseNs[i] >= 500) CHECK(l.live || l.store != Store::Raw);
+                            if (timebaseNs(i) >= 500) CHECK(l.live || l.store != Store::Raw);
                         }
                         const SamplePlan p = planTimebase(i, {minP, pack, acq, ph});
                         CHECK(p.period >= minP && (p.period < 24 || p.period % 12 == 0));
@@ -506,7 +507,7 @@ static void timebases() {
                         const uint32_t cap = p.map ? hal::kSmallRing : storeCapacity(p.store);
                         CHECK(points <= (p.store == Store::Raw ? cap * 3 / 4 : cap - 512));
                         const double ns = double(p.sppQ16) / 65536 * p.period * p.decim / 0.12 * kDivX;
-                        CHECK(std::fabs(ns / kTimebaseNs[i] - 1) < 0.001);
+                        CHECK(std::fabs(ns / timebaseNs(i) - 1) < 0.001);
                         const bool slow = windowCycles(i) > uint64_t(pack) * (acq == Acquire::Hd ? 9'000 : 20'000);
                         CHECK((p.decim > 1) == (acq == Acquire::Peak || acq == Acquire::Hd ? slow : i > kSlowestTriggered));
                     }
@@ -855,7 +856,7 @@ static void fifteenWhereItFits() {
             setItem(app, MenuPage::Trigger, MenuItem::Type, type);
             setItem(app, MenuPage::Trigger, MenuItem::Width, 1);
         }
-        if (phosphor) setItem(app, MenuPage::Display, MenuItem::Trace, 1);
+        if (phosphor) setItem(app, MenuPage::Display, MenuItem::Trace, 2);
         if (normal) app.press(KeyTrig);
         runFor(app, 400);
         const Record& r = app.acquisition().record();
@@ -1167,7 +1168,7 @@ static void settingsStorage() {
     s.begin(v);
     for (int i = 0; i < 200; ++i) {                        // сектор переполняется трижды
         v.levelUv = i * 1000 - 100'000;
-        v.tb = i % kTimebases;
+        v.tb = i % (kTimebases + 1) - 1;                   // вместе с 100 нс/дел
         s.offer(v);
         wait(s, 3);
         SettingsStore other;
@@ -1280,9 +1281,9 @@ static void toTimebase(App& app, int tb) {
     while (app.timebase() > tb) app.press(KeyLeft);
     while (app.timebase() < tb) app.press(KeyRight);
 }
-static void screenNeverDelaysCapture(int acquire, int trace) {     // trace: 1 люминофор, 2...4 среднее
+static void screenNeverDelaysCapture(int acquire, int trace) {     // trace: 1 люминофор, 2 послесвечение, 3...5 среднее
     // Во всех режимах отрисовка не должна мешать захвату.
-    for (int tb = 0; tb < kTimebases; ++tb) {
+    for (int tb = kFastest; tb < kTimebases; ++tb) {
         App& app = freshApp("square");
         if (acquire) setAcquire(app, Acquire(acquire));
         if (trace) setItem(app, MenuPage::Display, MenuItem::Trace, trace);
@@ -1294,8 +1295,8 @@ static void screenNeverDelaysCapture(int acquire, int trace) {     // trace: 1 �
         CHECK(s.lateStops == 0 && s.scanGaps == 0);
     }
 }
-static void screenNormal() { screenNeverDelaysCapture(0, 0); screenNeverDelaysCapture(0, 1); }
-static void screenAverage() { screenNeverDelaysCapture(0, 4); screenNeverDelaysCapture(2, 3); }
+static void screenNormal() { screenNeverDelaysCapture(0, 0); screenNeverDelaysCapture(0, 1); screenNeverDelaysCapture(0, 2); }
+static void screenAverage() { screenNeverDelaysCapture(0, 5); screenNeverDelaysCapture(2, 4); }
 static void screenPeak() { screenNeverDelaysCapture(1, 0); screenNeverDelaysCapture(1, 1); }
 static void screenHd() { screenNeverDelaysCapture(2, 1); }
 
@@ -1475,7 +1476,7 @@ static void phosphorFadesSmoothly() {
     CHECK(p.empty());
 }
 static void phosphorKeepsRareEvents() {
-    // Каждый 100-й импульс вдвое выше. В Hold он остаётся на экране, в Short гаснет.
+    // Каждый 100-й импульс вдвое выше. Без затухания он остаётся на экране, с быстрым гаснет.
     for (int hold : {0, 1}) {
         App& app = freshApp(nullptr);
         static bool tall;
@@ -1487,8 +1488,8 @@ static void phosphorKeepsRareEvents() {
         app.press(KeyOk); app.press(KeyOk);
         for (int i = 0; i < 15; ++i) app.press(KeyUp);
         app.press(KeyOk);
-        setItem(app, MenuPage::Display, MenuItem::Trace, 1);
-        setItem(app, MenuPage::Display, MenuItem::Persist, hold ? 1 : 2);   // начинаем с Long
+        setItem(app, MenuPage::Display, MenuItem::Trace, 2);
+        setItem(app, MenuPage::Display, MenuItem::Persist, hold ? 2 : 3);   // начинаем с 10 с: дальше 30 с, никогда, 0,5 с
         toTimebase(app, 5);
         const int row = kWaveH / 2 - int(2.2 * kDivY);
         int lit = 0, vanished = 0;
@@ -1501,7 +1502,7 @@ static void phosphorKeepsRareEvents() {
             was = now;
         }
         CHECK(app.scene().map != nullptr);
-        CHECK(lit > 5 && (!hold || vanished == 0));        // в Hold увиденное не пропадает
+        CHECK(lit > 5 && (!hold || vanished == 0));        // без затухания увиденное не пропадает
         tall = false;
         runFor(app, 3000);
         CHECK((litAbove(app.phosphor(), row) > 10) == (hold == 1));
@@ -1522,7 +1523,7 @@ static void lostPcDoesNotHang() {
 static void untriggeredDoesNotSmear() {
     // Триггера нет: в карте лежит ровно один кадр, а не каша.
     App& app = freshApp("sine1m");
-    setItem(app, MenuPage::Display, MenuItem::Trace, 1);
+    setItem(app, MenuPage::Display, MenuItem::Trace, 2);
     toTimebase(app, 1);
     app.press(KeyOk); app.press(KeyOk);
     for (int i = 0; i < 40; ++i) app.press(KeyUp);         // уровень 2 В, сигнал до 1 В
@@ -1568,8 +1569,8 @@ static void impossibleWidthIsAdmitted() {
 static void selfTestDoesNotSpoilPhosphor() {
     for (bool stopped : {false, true}) {
         App& app = freshApp("sine1m", true, 12);
-        setItem(app, MenuPage::Display, MenuItem::Trace, 1);
-        setItem(app, MenuPage::Display, MenuItem::Persist, 1);      // Hold: мусор сам не погаснет
+        setItem(app, MenuPage::Display, MenuItem::Trace, 2);
+        setItem(app, MenuPage::Display, MenuItem::Persist, 2);      // Never: мусор сам не погаснет
         toTimebase(app, 2);
         runFor(app, 500);
         if (stopped) { app.press(KeyRun); runFor(app, 200); }
@@ -1587,7 +1588,12 @@ static void scramble(uint8_t* sector) {
     for (int i = 0; i < 4096; ++i) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; sector[i] |= uint8_t(x); }
 }
 static bool onScreen(const App& app, const char* s) {
-    for (int i = 0; i < app.scene().texts; ++i) if (std::strstr(app.scene().text[i].text, s)) return true;
+    const Scene& all = app.scene();
+    for (int i = 0; i < all.texts; ++i) {
+        if (std::strstr(all.text[i].text, s)) return true;
+        // Длинное сообщение рядом с меню стоит в две строки.
+        if (i + 1 < all.texts && std::strstr((std::string(all.text[i].text) + " " + all.text[i + 1].text).c_str(), s)) return true;
+    }
     return false;
 }
 static void toSystem(App& app, MenuItem item) {
@@ -2088,7 +2094,7 @@ static void savedRecordComesBack() {
                          Case{"slow", 20, 0, false, Store::Peak}, Case{"slow", 20, 1, false, Store::Peak}}) {
         App& app = freshApp(c.signal, true, 12);
         if (c.acquire) setAcquire(app, Acquire(c.acquire));
-        if (c.phosphor) setItem(app, MenuPage::Display, MenuItem::Trace, 1);
+        if (c.phosphor) setItem(app, MenuPage::Display, MenuItem::Trace, 2);
         toTimebase(app, c.tb);
         app.press(KeyUp);
         runFor(app, c.tb == 20 ? 7000 : 800);
@@ -2149,7 +2155,7 @@ static void pictureIsTheScreen() {
                          Case{"sine1m", 4, false, true, false}, Case{"sine1m", 4, true, true, true}, Case{"pd", 9, true, true, false}}) {
         App& app = freshApp(c.signal, true, 12);
         if (c.light) setItem(app, MenuPage::Display, MenuItem::Theme, 1);
-        if (c.phosphor) setItem(app, MenuPage::Display, MenuItem::Trace, 1);
+        if (c.phosphor) setItem(app, MenuPage::Display, MenuItem::Trace, 2);
         toTimebase(app, c.tb);
         app.longPress(KeyOk);                              // курсоры: ещё цвета
         runFor(app, 1500);
@@ -2457,9 +2463,9 @@ static void damagedRecordsAreRefused() {
 // ---------------------------------------------------------------- вид линии
 
 static void curveStyles() {
-    for (const char* signal : {"sine1m", "square"}) for (int tb : {0, 1, 2}) for (int phosphor : {0, 1}) {
+    for (const char* signal : {"sine1m", "square"}) for (int tb : {kFastest, 0, 1, 2}) for (int phosphor : {0, 1}) {
         App& app = freshApp(signal, true, 12);
-        if (phosphor) setItem(app, MenuPage::Display, MenuItem::Trace, 1);
+        if (phosphor) setItem(app, MenuPage::Display, MenuItem::Trace, 2);
         runFor(app, 500);
         app.press(KeyHalf);                                // уровень на середину: фронт посреди экрана
         toTimebase(app, tb);
@@ -2483,7 +2489,7 @@ static void curveStyles() {
             const double x = (double(i) - double(r.trigQ16) / 65536) / spp + app.trigX();
             if (x >= 0 && x < kWaveW) { at[size_t(x)] = int(i); ++inside; }
         }
-        CHECK(inside > 20);
+        CHECK(inside > (tb < 0 ? 9 : 20));
         int shown = 0;
         for (int x = 0; x < kWaveW; ++x) {
             const Column d = dots.col[x], l = lines.col[x];
@@ -2515,7 +2521,7 @@ static void curveStyles() {
             lit += any;
             CHECK(near || !any);
         }
-        CHECK(lit > 15);
+        CHECK(lit > (tb < 0 ? 8 : 15));
     }
     // Где точек больше, чем столбцов, вид ничего не меняет.
     App& app = freshApp("square", true, 12);
@@ -2534,8 +2540,8 @@ static void curveStyles() {
 static void dotsFillThePhosphor() {
     // Запуск попадает в разные места между выборками, поэтому точки за много захватов рисуют форму целиком.
     App& app = freshApp("sine1m", true, 12);
-    setItem(app, MenuPage::Display, MenuItem::Trace, 1);
-    setItem(app, MenuPage::Display, MenuItem::Persist, 1);
+    setItem(app, MenuPage::Display, MenuItem::Trace, 2);
+    setItem(app, MenuPage::Display, MenuItem::Persist, 2);
     setItem(app, MenuPage::Display, MenuItem::Curve, 2);
     toTimebase(app, 0);
     runFor(app, 3000);
@@ -2569,8 +2575,8 @@ static void curveKeepsThePhosphor() {
         // Меандр виден полторы секунды, затем тишина: в Normal новых захватов нет.
         App& app = freshApp(nullptr, true, 12);
         sim::setSignal([](double t) { return t < 1.5 && std::fmod(t, 50e-6) < 15e-6 ? 3.0 : 0.0; });
-        setItem(app, MenuPage::Display, MenuItem::Trace, 1);
-        setItem(app, MenuPage::Display, MenuItem::Persist, 1);
+        setItem(app, MenuPage::Display, MenuItem::Trace, 2);
+        setItem(app, MenuPage::Display, MenuItem::Persist, 2);
         runFor(app, 200);
         app.press(KeyHalf);
         app.press(KeyTrig);
@@ -2590,8 +2596,8 @@ static void curveKeepsThePhosphor() {
     for (int tb : {0, 5}) {
         App& app = freshApp(nullptr, true, 12);            // размах меняется: след прежнего есть только в накопленном
         sim::setSignal([](double t) { return std::fmod(t, 50e-6) < 15e-6 ? (t < 1.2 ? 3.0 : 2.2) : 0.0; });
-        setItem(app, MenuPage::Display, MenuItem::Trace, 1);
-        setItem(app, MenuPage::Display, MenuItem::Persist, 1);
+        setItem(app, MenuPage::Display, MenuItem::Trace, 2);
+        setItem(app, MenuPage::Display, MenuItem::Persist, 2);
         runFor(app, 300);
         app.press(KeyHalf);
         toTimebase(app, tb);
@@ -2999,7 +3005,7 @@ static void averageCutsNoise() {
             sim::setSignal([hz](double t) { return 0.2 * std::sin(6.283185307 * hz * t); });
             if (c.acquire) setAcquire(app, Acquire(c.acquire));
             setItem(app, MenuPage::Trigger, MenuItem::Noise, 1);
-            if (n) setItem(app, MenuPage::Display, MenuItem::Trace, 1 + n);
+            if (n) setItem(app, MenuPage::Display, MenuItem::Trace, 2 + n);
             while (app.range() < 6) app.press(KeyUp);
             toTimebase(app, c.tb);
             runFor(app, c.tb == 14 ? 20'000 : 6000);
@@ -3029,7 +3035,7 @@ static void averageKeepsFastSignals() {
         App& app = freshApp(nullptr, true, 12);
         sim::noiseCodes = noise;
         sim::setSignal([hz](double t) { return 2 * std::sin(6.283185307 * hz * t); });
-        setItem(app, MenuPage::Display, MenuItem::Trace, 4);
+        setItem(app, MenuPage::Display, MenuItem::Trace, 5);
         toTimebase(app, 11);
         runFor(app, 4500);
         // 400 кГц это ровно пять выборок на период: вершина попадает в них не всегда, в среднем видно 94%.
@@ -3047,7 +3053,7 @@ static void averageKeepsFastSignals() {
         App& app = freshApp(nullptr, true, 12);
         sim::setSignal([hz](double t) { return 2 * std::sin(6.283185307 * hz * t); });
         setItem(app, MenuPage::Trigger, MenuItem::Fast20, 1);
-        setItem(app, MenuPage::Display, MenuItem::Trace, 4);
+        setItem(app, MenuPage::Display, MenuItem::Trace, 5);
         toTimebase(app, 4);
         runFor(app, 4500);
         const bool ok = app.averaged() == 64 && height(app) > full * 0.6 && std::fabs(vpp(app) - full) < full * 0.15;
@@ -3062,7 +3068,7 @@ static void averageKeepsFastSignals() {
         runFor(app, 300);
         app.press(KeyHalf);
         runFor(app, 300);
-        setItem(app, MenuPage::Display, MenuItem::Trace, 4);
+        setItem(app, MenuPage::Display, MenuItem::Trace, 5);
         toTimebase(app, 10);
         runFor(app, 4500);
         CHECK(app.averaged() == 64 && std::fabs(vpp(app) - 3e6 / kUvPerCode[2]) < 5);
@@ -3071,7 +3077,7 @@ static void averageKeepsFastSignals() {
 }
 static void averageKeepsItsPlace() {
     App& app = freshApp("sine", true, 12);
-    setItem(app, MenuPage::Display, MenuItem::Trace, 3);   // 16 кадров
+    setItem(app, MenuPage::Display, MenuItem::Trace, 4);   // 16 кадров
     CHECK(app.settings().average == 2 && !app.settings().phosphor);
     runFor(app, 3000);
     CHECK(app.averaged() == 16);
@@ -3129,7 +3135,7 @@ static void averageSkipsStrayFrames() {
     // Сигнал пропадает на долю секунды: захваты без триггера в среднее не попадают.
     App& app = freshApp(nullptr, true, 12);
     sim::setSignal([](double t) { return std::fmod(t, 0.5) < 0.3 ? 2 * std::sin(6283.185307 * t) : 0.0; });
-    setItem(app, MenuPage::Display, MenuItem::Trace, 3);
+    setItem(app, MenuPage::Display, MenuItem::Trace, 4);
     toTimebase(app, 9);
     runFor(app, 2000);
     for (int i = 0; i < 40; ++i) {
@@ -3218,7 +3224,7 @@ static void referenceIsOnlyDrawing() {
     runFor(none, 500);
     setItem(none, MenuPage::Display, MenuItem::Reference, 1);
     CHECK(!none.reference().on || filled(none) > 0);
-    for (int trace : {0, 1, 3}) for (int dots : {0, 2}) {
+    for (int trace : {0, 1, 2, 4}) for (int dots : {0, 2}) {
         App& app = freshApp("sine1m", true, 12);
         if (trace) setItem(app, MenuPage::Display, MenuItem::Trace, trace);
         if (dots) setItem(app, MenuPage::Display, MenuItem::Curve, dots);
@@ -3441,7 +3447,7 @@ static void fastSignalIsNotFaked() {
         App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
         sim::setSignal([](double t) { return std::fmod(t * 1.0003e6, 1.0) < 0.5 ? 3.3 : 0.0; });
         levelTo(app, 1'600'000);
-        if (hold) { setItem(app, MenuPage::Display, MenuItem::Trace, 1); setItem(app, MenuPage::Display, MenuItem::Persist, 1); }
+        if (hold) { setItem(app, MenuPage::Display, MenuItem::Trace, 2); setItem(app, MenuPage::Display, MenuItem::Persist, 2); }
         toTimebase(app, tb);
         runFor(app, tb == 18 ? 3000 : 2500);
         CHECK(app.shown().store == Store::Peak);
@@ -3879,18 +3885,18 @@ static bool says(App& app, const char* word) {
     for (int i = 0; i < app.scene().texts; ++i) if (std::strstr(app.scene().text[i].text, word)) return true;
     return false;
 }
-// Карта люминофора укорачивает запись до 3k, и рядом с размером написано почему. Где яркость считается по самой записи, пометки нет.
+// Карта послесвечения укорачивает запись до 3k, и рядом с размером написано почему. Где яркость считается по самой записи, пометки нет.
 static void phosphorExplainsTheDepth() {
     for (int lang : {0, 1}) for (bool on : {false, true}) for (int tb : {2, 6, 7}) {
         App& app = withoutPopup(freshApp("square", true, 8, 8));
         if (lang) setItem(app, MenuPage::System, MenuItem::Language, 1);
-        if (on) setItem(app, MenuPage::Display, MenuItem::Trace, 1);
+        if (on) setItem(app, MenuPage::Display, MenuItem::Trace, 2);
         toTimebase(app, tb);
         for (bool stopped : {false, true}) {
             if (stopped) app.press(KeyRun);
             runFor(app, 700);
             const bool map = on && tb <= 6;
-            CHECK(app.running() != stopped && says(app, lang ? "Люм "_ru : "Phos ") == map);
+            CHECK(app.running() != stopped && says(app, lang ? "Послесв "_ru : "Persist ") == map);
             CHECK(says(app, map ? "3k" : "15k"));
         }
     }
@@ -3941,7 +3947,7 @@ static void aliasWarnsEarly() {
 }
 // Надписи поверх графика не накладываются друг на друга и не выходят за поле.
 static void textsDoNotOverlap() {
-    for (bool menu : {false, true}) for (bool cursors : {false, true}) for (int trace : {0, 3}) for (int kind : {0, 1, 2, 3, 4}) {   // 3, 4: быстрый сигнал пропал, Normal ждёт, 4 ещё и сообщение
+    for (bool menu : {false, true}) for (bool cursors : {false, true}) for (int trace : {0, 4}) for (int kind : {0, 1, 2, 3, 4}) {   // 3, 4: быстрый сигнал пропал, Normal ждёт, 4 ещё и сообщение
         App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
         static double hz;
         hz = kind == 1 || kind > 2 ? 1.0003e6 : 1e3;
@@ -3994,7 +4000,7 @@ static void limitOfCountingIsAdmitted() {
         app.press(KeyAuto);
         runFor(app, 3000);
         const double limit = (fast20 ? 20e6 : 15e6) / 3.1;
-        CHECK(app.timebase() == 0);
+        CHECK(app.timebase() == kFastest);
         CHECK(f < limit ? rateIs(app, f) : !app.measurement().periodic);
     }
     for (double f : {2.9e6, 4.1e6}) {                          // то же у быстрой проверки перед медленной развёрткой: у неё 10 млн/с
@@ -4092,7 +4098,7 @@ static void fewPointsKeepTheRate() {
     // От двух до четырёх точек на период: выборки не каждый раз достают до порога счёта, и часть периодов терялась.
     static double hz, duty;
     struct Case { double hz, duty; };
-    for (int average : {0, 2}) for (const Case& c : {Case{97'600, 0}, Case{90'900, 0}, Case{80'100, 0}, Case{71'400, 0.3}, Case{60'300, 0.3}}) {
+    for (int average : {0, 3}) for (const Case& c : {Case{97'600, 0}, Case{90'900, 0}, Case{80'100, 0}, Case{71'400, 0.3}, Case{60'300, 0.3}}) {
         App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
         hz = c.hz;
         duty = c.duty;
@@ -4111,7 +4117,7 @@ static void averageLeavesPeak() {
     toTimebase(app, 12);
     runFor(app, 1500);
     CHECK(app.shown().store == Store::Peak);
-    setItem(app, MenuPage::Display, MenuItem::Trace, 2);
+    setItem(app, MenuPage::Display, MenuItem::Trace, 3);
     runFor(app, 2000);
     CHECK(app.shown().store == Store::Packed && says(app, "Avg "));
 }
@@ -4174,9 +4180,9 @@ static void idleModeIsExplained() {
     App& app = freshApp("sine", true, 8, 8);
     toTimebase(app, 5);
     setAcquire(app, Acquire::Peak);
-    CHECK(app.message() && std::strstr(app.message(), "Peak: from 1ms/div"));
+    CHECK(app.message() && std::strstr(app.message(), "Peak works from 1ms/div"));
     setAcquire(app, Acquire::Hd);
-    CHECK(app.message() && std::strstr(app.message(), "HD: from 500\x7Fs/div"));
+    CHECK(app.message() && std::strstr(app.message(), "HD works from 500\x7Fs/div"));
     runFor(app, 3000);
     toTimebase(app, 14);
     setAcquire(app, Acquire::Peak);
@@ -4193,6 +4199,265 @@ static void idleModeIsExplained() {
     bool said = false;
     for (int i = 0; i < wait.scene().texts; ++i) said |= std::strstr(wait.scene().text[i].text, "LAST PULSE 300ns") || std::strstr(wait.scene().text[i].text, "LAST PULSE 400ns");
     CHECK(wait.watchShown() >= 0 && said);
+}
+
+// Самая быстрая развёртка: 100 нс/дел. Её номер -1, потому что остальные уже записаны в настройках и файлах.
+static void fastestTimebase() {
+    static double hz;
+    for (double f : {1.0003e6, 3.0007e6, 5.0011e6}) {
+        App& app = freshApp(nullptr, true, 8, 8);
+        hz = f;
+        sim::setSignal([](double t) { return std::fmod(t * hz, 1.0) < 0.5 ? 3.3 : 0.0; });
+        app.press(KeyAuto);
+        runFor(app, 3000);
+        CHECK(app.timebase() == (f < 2e6 ? 0 : kFastest) && app.shown().triggered);
+        setItem(app, MenuPage::Trigger, MenuItem::Fast20, 1);
+        toTimebase(app, kFastest);
+        app.press(KeyLeft);
+        CHECK(app.timebase() == kFastest);                 // быстрее некуда
+        runFor(app, 1000);
+        CHECK(rateIs(app, f));
+        setItem(app, MenuPage::Trigger, MenuItem::Fast20, 1);
+        app.press(KeyTrig);
+        runFor(app, 1000);
+        CHECK(app.mode() == TrigMode::Normal && app.shown().triggered && app.shown().period == 8);
+    }
+    // Номер переживает и выключение, и файл.
+    App& app = freshApp("sine1m", true, 12);
+    toTimebase(app, kFastest);
+    runFor(app, 4000);
+    reboot(app);
+    CHECK(app.timebase() == kFastest);
+    runFor(app, 500);
+    app.press(KeyRun);
+    runFor(app, 500);
+    app.longPress(KeyProbe);
+    choose(app, 1);                                        // Raw
+    app.press(KeyRun);
+    toTimebase(app, 5);
+    runFor(app, 500);
+    openNewest(app);
+    CHECK(app.viewing() && app.timebase() == kFastest);
+}
+// Послесвечение включают отдельно: просто люминофор на любой развёртке рисует одну запись полной глубины.
+static void afterglowIsSeparate() {
+    for (int tb : {kFastest, 2, 6, 8}) for (int trace : {1, 2}) {
+        App& app = withoutPopup(freshApp("square", true, 8, 8));
+        toTimebase(app, tb);
+        setItem(app, MenuPage::Display, MenuItem::Trace, trace);
+        CHECK(bool(app.message()) == (trace == 2 && tb > 6));   // копить можно до 20 мкс/дел, дальше прибор говорит об этом
+        if (app.message()) CHECK(!std::strcmp(app.message(), "Persistence up to 20\x7Fs/div"));
+        runFor(app, 700);
+        const bool map = trace == 2 && tb <= 6;
+        CHECK((app.scene().map != nullptr) == map && (app.scene().dwell != nullptr) == !map);
+        CHECK((app.shown().length > 10'000) == !map);
+        runFor(app, 3000);
+        reboot(app);
+        CHECK(app.settings().phosphor && app.settings().afterglow == (trace == 2));
+    }
+    // Поиск без пауз невозможен, и в Normal на 20 мкс/дел послесвечения нет: подсказка это учитывает.
+    for (bool normal : {false, true}) {
+        App& app = withoutPopup(freshApp("square", true, 0, 8));
+        runFor(app, 500);
+        app.press(KeyHalf);
+        toTimebase(app, 8);
+        if (normal) app.press(KeyTrig);
+        setItem(app, MenuPage::Display, MenuItem::Trace, 2);
+        char said[40];
+        std::snprintf(said, sizeof said, "%s", app.message() ? app.message() : "");
+        int tb = 8;
+        while (tb > kFastest && !app.scene().map) { toTimebase(app, --tb); runFor(app, 700); }
+        char want[40];
+        std::snprintf(want, sizeof want, "Persistence up to %d\x7Fs/div", int(timebaseNs(tb) / 1000));
+        if (std::strcmp(said, want)) std::printf("  normal %d: said %s, works up to %s\n", normal, said, want);
+        CHECK(!std::strcmp(said, want));
+    }
+    // Записи прежней версии: люминофор там копил сам, а затуханий было три.
+    for (int old : {0, 1, 2}) {
+        sim::reset();
+        Saved v, r;
+        v.set.phosphor = v.set.afterglow = true;
+        v.set.persist = 0;
+        SettingsStore s;
+        s.begin(Saved{});
+        s.offer(v);
+        for (int i = 0; i < 300; ++i) { sim::advance(hal::kCpuHz / 100); s.step(); }
+        uint8_t* const d = sim::setSector + SettingsStore::kSlot;
+        d[4 + 7] = uint8_t(old);
+        d[4 + 24] = 0;
+        const uint32_t c = crc32(d, 60);
+        for (int i = 0; i < 4; ++i) d[60 + i] = uint8_t(c >> (8 * i));
+        CHECK(SettingsStore().load(r) && r.set.phosphor && r.set.afterglow);
+        CHECK(kFadeMs[r.set.persist] == (old == 0 ? 2000 : old == 1 ? 10'000 : 0));
+    }
+}
+// Чем реже спад, тем он бледнее, но виден и тот, что бывает в одном периоде из ста.
+static void afterglowGradesTheEdges() {
+    App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+    sim::setSignal([](double t) {                          // спады через 2, 4 и 8 мкс: 90, 9 и 1%
+        const double n = std::floor(t * 1e5), u = t * 1e6 - n * 10;
+        const int k = int(int64_t(n) * 37 % 100);
+        return u < (k < 90 ? 2 : k < 99 ? 4 : 8) ? 3.3 : 0.0; });
+    levelTo(app, 1'600'000);
+    setItem(app, MenuPage::Display, MenuItem::Trace, 2);
+    setItem(app, MenuPage::Display, MenuItem::Persist, 2);
+    toTimebase(app, 3);
+    runFor(app, 6000);
+    uint8_t alpha[16];
+    app.phosphor().alphas(alpha);
+    const auto edge = [&](double us) {
+        double best = 0;
+        const int x = kWaveW / 2 + int(us / 2 * kDivX);
+        for (int i = x - 1; i <= x + 1; ++i) {
+            double sum = 0;
+            for (int y = 40; y < 80; ++y) sum += alpha[app.phosphor().level(i, y)];
+            best = std::max(best, sum / 40);
+        }
+        return best;
+    };
+    std::printf("  edges: 90%% %.1f, 9%% %.1f, 1%% %.1f of 32, nothing %.1f\n", edge(2), edge(4), edge(8), edge(6));
+    CHECK(edge(2) > edge(4) * 1.15 && edge(4) > edge(8) * 1.05 && edge(8) > 6 && edge(6) == 0);
+}
+// Dots с усреднением: точки не соединяются, шум падает, а форма заполняется по мере захватов.
+static void averagedDotsStayDots() {
+    for (int tb : {kFastest, 0}) {
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        sim::noiseCodes = 2;
+        sim::setSignal([](double t) {                      // фронты по 100 нс: на мгновенных точки ложились бы всегда в одни места
+            const double u = std::fmod(t * 1.00037, 1e-6) * 1e6;
+            return 3.3 * std::clamp(u < 0.5 ? u * 10 : 6 - u * 10, 0.0, 1.0); });
+        levelTo(app, 1'600'000);
+        setItem(app, MenuPage::Trigger, MenuItem::Noise, 1);
+        setItem(app, MenuPage::Display, MenuItem::Curve, 2);
+        setItem(app, MenuPage::Display, MenuItem::Trace, 5);
+        toTimebase(app, tb);
+        runFor(app, 4000);
+        CHECK(app.averaged() == 64 && app.view().dot > 0);
+        int filled = 0, tall = 0;
+        for (const Column& c : app.view().col) { filled += c.lo <= c.hi; tall += c.hi > c.lo; }
+        CHECK(filled > 200 && tall == 0);
+        app.press(KeyRun);
+        runFor(app, 500);
+        setItem(app, MenuPage::Display, MenuItem::Curve, 1);   // после STOP линия проходит по накопленным точкам, без разрывов
+        runFor(app, 500);
+        int gaps = 0;
+        for (int x = 10; x < kWaveW - 10; ++x) gaps += app.view().col[x].lo > app.view().col[x].hi;
+        CHECK(app.averaged() == 64 && !app.view().dot && gaps == 0);
+    }
+}
+// Рядом с меню длинное сообщение занимает две строки крупным шрифтом, а не одну мелким.
+static void messagesAreLarge() {
+    for (int russian : {0, 1}) for (Acquire a : {Acquire::Peak, Acquire::Hd}) {
+        App& app = withoutPopup(freshApp("sine", true, 8, 8));
+        if (russian) setItem(app, MenuPage::System, MenuItem::Language, 1);
+        toTimebase(app, 5);
+        runFor(app, 300);
+        app.press(KeyMenu);
+        while (app.menu().item(app.menu().row) != MenuItem::Acquire) app.press(KeyDown);
+        while (app.settings().acquire != a) app.press(KeyRight);
+        runFor(app, 300);
+        int lines = 0;
+        std::string all;
+        for (int i = 0; i < app.scene().texts; ++i) {
+            const TextItem& t = app.scene().text[i];
+            if (t.color != app.scene().theme->focus) continue;
+            CHECK(t.font == Font::Big && t.x >= kFieldX && t.x + textW(t.text, t.font) <= 161);
+            all += (lines++ ? " " : "") + std::string(t.text);
+        }
+        CHECK(lines == 2 && app.message() && all == app.message());
+        while (app.settings().acquire != Acquire::Auto) app.press(KeyRight);
+        CHECK(!app.message() || a == Acquire::Peak);       // после Peak по пути идёт HD, у него своя подсказка
+    }
+}
+// 20 млн/с кусками: пропавший импульс раз в 5 мс всё равно стоит в памяти на месте, а не где попался.
+// След гаснет за обещанное время, как бы редко ни приходили захваты, а без захватов в Normal остаётся.
+static void fadeTakesItsTime() {
+    struct Case { double every; int steps; int from, to; };    // раз в столько секунд, нажатий от 10 с, гаснет между from и to мс
+    for (const Case c : {Case{1.0, 3, 0, 1100}, Case{0.3, 3, 0, 1000}, Case{0.05, 3, 100, 1300}, Case{0.001, 5, 1000, 5200}}) {
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        static double every, width;
+        every = c.every;
+        width = 8e-6;
+        sim::setSignal([](double t) { return std::fmod(t, every) < width ? 3.3 : 0.0; });
+        levelTo(app, 1'600'000);
+        setItem(app, MenuPage::Display, MenuItem::Trace, 2);
+        setItem(app, MenuPage::Display, MenuItem::Persist, c.steps);
+        toTimebase(app, 3);
+        app.press(KeyTrig);
+        runFor(app, 4000);
+        const auto old = [&] {                             // полка между 4 и 8 мкс после фронта: у короткого импульса её нет
+            const int x = kWaveW / 2 + 3 * kDivX, row = kWaveH / 2 - int(3.3 * kDivY);
+            int n = 0;
+            for (int y = row - 4; y <= row + 4; ++y) for (int i = x - 5; i <= x + 5; ++i) n += app.phosphor().level(i, y) > 0;
+            return n;
+        };
+        CHECK(old() > 5);
+        // Меняем ширину посреди паузы, считаем от первого захвата с новой.
+        while (std::fmod(double(hal::now()) / hal::kCpuHz, every) < every / 2) app.tick();
+        width = 2e-6;
+        const uint32_t seen = app.acquisition().stats().records;
+        while (app.acquisition().stats().records == seen) runFor(app, 1);
+        int ms = 0;
+        while (ms < 8000 && old()) { runFor(app, 10); ms += 10; }
+        if (ms < c.from || ms > c.to) std::printf("  every %.3f s: gone in %d ms\n", c.every, ms);
+        CHECK(ms >= c.from && ms <= c.to);
+        sim::setSignal([](double) { return 0.0; });
+        runFor(app, 3000);
+        CHECK(!app.phosphor().empty());
+    }
+}
+// Интервал неровный: предсказывать нечего, но и терять из-за этого события нельзя.
+static void unevenEventIsNotLost() {
+    static double spread;
+    int even = 0;
+    for (double s : {0.0, 0.03, 0.9}) {
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        spread = s;
+        sim::setSignal([](double t) {
+            const double n = std::floor(t * 200);
+            const double at = double(uint32_t(int64_t(n)) * 2654435761u >> 16) / 65536 * spread * 5e-3;
+            return t - n / 200 >= at && t - n / 200 < at + 3e-6 ? 3.3 : 0.0; });
+        levelTo(app, 1'600'000);
+        setItem(app, MenuPage::Trigger, MenuItem::Fast20, 1);
+        toTimebase(app, 3);
+        app.press(KeyTrig);
+        runFor(app, 1000);
+        const uint32_t before = app.acquisition().stats().records;
+        runFor(app, 3000);
+        const int n = int(app.acquisition().stats().records - before);
+        if (!s) even = n;
+        std::printf("  spread %.0f%%: %d records\n", s * 100, n);
+        CHECK(app.shown().triggered && n > 30 && n > even / 2);
+    }
+}
+static void rareEventStaysInPlace() {
+    static double every;
+    for (double slower : {1.0, 2.0}) for (double ms : {1.7, 5.01, 11.3}) for (int tb : {3, 5}) {
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        sim::slower = slower;
+        every = ms * 1000;
+        sim::setSignal([](double t) { const double u = std::fmod(t * 1e6, every); return u < every - 20 && std::fmod(u, 10) < 5 ? 3.3 : 0.0; });
+        levelTo(app, 1'600'000);
+        setItem(app, MenuPage::Trigger, MenuItem::Type, 4);
+        setItem(app, MenuPage::Trigger, MenuItem::Condition, 1);
+        setItem(app, MenuPage::Trigger, MenuItem::Fast20, 1);
+        toTimebase(app, tb);
+        app.press(KeyTrig);
+        runFor(app, 1000);
+        uint32_t seen = app.acquisition().stats().records;
+        int n = 0, off = 0;
+        for (const uint64_t end = hal::now() + 120'000ull * 2000; hal::now() < end;) {
+            app.tick();
+            if (app.acquisition().stats().records == seen) continue;
+            seen = app.acquisition().stats().records;
+            const Record& r = app.acquisition().record();
+            ++n;
+            off += std::fabs(double(r.trigQ16) / 65536 * 100 / r.length - 30) > 0.3;
+        }
+        if (off || n < 15) std::printf("  every %.2f ms, tb %d, slower %.0f: %d records, %d off\n", ms, tb, slower, n, off);
+        CHECK(n >= 15 && off == 0 && app.shown().period == hal::kCpuPeriod);
+    }
+    sim::slower = 1;
 }
 
 int main(int argc, char** argv) {
@@ -4245,6 +4510,9 @@ int main(int argc, char** argv) {
         {"levelStaysAtTheEdge", levelStaysAtTheEdge}, {"holdoffKeepsTheOnlyEvent", holdoffKeepsTheOnlyEvent}, {"holdoffSurvivesBusySignal", holdoffSurvivesBusySignal},
         {"busySignalNeverStopsNormal", busySignalNeverStopsNormal}, {"singleSurvivesBusyTail", singleSurvivesBusyTail}, {"watchedShareIsTrue", watchedShareIsTrue}, {"watchTextDoesNotBlink", watchTextDoesNotBlink}, {"secondPressDoesNotFreeze", secondPressDoesNotFreeze}, {"themeSparesTheCapture", themeSparesTheCapture}, {"holdoffIsNotSearched", holdoffIsNotSearched}, {"suddenEdgesSpareTheEvent", suddenEdgesSpareTheEvent},
         {"aliasIsNotInvented", aliasIsNotInvented}, {"lastPulseFollows", lastPulseFollows},
+        {"fastestTimebase", fastestTimebase}, {"afterglowIsSeparate", afterglowIsSeparate}, {"afterglowGradesTheEdges", afterglowGradesTheEdges},
+        {"averagedDotsStayDots", averagedDotsStayDots}, {"messagesAreLarge", messagesAreLarge}, {"rareEventStaysInPlace", rareEventStaysInPlace},
+        {"fadeTakesItsTime", fadeTakesItsTime}, {"unevenEventIsNotLost", unevenEventIsNotLost},
         {"randomKeysAreSafe", randomKeysAreSafe}};
     for (const T& t : tests) {
         if (argc > 1 && !std::strstr(argv[1], t.name)) continue;   // можно назвать нужные тесты

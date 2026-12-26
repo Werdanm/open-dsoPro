@@ -1,6 +1,7 @@
 #include "core/phosphor.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cstring>
 
 namespace dso {
@@ -124,15 +125,17 @@ void Phosphor::clear() {
     max_ = 0;
 }
 
-// Карта переполняется: делим всё пополам. Редкое событие при этом остаётся видимым.
-void Phosphor::halve() {
+// Наверху места больше нет: опускаем всё, что выше первого прохода. Для логарифма это деление счёта пополам,
+// отношения сохраняются, а виденное хоть раз остаётся видимым.
+void Phosphor::lower() {
     uint32_t* w = hal::storeWords();
-    hal::spent(kBytes / 4 * 14);
+    hal::spent(kBytes / 4 * 16);
+    constexpr uint32_t kAdd = (15 - kOnce) * 0x01010101u, kBit = 0x10101010u;   // бит 4 байта встаёт, если уровень больше kOnce
     for (uint32_t i = 0; i < kBytes / 4; ++i) {
-        const uint32_t half = w[i] >> 1 & 0x77777777u;
-        w[i] = half | (nonzero(w[i]) & ~nonzero(half));
+        const uint32_t even = w[i] & 0x0F0F0F0Fu, odd = w[i] >> 4 & 0x0F0F0F0Fu;
+        w[i] -= ((even + kAdd) & kBit) >> 4 | ((odd + kAdd) & kBit);
     }
-    max_ = std::max(max_ / 2, 1);
+    max_ = std::max(max_ - 1, int(kOnce));
 }
 
 // Самый высокий уровень карты. Просто отнять единицу после круга нельзя: добавленное посреди него потускнело не везде.
@@ -164,16 +167,14 @@ void Phosphor::fade(int steps) {
 }
 
 void Phosphor::add(const Record& r, const Horizontal& h, const Vertical& v) {
-    if (max_ >= 14) halve();
+    if (max_ >= 15) lower();
     int top = max_;
     for (int x = 0; x < kWaveW; ++x) {
         Dwell d;
         if (!collect(d, r, h, v, x)) continue;
         random_ ^= random_ << 13; random_ ^= random_ >> 17; random_ ^= random_ << 5;
         uint32_t noise = random_;
-        // Столбец за захват добавляет в сумме один уровень на строку, где луч стоял.
-        // Дробные доли округляются случайно, поэтому копятся в среднем верно.
-        const uint32_t gain = (256u << 12) / uint32_t(d.total);
+        const int whole = std::countl_zero(uint32_t(d.total));
         uint8_t* col = hal::store() + x * (kWaveH / 2);
         int32_t sum = 0;
         hal::spent(uint32_t(std::max(0, d.bottom - d.top + 1)) * 14 + 60);
@@ -183,9 +184,14 @@ void Phosphor::add(const Record& r, const Horizontal& h, const Vertical& v) {
             noise = noise * 1664525u + 1013904223u;
             uint8_t& b = col[y / 2];
             const int shift = y & 1 ? 4 : 0, old = b >> shift & 15;
-            int now = old + int(((uint32_t(sum) * gain >> 12) + (noise >> 24)) >> 8);
-            if (now == 0) now = 1;                       // одного прохода достаточно, чтобы остался след
-            if (now > 15) now = 15;
+            int now = old;
+            if (old < kOnce) {
+                now = kOnce;                             // одного прохода достаточно, чтобы остался след
+            } else if (old < 15) {
+                // Доля времени входит кубическим корнем: фронт в сотню строк бледнее полки, но разные фронты ещё различимы.
+                const int rare = old - kOnce + (std::countl_zero(uint32_t(sum)) - whole) / 3;
+                if (rare <= 0 || !(noise >> (32 - rare))) ++now;
+            }
             b = uint8_t(b + ((now - old) << shift));
             top = std::max(top, now);
         }
@@ -194,15 +200,11 @@ void Phosphor::add(const Record& r, const Horizontal& h, const Vertical& v) {
 }
 
 void Phosphor::alphas(uint8_t table[16]) const {
+    // Самый верхний уровень набирают единицы пикселей, полную яркость даём на уровень раньше.
+    const int top = std::max(int(kOnce), max_ - 1);
+    const auto lit = [top](int level) { return std::clamp(32 - (top - level) * 21 / std::max(4, top - kOnce), 11, 32); };
     table[0] = 0;
-    for (int i = 1; i < 16; ++i) {
-        // Корень из доли: слабое видно, но заметно бледнее. Полная яркость с половины максимума,
-        // иначе один самый яркий пиксель затемнил бы всю кривую.
-        const int part = i * 2048 / std::max(1, max_);
-        int a = 0;
-        while ((a + 1) * (a + 1) <= part) ++a;
-        table[i] = uint8_t(std::clamp(a, 5, 32));
-    }
+    for (int i = 1; i < 16; ++i) table[i] = uint8_t(i >= kOnce ? lit(i) : std::max(2, lit(kOnce) * i / kOnce));
 }
 
 }  // namespace dso

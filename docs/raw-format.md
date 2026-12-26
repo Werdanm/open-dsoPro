@@ -22,7 +22,7 @@ a 64-byte header and the points. All numbers are little-endian.
 | 42 | i16 | zero offset on the screen, pixels |
 | 44 | i32 | screen column of the trigger |
 | 48 | i32 | trigger level, µV |
-| 52 | u8, u8 | timebase and voltage range numbers in `src/core/scales.hpp` |
+| 52 | u8, u8 | timebase and voltage range numbers in `src/core/scales.hpp`; timebase 255 is 100 ns/div |
 | 54 | u8, u8 | trigger type and width condition |
 | 56 | u32 | pulse width, ns |
 | 60 | 4 bytes | zeros |

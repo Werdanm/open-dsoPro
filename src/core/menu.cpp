@@ -58,7 +58,7 @@ const char* Menu::label(MenuItem i) {
         "Frequency", "Period", "Duty", "Vpp", "RMS", "Average", "Max", "Min", "Sample rate",
         "Acquire", "Alias check",
         "Mode", "20MSa/s", "Type", "Pulse", "Width", "Noise rej.", "Holdoff", "Pretrigger",
-        "Curve", "Trace", "Persistence", "Theme", "Grid", "Reference", "Popup",
+        "Curve", "Trace", "Fade", "Theme", "Grid", "Reference", "Popup",
         "Language", "Zero adjust", "V", "Defaults", "Self-test", "Version",
         "", "No files", "Open", "Delete",
         "PNG", "Raw", "Both", "Cancel"};

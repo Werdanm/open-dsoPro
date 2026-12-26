@@ -34,7 +34,7 @@ std::string generate(const char* line) {
     static gen::Command c;
     static double from = 0;                               // нулевой импульс, его самого нет
     const double t = double(hal::now()) / hal::kCpuHz;
-    if (!std::strcmp(line, "id")) return "0 ok dsogen 2";
+    if (!std::strcmp(line, "id")) return "0 ok dsogen 3";
     if (!std::strcmp(line, "sent")) {
         uint64_t n = c.kind == gen::Kind::Pulses ? uint64_t((t - from) * 1e6 / c.periodUs) : 0;
         const bool busy = c.kind == gen::Kind::Pulses && (!c.count || n < c.count);

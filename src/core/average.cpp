@@ -17,12 +17,31 @@ void blendIn(uint16_t& mean, int v, int frames) {
 }
 
 void Average::add(const Record& r, const Horizontal& h, int most) {
+    sparse_ = h.sppQ16 < 65536;
+    const bool dots = sparse_ && h.curve == Curve::Dots;
+    if (dots != dots_) { dots_ = dots; clear(); }
     frames_ = std::min(frames_ + 1, most);
     samples_ = h.sppQ16 > 2 * 65536 ? int(h.sppQ16 >> 16) : 0;
     hal::spent(kPoints * 160 + uint32_t(samples_ * 15 + 70) * kWaveW);
     const bool smooth = h.curve == Curve::Splines && h.sppQ16 < 65536;
     const int64_t last = int64_t(r.length) - 1;
     uint16_t* const p = point();
+    if (dots) {
+        // Каждый захват попадает между прежними выборками, поэтому столбцы заполняются постепенно, и счёт у каждого свой.
+        // Границы столбцов здесь не нужны, в их памяти он и лежит.
+        uint16_t* const count = edges();
+        for (int x = 0; x < kWaveW; ++x) {
+            if (frames_ == 1) { p[2 * x] = kNone; count[2 * x] = count[2 * x + 1] = kNone; }
+            const int64_t a = r.trigQ16 + int64_t(x - h.trigX) * int64_t(h.sppQ16), i = (a + 0xFFFF) >> 16;
+            if (i >= 0 && i <= last && i << 16 < a + int64_t(h.sppQ16)) {
+                const int seen = count[2 * x] == kNone ? 1 : std::min(count[2 * x] + 1, most);
+                blendIn(p[2 * x], r.q4(uint32_t(i)) * 16, seen);
+                count[2 * x] = uint16_t(seen);
+            }
+            p[2 * x + 1] = p[2 * x];
+        }
+        return;
+    }
     for (int i = 0; i < kPoints; ++i) {
         const int64_t at = r.trigQ16 + int64_t(i - 2 * h.trigX) * int64_t(h.sppQ16) / 2;
         const bool inside = at >= 0 && (at + 0xFFFF) >> 16 <= last;
@@ -48,18 +67,19 @@ void Average::add(const Record& r, const Horizontal& h, int most) {
     if (compared) noise_ += (int(moved / compared) - noise_) / std::max(frames_ - 1, 1);
 }
 
-void Average::show(View& v) {
+void Average::show(View& v, Curve curve) {
     const uint16_t* p = point();
     const uint16_t* const e = edges();
+    const bool dots = sparse_ && curve == Curve::Dots;
     int log2 = 0;
     while (samples_ >> (log2 + 1)) ++log2;
     const int sigma = noise_ * (12 + 3 * log2) / 10;      // крайняя из многих выборок прыгает слабее, чем каждая из них
     const int spread = sigma * (6 + 7 * log2) / 20;       // настолько шум в среднем уводит крайнюю из samples_ выборок
     bands_ = 0;
-    v.dot = 0;                                            // средние точки не выборки, поэтому всегда линия
+    v.dot = dots;
     for (int x = 0; x < kWaveW; ++x, p += 2) {
         auto [lo, hi] = std::minmax<int>({p[0], p[1]});
-        if (const int from = e[2 * x], to = e[2 * x + 1]; hi != kNone && from != kNone) {
+        if (const int from = e[2 * x], to = e[2 * x + 1]; !dots_ && hi != kNone && from != kNone) {
             if (to - from > 8 * sigma + 2 * 256) {
                 // Поправка на шум невелика: ошибиться в ней и занизить сам сигнал хуже, чем оставить немного шума.
                 const int trim = std::min(spread, (to - from) / 20);
@@ -69,6 +89,21 @@ void Average::show(View& v) {
             }
         }
         v.col[x] = hi == kNone ? Column{1, 0} : Column{uint16_t((lo + 8) >> 4), uint16_t((hi + 8) >> 4)};
+        if (dots && !dots_ && hi != kNone) v.col[x].lo = v.col[x].hi = uint16_t((lo + hi + 16) >> 5);
+    }
+    if (dots) {                                           // пока столбцов с точками мало, рисуем их крупными, как без усреднения
+        const auto filled = std::count_if(v.col, v.col + kWaveW, [](Column c) { return c.lo <= c.hi; });
+        v.dot = filled * 4 <= kWaveW ? 2 : 1;
+        return;
+    }
+    if (!dots_) return;
+    for (int x = 0, was = -1; x < kWaveW; ++x) {          // точки сменили на линию: пустые столбцы между ними заполняем по прямой
+        if (v.col[x].lo > v.col[x].hi) continue;
+        for (int i = was + 1; was >= 0 && i < x; ++i) {
+            const int q = v.col[was].lo + (v.col[x].lo - v.col[was].lo) * (i - was) / (x - was);
+            v.col[i] = {uint16_t(q), uint16_t(q)};
+        }
+        was = x;
     }
 }
 

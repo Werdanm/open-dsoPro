@@ -1,6 +1,6 @@
 // Генератор на ESP32: слушает команды по USB (115200) и выдаёт сигнал на GPIO25.
 // Ответ всегда одна строка: «ok ...» или «err ...». Кроме команд из command.hpp есть
-//   id     кто это и какой набор команд: «ok dsogen 2»
+//   id     кто это и какой набор команд: «ok dsogen 3»
 //   sent   сколько импульсов выдано и идёт ли выдача: «ok 60 0»
 //
 // Один вывод на всё: щуп не переставлять. GPIO25 выбран потому, что на нём есть ЦАП.
@@ -81,7 +81,8 @@ bool startDac(uint32_t rate) {
            dac_continuous_write_cyclically(dac, table, sizeof table, &loaded) == ESP_OK && loaded == sizeof table;
 }
 
-// Разрядов ШИМ как можно больше, но чтобы частота делилась из 80 МГц.
+// Разрядов ШИМ как можно больше, но чтобы частота делилась из 80 МГц. 5 МГц выходят ровно, а на 3 и 7 МГц делитель дробный:
+// период в среднем верный, но отдельные фронты сдвинуты на один такт, 12,5 нс. Прибор с выборкой раз в 50 нс этого не видит.
 bool startSquare(const gen::Command& c) {
     uint8_t bits = 1;
     while (bits < 14 && (80'000'000u >> (bits + 1)) >= c.hz) ++bits;
@@ -113,7 +114,7 @@ bool startTrain(const gen::Command& c) {
 }
 
 void run(const char* line) {
-    if (!strcmp(line, "id")) { Serial.println("ok dsogen 2"); return; }
+    if (!strcmp(line, "id")) { Serial.println("ok dsogen 3"); return; }
     if (!strcmp(line, "sent")) { Serial.printf("ok %lu %d\n", (unsigned long)sent.load(), int(busy.load())); return; }
     gen::Command c;
     if (!gen::parse(line, c)) { Serial.println("err command"); return; }

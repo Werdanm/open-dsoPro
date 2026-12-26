@@ -41,7 +41,7 @@ class SerialGenerator:
             self.s.reset_input_buffer()
             self.s.write(b'\nid\n')
             if (m := re.fullmatch(rb'ok dsogen (\d+)', self.s.readline().strip())):
-                self.version = int(m[1])                             # с 2: команды wave и train
+                self.version = int(m[1])                             # с 2: команды wave и train, с 3: меандр до 7 МГц
                 break
         else:
             raise Error(f'{port}: генератор не отвечает. Прошит ли он: pio run -d tools/generator -t upload --upload-port {port}')
@@ -233,13 +233,13 @@ def link(b):
 
 
 def phosphor(b):
-    """Редкий короткий импульс среди обычных виден на люминофоре, бледнее частого, и гаснет, когда пропал."""
+    """Редкий короткий импульс среди обычных виден в послесвечении, бледнее частого, и гаснет, когда пропал."""
     b.signal('square 1000 500')
     b.level()
     # Каждый 19-й: кадры идут через ровное число импульсов, и с круглым шагом редкий мог бы не попасть ни в один.
     b.signal('pulses 4000 200 0 2000 19')
     b.scope.timebase(1 * US)
-    b.menu(DISPLAY, (TRACE, 'right'), (PERSIST, 'right'))            # Phosphor, Hold
+    b.menu(DISPLAY, (TRACE, 'right*2'), (PERSIST, 'right*2'))        # Persistence, гаснуть никогда
     b.keys('trig')                                                   # Normal
     b.scope.wait(3000)
     s = b.screen('hold')
@@ -254,7 +254,7 @@ def phosphor(b):
     main, seen = s.floor(usual + 15), s.floor(rare + 30)
     b.check(20 < seen < main * 0.8, f'на линии нуля редкий {seen}, все вместе {main}')
     b.signal('pulses 4000 200 0 0 0')
-    b.menu(DISPLAY, (PERSIST, 'right'))                              # с Hold по кругу на Short
+    b.menu(DISPLAY, (PERSIST, 'right'))                              # по кругу на 0,5 с
     b.scope.wait(4000)
     s = b.screen('faded')
     left = s.ink(rare, rows)
@@ -271,7 +271,7 @@ def average(b):
     b.scope.wait(500)
     periods = 2                                                      # 1 кГц, экран 2 мс
     swing, noise = fit((s := b.screen('single')).curve(s.trace), periods)
-    b.menu(DISPLAY, (TRACE, 'right*4'))                              # Phosphor, 4, 16, 64
+    b.menu(DISPLAY, (TRACE, 'right*5'))                              # Phosphor, Persistence, 4, 16, 64
     b.wait_for(lambda i: i['averaged'] == 64, 15_000, '64 кадра усреднения')
     swing64, noise64 = fit((s := b.screen('average64')).curve(s.trace), periods)
     # В таблице генератора 32 разных шума, поэтому предел не 8 раз, а около 4,6.
@@ -399,8 +399,8 @@ def pretrigger(b):
         b.menu(TRIGGER, (PRETRIGGER, 'right*3'))
     b.signal('square 20000 500')
     b.scope.timebase(20 * US)
-    b.menu(DISPLAY, (TRACE, 'right'))                                # маленькое кольцо: запас на остановку самый тесный
-    steady('люминофор 20 мкс', 60)
+    b.menu(DISPLAY, (TRACE, 'right*2'))                              # послесвечение, маленькое кольцо: запас на остановку самый тесный
+    steady('послесвечение 20 мкс', 60)
 
 
 def peak(b):

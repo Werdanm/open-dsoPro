@@ -16,6 +16,9 @@ constexpr int64_t kTimebaseNs[] = {
     10'000'000, 20'000'000, 50'000'000,  100'000'000, 200'000'000, 500'000'000,
     1'000'000'000, 2'000'000'000, 5'000'000'000, 10'000'000'000, 20'000'000'000, 50'000'000'000};
 constexpr int kTimebases = int(sizeof kTimebaseNs / sizeof kTimebaseNs[0]);
+// 100 нс/дел появилась позже остальных. Номера развёрток записаны в настройках и в файлах, поэтому сдвигать их нельзя.
+constexpr int kFastest = -1;
+constexpr int64_t timebaseNs(int tb) { return tb < 0 ? 100 : kTimebaseNs[tb]; }
 // Медленнее только лента: в Normal и Single экран оставался бы пустым минутами.
 constexpr int kSlowestTriggered = 19;          // 500 мс/дел
 
@@ -63,7 +66,7 @@ struct PlanLimits {
     uint32_t minPeriod = 12;       // самая быстрая проверенная выборка через DMA
     uint32_t packFrom = 48;        // с этого периода процессор успевает упаковывать на ходу
     Acquire acquire = Acquire::Auto;
-    bool phosphor = false;
+    bool afterglow = false;        // копить яркость за много захватов
     bool cpu20 = false;            // можно читать АЦП процессором на 20 МГц: быстрее, но с паузами
     bool catchAll = false;         // искать без пауз всюду, где это возможно и не выбраны 20 МГц
     uint32_t livePeriod = 0;       // с этого периода поиск успевает за DMA без упаковки, 0 = не успевает
@@ -75,7 +78,7 @@ struct SamplePlan {
     uint32_t decim;                // выборок на точку записи
     Store store;
     bool live;                     // Raw с поиском во время захвата
-    bool map;                      // люминофор копится в карте, кольцо маленькое
+    bool map;                      // послесвечение копится в карте, кольцо маленькое
     uint64_t sppQ16;               // точек на пиксель, Q16
 };
 uint64_t windowCycles(int tb);          // тактов CPU на ширину экрана

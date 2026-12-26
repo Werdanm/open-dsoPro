@@ -18,7 +18,7 @@ Details for [CLAUDE.md](../CLAUDE.md), which has the file map, build and test co
 - The core has no heap, exceptions or floating point. The stack is 4 KB and RAM is almost full: take large buffers from the shared memory `ring`.
 - The firmware writes only to the allowed SPI flash areas: files, calibration, settings. The addresses are in `hal.hpp`.
 - The device shows lost samples and missed events honestly, never hide them.
-- New on-screen text comes in both languages at once: `tr("Long", "Долгое"_ru)`. The `menuRowsFit` test checks menu rows.
+- New on-screen text comes in both languages at once: `tr("Never", "Нет"_ru)`. The `menuRowsFit` test checks menu rows.
 - Comments are in Russian and explain why the code is the way it is.
 
 ## Documentation

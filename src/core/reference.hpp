@@ -16,7 +16,7 @@ struct Reference {
     bool take(const View& v);               // false: на экране нет кривой
     // Столбец x экрана с развёрткой tb и триггером в столбце trigX.
     bool column(int x, int64_t stepQ16, int trigX, Column& c) const;
-    int64_t step(int tbNow) const { return (kTimebaseNs[tbNow] << 16) / kTimebaseNs[tb]; }   // её столбцов на столбец экрана
+    int64_t step(int tbNow) const { return (timebaseNs(tbNow) << 16) / timebaseNs(tb); }   // её столбцов на столбец экрана
 };
 
 }  // namespace dso

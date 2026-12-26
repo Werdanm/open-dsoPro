@@ -96,10 +96,13 @@ private:
     bool addToAverage();                    // false: кадр без триггера или с потерями пропущен
     void setScale();
     SamplePlan plan() const;
+    SamplePlan plan(int tb) const;          // то же на другой развёртке
     void lookFaster();                      // нет ли на входе сигнала быстрее, чем выборка этой развёртки
     void hideDoubtful();                    // у предела счёта частота неверна: лучше прочерк
     void trueFrequency();                   // и тогда частоту берём оттуда
     void acquireHint();
+    void dropHint();
+    void afterglowHint();
     bool tape() const;                      // на этой развёртке сигнал идёт лентой
     bool measureDue() const;
     void autosetStep();
@@ -264,6 +267,7 @@ private:
     uint64_t popUntil_ = 0;
     Popup popup_;
     const char* toast_ = nullptr;
+    char toastLine_[40] = {};                // первая строка сообщения, если строк две
     int watchShown_ = -1;                   // доля времени наблюдения на экране, -1 = не показана, или kBlind
     uint32_t minWidthNs_ = 0;               // условие «короче» невыполнимо, нужна ширина не меньше этой; 0 = всё в порядке
     uint64_t watchAt_ = 0;

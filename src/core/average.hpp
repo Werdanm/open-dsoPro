@@ -22,7 +22,8 @@ public:
     int frames() const { return frames_; }                // сколько накоплено, не больше most
     // Первые most кадров это честное среднее, дальше старые постепенно забываются.
     void add(const Record& r, const Horizontal& h, int most);
-    void show(View& v);
+    // В Dots кривая не соединяется: в столбце стоит среднее только тех выборок, что в него попали.
+    void show(View& v, Curve curve);
     void measure(Measurement& m, const View& v) const;    // напряжения по усреднённой кривой; v из show()
 
 private:
@@ -32,6 +33,8 @@ private:
     int frames_ = 0;
     int noise_ = 0;                                       // среднее отклонение границы от своего среднего, код × 256
     int samples_ = 0;                                     // выборок в столбце; 0 = не больше двух, границы не нужны
+    bool dots_ = false;                                   // копим сами выборки, а не точки кривой между ними
+    bool sparse_ = false;                                 // выборок меньше, чем столбцов
     int bands_ = 0;                                       // столбцов, где нарисована полоса
 };
 static_assert(Average::kBytes <= hal::kArenaBytes - hal::kRingSize * 2 &&

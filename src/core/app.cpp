@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstdlib>
+#include <cstring>
 
 #include "core/hal.hpp"
 #include "core/screenshot.hpp"
@@ -12,7 +13,8 @@ namespace {
 constexpr uint64_t kMs = hal::kCpuHz / 1000;
 constexpr int kAutoSlow = 15, kAutoLast = 16;   // AUTO: где меряем размах и где кончаем искать период, 20 и 50 мс/дел
 constexpr int kRollFrom = 17;               // с 100 мс/дел в Auto показываем ленту
-constexpr uint64_t kFrame = 40 * kMs;       // люминофор: копим захваты, экран обновляем реже
+// Послесвечение и среднее: копим захваты, экран обновляем реже. Кадр рисуется больше 30 мс, и всё это время захват стоит.
+constexpr uint64_t kFrame = 60 * kMs;
 constexpr uint64_t kBatteryEvery = 10'000 * kMs;
 constexpr uint64_t kBatteryForget = 30'000 * kMs;   // после такого перерыва прошлый замер в среднее не берём
 constexpr uint64_t kBatteryOld = 300'000 * kMs;     // а после такого число уже не похоже на правду
@@ -140,7 +142,9 @@ void App::applyFrontEnd() {
 
 bool App::tape() const { return mode_ == TrigMode::Auto && tb_ >= kRollFrom && auto_ == Auto::Off; }
 
-SamplePlan App::plan() const {
+SamplePlan App::plan() const { return plan(auto_ == Auto::Zero ? 11 : tb_); }
+
+SamplePlan App::plan(int tb) const {
     const bool usual = auto_ == Auto::Off;  // автонастройке хватает обычного захвата
     // 20 млн/с снимает процессор: выборка чаще, но запись вдвое короче и с паузами. Решает настройка, одна на все режимы,
     // иначе при смене режима прыгала бы глубина. Автонастройке нужна сама частота, она берёт 20 всегда.
@@ -152,8 +156,8 @@ SamplePlan App::plan() const {
     // Размах на медленной развёртке ищем в Peak: он не теряет импульсы короче точки записи.
     // Сигнал быстрее выборки показал бы ложную картинку, Peak честно рисует его размах полосой.
     const Acquire acquire = usual ? (alias_ ? Acquire::Peak : set_.acquire) : auto_ == Auto::Slow ? Acquire::Peak : Acquire::Normal;
-    return planTimebase(auto_ == Auto::Zero ? 11 : tb_,
-                        {std::max(minPeriod_, least), packFrom_, acquire, usual && set_.phosphor,
+    return planTimebase(tb,
+                        {std::max(minPeriod_, least), packFrom_, acquire, usual && set_.afterglow,
                          cpu20_ && (!usual || set_.fast20), waits, livePeriod_ ? std::max(livePeriod_, least) : 0,
                          usual && set_.type < TrigType::PulseHigh,   // разбор каждого фронта на частом сигнале отстал бы от DMA
                          tape() && !alias_});
@@ -228,7 +232,7 @@ static bool tooFewToCount(const Measurement& m, uint32_t period) {
 // на вход быстрой выборкой. Начало кольца свободно: запись лежит в хранилище. В Single не смотрим: там дорого каждое мгновение.
 // Проверка идёт при любом Acquire, но сам на Peak переходит только Auto. Кому важны и эти миллисекунды, выключит её в меню.
 void App::lookFaster() {
-    const uint32_t key = uint32_t(tb_) | uint32_t(mode_) << 8 | uint32_t(set_.acquire) << 12 | uint32_t(set_.type) << 16;
+    const uint32_t key = uint32_t(tb_ - kFastest) | uint32_t(mode_) << 8 | uint32_t(set_.acquire) << 12 | uint32_t(set_.type) << 16;
     const bool fresh = key != lookKey_ || tape();         // лента проверяется один раз, второго мнения не будет
     lookKey_ = key;
     if (fresh) { verdict_ = looked_ = Look::Fine; quick_ = {}; }
@@ -340,14 +344,32 @@ void App::trueFrequency() {
     }
 }
 
+// Пункт листают дальше: подсказка к прежнему значению уже неверна.
+void App::dropHint() {
+    if (toast_ != note_) return;
+    toast_ = nullptr;
+    textDirty_ = fieldDirty_ = true;
+}
+
 // Peak и HD складывают несколько выборок АЦП в точку. На быстрых развёртках складывать нечего, и режим ничего не меняет.
 void App::acquireHint() {
+    dropHint();
     if (set_.acquire != Acquire::Peak && set_.acquire != Acquire::Hd) return;
     const auto works = [&](int tb) { return planTimebase(tb, {minPeriod_, packFrom_, set_.acquire}).decim > 1; };
     int tb = 0;
     while (tb < kRollFrom && !works(tb)) ++tb;
     if (tb_ >= tb) return;
-    si(put(put(note_, set_.acquire == Acquire::Peak ? "Peak: " : "HD: "), tr("from ", "от "_ru)), kTimebaseNs[tb], -9, "s/div");
+    si(put(put(note_, set_.acquire == Acquire::Peak ? "Peak " : "HD "), tr("works from ", "работает от "_ru)), timebaseNs(tb), -9, "s/div");
+    toast(note_);
+}
+
+// Карта яркости вмещает только короткую запись. На медленной развёртке послесвечения нет, и прибор говорит, где оно есть.
+void App::afterglowHint() {
+    dropHint();
+    if (!set_.afterglow || plan().map) return;
+    int tb = kFastest;
+    while (plan(tb + 1).map) ++tb;
+    si(put(note_, tr("Persistence up to ", "Послесвечение до "_ru)), timebaseNs(tb), -9, "s/div");
     toast(note_);
 }
 
@@ -455,7 +477,7 @@ void App::rebuild() {
         const int64_t from = last_.trigQ16 - int64_t(trigX_) * int64_t(s);
         // После STOP среднее есть только для того места записи, где его копили.
         avgShown_ = average_.frames() && avgTb_ == tb_ && avgTrigX_ == trigX_;
-        if (avgShown_) average_.show(view_); else view_.build(last_, {s, trigX_, set_.curve});
+        if (avgShown_) average_.show(view_, set_.curve); else view_.build(last_, {s, trigX_, set_.curve});
         viewTb_ = tb_;
         viewTrigX_ = trigX_;
         if (!measureDue()) { dirty_ |= PMemory; fieldDirty_ = true; return; }   // цифры реже кадров
@@ -496,11 +518,11 @@ void App::accumulate() {
     }
     // Шаги копим до 20 мс: проход по карте стоит одинаково, сколько бы их ни было.
     if (const uint32_t ms = kFadeMs[set_.persist]; ms && t - lastFade_ >= 20 * kMs) {
-        const uint64_t step = ms * kMs / Phosphor::kFadeSteps, due = (t - lastFade_) / step;
-        if (due) {
-            phosphor_.fade(int(std::min<uint64_t>(due, Phosphor::kFadeSteps)));
-            lastFade_ += due * step;
-        }
+        const uint64_t step = ms * kMs / (kFadeLevels * Phosphor::kFadeSteps), due = (t - lastFade_) / step;
+        // Редкий захват отдаёт весь накопленный долг, иначе след держался бы дольше обещанного.
+        if (due >= 15 * Phosphor::kFadeSteps) phosphor_.clear();      // за это время гаснет и самый яркий
+        else for (int left = int(due); left > 0; left -= Phosphor::kFadeSteps) phosphor_.fade(left);
+        lastFade_ += due * step;
     }
     // Другой вид линии: старую карту держим до первого захвата в новом, иначе накопленное пропало бы зря.
     if (mapCurve_ != set_.curve && spp() < 65536) phosphor_.clear();
@@ -619,9 +641,9 @@ void App::autosetStep() {
         }
         applyFrontEnd();
         auto_ = moved ? Auto::Fast : Auto::Time;
-        tb_ = moved ? kAutoFast : 0;
+        tb_ = moved ? kAutoFast : kFastest;
     } else {
-        const uint64_t window = uint64_t(kTimebaseNs[tb_]) * kDivsX;
+        const uint64_t window = uint64_t(timebaseNs(tb_)) * kDivsX;
         // Шум на пологом участке медленного сигнала тоже «периодичен»: сверяем размах.
         const bool full = int64_t(meas_.max - meas_.min) * uvPerCode() * 2 >= autoPpUv_;
         // На экране не меньше двух периодов. На медленных с запасом: ровно два там легко принять за полтора.
@@ -861,7 +883,7 @@ void App::steer(Key k, bool repeat) {
                 settingChanged(false);
             } else {
                 const int old = tb_;
-                tb_ = std::clamp(tb_ + dir, 0, mode_ == TrigMode::Auto ? kTimebases - 1 : kSlowestTriggered);
+                tb_ = std::clamp(tb_ + dir, kFastest, mode_ == TrigMode::Auto ? kTimebases - 1 : kSlowestTriggered);
                 if (tb_ == old) break;
                 if (!running_) {                          // середина экрана остаётся на месте
                     if (!recLive_) { tb_ = old; break; }  // листать нечего
@@ -870,7 +892,7 @@ void App::steer(Key k, bool repeat) {
                     const bool whole = kWaveW * spp() >= uint64_t(last_.length) << 16;
                     if (s < kFinestZoom || (dir > 0 && whole)) break;
                     tb_ = old + dir;
-                    const int64_t off = int64_t(trigX_ - kWaveW / 2) * kTimebaseNs[old] / kTimebaseNs[tb_];
+                    const int64_t off = int64_t(trigX_ - kWaveW / 2) * timebaseNs(old) / timebaseNs(tb_);
                     trigX_ = clampPan(off + kWaveW / 2);
                     rebuild();
                 }
@@ -1031,13 +1053,15 @@ void App::menuAction(MenuItem item, int dir) {
             if (recLive_) rebuild();                      // карту люминофора обновит accumulate()
             fieldDirty_ = true;
             return;
-        case I::Trace: {                                  // обычный, люминофор, среднее 4, 16, 64
-            const int n = step(set_.phosphor ? 1 : set_.average ? 1 + set_.average : 0, d, 5);
-            set_.phosphor = n == 1;
-            set_.average = uint8_t(n > 1 ? n - 1 : 0);
+        case I::Trace: {                                  // обычный, люминофор, послесвечение, среднее 4, 16, 64
+            const int n = step(set_.afterglow ? 2 : set_.phosphor ? 1 : set_.average ? 2 + set_.average : 0, d, 6);
+            set_.phosphor = n == 1 || n == 2;
+            set_.afterglow = n == 2;
+            set_.average = uint8_t(n > 2 ? n - 2 : 0);
             average_.clear();
             if (recLive_) rebuild();
             settingChanged(false);
+            afterglowHint();
             return;
         }
         case I::Reference:                                // захват, лента и ожидание идут дальше
@@ -1048,7 +1072,7 @@ void App::menuAction(MenuItem item, int dir) {
             ref_.tb = viewTb_;
             ref_.trigX = viewTrigX_;
             return;
-        case I::Persist: set_.persist = step(set_.persist, d, 3); settingChanged(false); return;
+        case I::Persist: set_.persist = step(set_.persist, d, kFadeCount); settingChanged(false); return;
         case I::Acquire: {
             const int at = int(std::find(std::begin(kAcquires), std::end(kAcquires), set_.acquire) - kAcquires);
             set_.acquire = kAcquires[step(at, d, int(std::size(kAcquires)))];
@@ -1150,12 +1174,12 @@ void App::menuValue(MenuItem item, char* out) const {
         case I::Curve: put(out, set_.curve == Curve::Splines ? tr("Splines", "Сплайн"_ru) : set_.curve == Curve::Lines ? tr("Lines", "Прямые"_ru) : tr("Dots", "Точки"_ru)); break;
         case I::Trace:
             if (set_.average) si(put(out, tr("Average ", "Среднее "_ru)), kAverages[set_.average], 0, "");
-            else put(out, set_.phosphor ? tr("Phosphor", "Люминофор"_ru) : tr("Normal", "Обычный"_ru));
+            else put(out, set_.afterglow ? tr("Persistence", "Послесвечение"_ru) : set_.phosphor ? tr("Phosphor", "Люминофор"_ru) : tr("Normal", "Обычный"_ru));
             break;
         case I::AliasCheck: put(out, set_.aliasCheck ? tr("On", "Вкл"_ru) : off); break;
         case I::Popup: put(out, set_.popup ? tr("On", "Вкл"_ru) : off); break;
         case I::Reference: put(out, ref_.on ? tr("On", "Вкл"_ru) : off); break;
-        case I::Persist: put(out, set_.persist == 0 ? tr("Short", "Быстрое"_ru) : set_.persist == 1 ? tr("Long", "Долгое"_ru) : tr("Hold", "Нет"_ru)); break;
+        case I::Persist: if (kFadeMs[set_.persist]) si(out, kFadeMs[set_.persist], -3, "s"); else put(out, tr("Never", "Нет"_ru)); break;
         case I::Acquire: put(out, set_.acquire == Acquire::Auto ? tr("Auto", "Авто"_ru) : set_.acquire == Acquire::Normal ? tr("Normal", "Обычная"_ru) : set_.acquire == Acquire::Peak ? "Peak" : "HD"); break;
         case I::Volts: {
             const int v = x10_ ? cal_.probe : cal_.volts[kRanges[range_].gain];
@@ -1195,7 +1219,7 @@ void App::layoutPopup() {
     switch (pop_) {
         case Pop::None: return;
         case Pop::Time:
-            si(v, kTimebaseNs[tb_], -9, "s/div");
+            si(v, timebaseNs(tb_), -9, "s/div");
             popup_.color = t.time;
             popup_.caption = tr("Timebase", "Развёртка"_ru);
             break;
@@ -1653,7 +1677,7 @@ void App::report(remote::Text& t) const {
     t.add("memory", recLive_);
     t.add("menu", menu_.open());
     t.add("file", viewing_ ? file_.number() : 0);
-    t.add("tb_ns", kTimebaseNs[tb_]);
+    t.add("tb_ns", timebaseNs(tb_));
     t.add("uv_div", uvPerDiv());
     t.add("x10", x10_);
     t.add("level_uv", levelUv_);
@@ -1700,7 +1724,9 @@ void App::startDrawing() {
     const bool live = last_.length && (recLive_ || (running_ && rolling()));
     s.time = {live ? spp() : 0, running_ && rolling() ? kWaveW : trigX_, set_.curve};
     s.map = mapShown_ && !phosphor_.empty() ? &phosphor_ : nullptr;
-    s.dwell = set_.phosphor && !s.map && live && s.time.sppQ16 >= kDwellFrom ? &last_ : nullptr;
+    // Отдельные выборки рисует обычный вид: там они крупные.
+    const bool dots = set_.curve == Curve::Dots && s.time.sppQ16 < 65536;
+    s.dwell = set_.phosphor && !s.map && live && !dots ? &last_ : nullptr;
     s.grid = set_.grid;
     setScale();
     s.ref = ref_.on && !(running_ && rolling()) ? &ref_ : nullptr;   // у ленты нет триггера, совместить не с чем
@@ -1777,7 +1803,7 @@ void App::drawPart(uint32_t part) {
             break;
         }
         case PTime:
-            si(put(b, "H "), kTimebaseNs[tb_], -9, "s");
+            si(put(b, "H "), timebaseNs(tb_), -9, "s");
             outlined(54, 74, b, t.time, focus_ == Focus::Scale);
             break;
         case PMemory: drawMemory(); break;
@@ -1938,6 +1964,26 @@ void App::layoutText() {
     constexpr int kW = fontW(Font::Big), kStep = fontH(Font::Big) + 1;
     constexpr int kName = 4 * kW + 4, kValue = 9 * kW;     // подпись и самое длинное значение
     const int right = narrow ? kMenuX - 5 : 306;
+    // Сообщение занимает одну или две строки посреди поля. Замеры, которым оно мешает, на это время уступают место.
+    const int width = fieldEnd() - kFieldX - 12;
+    Font f = Font::Big;
+    const char* second = nullptr;
+    // Не входит в строку крупным: рядом с меню места меньше половины экрана. Тогда две строки, а мельче, только если и так не вошло.
+    for (int at = toast_ ? int(std::strlen(toast_)) : 0; at * fontW(f) > width;) {
+        const int most = width / fontW(f), all = int(std::strlen(toast_));
+        at = most;
+        while (at > 0 && toast_[at] != ' ') --at;
+        if (at > 0 && all - at - 1 <= most && at < int(sizeof toastLine_)) {
+            std::memcpy(toastLine_, toast_, size_t(at));
+            toastLine_[at] = 0;
+            second = toast_ + at + 1;
+            break;
+        }
+        if (f == Font::Small) break;                  // одно длинное слово
+        f = Font(int(f) - 1);
+        at = all;
+    }
+    const int toastY = kFieldY + 64, toastEnd = toast_ ? toastY + (second ? 2 : 1) * (fontH(f) + 1) : toastY;
     // Замеры внизу, последняя строка у самого края. Всё остальное наверху.
     const int top = kFieldY + 5, low = kFieldY + kWaveH - kStep - 1;
     const int count = std::popcount(uint32_t(set_.measures & ((1u << kMeasureCount) - 1)));
@@ -1948,6 +1994,7 @@ void App::layoutText() {
         const int x = narrow || shown % 2 == 0 ? kFieldX + 6 : 312 - kName - kValue;
         const int y = firstY + (narrow ? shown : shown / 2) * kStep;
         ++shown;
+        if (y < toastEnd && y + kStep > toastY) continue;
         put(add(x, y, t.muted), name[i]);
         char* v = add(x + kName, y, t.text);
         const bool cyclic = i <= 2;
@@ -1978,7 +2025,7 @@ void App::layoutText() {
     const bool tight = narrow && cursors_;
     if (cursors_) {
         const Font f = tight ? Font::Medium : Font::Big;
-        const int64_t ps = int64_t(std::abs(curX_[1] - curX_[0])) * kTimebaseNs[tb_] * 1000 / kDivX;
+        const int64_t ps = int64_t(std::abs(curX_[1] - curX_[0])) * timebaseNs(tb_) * 1000 / kDivX;
         const int64_t uv = int64_t(std::abs(curY_[0] - curY_[1])) * uvPerDiv() / kDivY;
         si(put(add(kFieldX + 6, top, t.cursor, f), "\x05t "), ps, -12, "s", true);
         si(put(add(kFieldX + 6, top + kStep, t.cursor, f), "\x05V "), uv, -6, "V", true);
@@ -1995,7 +2042,7 @@ void App::layoutText() {
         char* p = add(0, top, t.muted);
         if (last_.length && last_.decim() > 1) p = put(p, last_.store == Store::Peak ? "Peak " : "HD ");
         // Карта яркости занимает большую часть памяти: отсюда и короткая запись.
-        if (mapOn_) p = put(p, tr("Phos ", "Люм "_ru));
+        if (mapOn_) p = put(p, tr("Persist ", "Послесв "_ru));
         // Память делится на степени двойки, поэтому k = 1024: выходит ровно 16k и 24k.
         const bool kilo = capPoints_ >= 1024;
         if (capPoints_) si(p, kilo ? (capPoints_ + 512) / 1024 : capPoints_, 0, kilo ? "k" : "");
@@ -2034,9 +2081,11 @@ void App::layoutText() {
         items_[n - 1].x = int16_t(std::max(kFieldX + 2, kFieldX + (fieldEnd() - kFieldX - textW(s, Font::Medium)) / 2));
     }
     if (toast_) {
-        const Font f = fontFor(textW(toast_, Font::Small) / fontW(Font::Small), fieldEnd() - kFieldX - 12);
-        add(std::max(kFieldX + 2, (fieldEnd() - textW(toast_, f)) / 2), kFieldY + 64, t.focus, f);
-        items_[n - 1].text = toast_;                      // без копии: сообщение длиннее обычной надписи
+        for (int line = 0; line < (second ? 2 : 1); ++line) {
+            const char* const s = line ? second : second ? toastLine_ : toast_;   // без копии в pool_: сообщение длиннее обычной надписи
+            add(kFieldX + std::max(2, (fieldEnd() - kFieldX - textW(s, f)) / 2), toastY + line * (fontH(f) + 1), t.focus, f);
+            items_[n - 1].text = s;
+        }
     }
     scene_.text = items_;
     scene_.texts = n;

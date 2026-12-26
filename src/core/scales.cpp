@@ -25,7 +25,7 @@ constexpr uint32_t kHdWindow = 3'000, kHdFrom = 9'000;
 constexpr uint32_t kPeriods[] = {hal::kFastDmaPeriod, 12, 15, 20, 24, 48, 60, 120, 240, 300, 600, 1200, 3000, 6000, 12000, 30000};
 }  // namespace
 
-uint64_t windowCycles(int tb) { return uint64_t(kTimebaseNs[tb]) * kDivsX * hal::kCyclesPerUs / 1000; }
+uint64_t windowCycles(int tb) { return uint64_t(timebaseNs(tb)) * kDivsX * hal::kCyclesPerUs / 1000; }
 
 SamplePlan planTimebase(int tb, const PlanLimits& lim) {
     const uint64_t window = windowCycles(tb);
@@ -46,7 +46,7 @@ SamplePlan planTimebase(int tb, const PlanLimits& lim) {
         p.period = lim.packFrom;
         p.decim = uint32_t((window + uint64_t(p.period) * cells - 1) / (uint64_t(p.period) * cells));
         p.store = peak ? Store::Peak : Store::Hd;
-    } else if (lim.cpu20 && window <= uint64_t(hal::kCpuPeriod) * (lim.phosphor ? kMapWindow : kCpuWindow)) {
+    } else if (lim.cpu20 && window <= uint64_t(hal::kCpuPeriod) * (lim.afterglow ? kMapWindow : kCpuWindow)) {
         p.period = hal::kCpuPeriod;
         p.store = Store::Raw;
     } else {
@@ -63,7 +63,7 @@ SamplePlan planTimebase(int tb, const PlanLimits& lim) {
     // Если поиск успевает и на выбранной скорости, паузы не нужны, даже когда точек на экране мало.
     p.live = (lim.catchAll || lim.steady) && lim.livePeriod && p.store == Store::Raw && p.period != hal::kCpuPeriod &&
              p.period >= streamFrom;
-    p.map = lim.phosphor && p.store == Store::Raw && window <= uint64_t(p.period) * kMapWindow;
+    p.map = lim.afterglow && p.store == Store::Raw && window <= uint64_t(p.period) * kMapWindow;
     p.sppQ16 = (window << 16) / kWaveW / (uint64_t(p.period) * p.decim);
     return p;
 }

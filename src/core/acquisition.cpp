@@ -54,7 +54,35 @@ void Acquisition::start(const CaptureConfig& c) {
         watchBreaks_ = 0;
     }
     state_ = cfg_.roll ? State::Roll : State::Search;
-    restartHardware();
+    aimed_ = false;
+    resumeAt_ = aim();
+    if (!resumeAt_) restartHardware();
+}
+
+// Когда начать кусок, чтобы ожидаемое событие встало на место предзаписи. 0: сразу, предсказывать нечего.
+uint64_t Acquisition::aim() const {
+    if (stream() || cfg_.mode == TrigMode::Single || cfg_.pretrigger < 0 || !every_ || !haveLastTrig_) return 0;
+    if (every_ > 30'000ull * hal::kCyclesPerUs) return 0;                                     // ждать дольше, чем рисуется кадр, незачем
+    const uint32_t spare = ringSize_ - std::min(ringSize_, deepPre_ + deepPost_ + kWarmup);   // событие годится в любой точке этого запаса
+    const uint64_t lead = uint64_t(kWarmup + deepPre_ + spare / 2) * cfg_.period;
+    const uint64_t from = std::max(hal::now() + lead, lastTrigTime_ + cfg_.holdoffCycles);
+    if (from - lastTrigTime_ > 100'000ull * hal::kCyclesPerUs) return 0;                      // ошибка промежутка уже накопилась
+    return lastTrigTime_ + (from - lastTrigTime_ + every_ - 1) / every_ * every_ - lead;
+}
+
+// Между двумя пойманными событиями могли быть и непойманные. Поэтому берём наибольший общий делитель промежутков.
+void Acquisition::learnInterval(uint64_t interval) {
+    constexpr uint64_t kSame = 3 * hal::kCyclesPerUs;        // точнее выборками и кварцами не измерить
+    if (interval > 200'000ull * hal::kCyclesPerUs) { every_ = 0; return; }
+    uint64_t a = std::max(every_, interval), b = every_ ? std::min(every_, interval) : interval;
+    while (b > kSame) {
+        const uint64_t rest = a % b;
+        if (rest <= kSame || b - rest <= kSame) break;
+        a = b;
+        b = rest;
+    }
+    // Частые события попадают на место и сами, а у случайных общего делителя нет, и он вырождается.
+    every_ = b > uint64_t(ringSize_ / 2) * cfg_.period ? b : 0;
 }
 
 uint32_t Acquisition::searchDepth(const CaptureConfig& c) {
@@ -324,6 +352,13 @@ Acquisition::State Acquisition::poll() {
 }
 
 void Acquisition::pollBurst() {
+    if (resumeAt_) {
+        if (hal::now() < resumeAt_) return;
+        resumeAt_ = 0;
+        aimed_ = true;
+        restartHardware();
+        return;
+    }
     if (hal::samplerRunning()) return;
     const uint64_t w = hal::samplerWritten();
     const uint64_t oldest = std::max<uint64_t>(w > ringSize_ ? w - ringSize_ : 0, kWarmup);
@@ -340,6 +375,8 @@ void Acquisition::pollBurst() {
         if (found) {
             if (w - cfg_.post > any) watched_ += (w - cfg_.post - any) * cfg_.period;
         } else {
+            if (aimed_) every_ = 0;                    // ожидаемое не пришло
+            aimed_ = false;
             // Повторяющийся сигнал вскоре попадёт на место, пробуем ещё. Потом согласны на любое.
             if (!waited(20'000)) {
                 // Куски через равное время могут идти в такт сигналу и каждый раз попадать мимо: сдвигаем их.
@@ -611,7 +648,9 @@ void Acquisition::finish(bool triggered, Record r, uint64_t origin) {
     }
     rec_ = r;
     if (triggered) {
-        lastTrigTime_ = hwStart_ + trigAt_ * cfg_.period;
+        const uint64_t at = hwStart_ + trigAt_ * cfg_.period;
+        if (haveLastTrig_ && !stream() && at > lastTrigTime_) learnInterval(at - lastTrigTime_);
+        lastTrigTime_ = at;
         haveLastTrig_ = true;
         missed_ = false;
     }

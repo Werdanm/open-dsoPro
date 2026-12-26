@@ -21,10 +21,11 @@ struct Settings {
     uint8_t holdoff = 0;                    // номер в kHoldoffUs
     uint8_t pretrigger = 3;                 // десятков процентов записи до триггера, 1...9
     bool light = false, phosphor = false, russian = false;
+    bool afterglow = false;                 // люминофор копит яркость за много захватов; без phosphor не бывает
     bool popup = true;                      // окно с новым значением после нажатия
     bool fast20 = false;                    // 20 млн выборок и в Normal с Single, ценой пропусков
     uint8_t average = 0;                    // номер в kAverages; вместе с люминофором не бывает
-    uint8_t persist = 1;                    // номер в kFadeMs
+    uint8_t persist = 4;                    // номер в kFadeMs
     Acquire acquire = Acquire::Auto;
     bool aliasCheck = true;                 // перед захватом смотреть, не быстрее ли сигнал, чем выборка
     Grid grid = Grid::Full;
@@ -38,7 +39,11 @@ constexpr uint8_t kNoise[] = {2, 4, 10};
 constexpr uint32_t kHoldoffUs[] = {0, 100, 1000, 5000, 20'000, 100'000, 500'000};
 constexpr int kHoldoffCount = int(sizeof kHoldoffUs / sizeof kHoldoffUs[0]);
 
-constexpr uint16_t kFadeMs[] = {150, 1000, 0};   // раз в столько тускнеет карта; 0 = никогда
+// За столько примерно гаснет след: виденное один раз немного быстрее, самое частое до двух с половиной раз дольше.
+// Гаснет только вместе с новым захватом: в Normal без событий картинка остаётся. 0 = никогда.
+constexpr uint16_t kFadeMs[] = {500, 1000, 2000, 5000, 10'000, 30'000, 0};
+constexpr int kFadeCount = int(sizeof kFadeMs / sizeof kFadeMs[0]);
+constexpr int kFadeLevels = 6;              // уровней яркости за это время
 
 enum class MenuPage : uint8_t { Closed, Root, Measure, Trigger, Display, System, Files, File, Save };
 enum class MenuItem : uint8_t {

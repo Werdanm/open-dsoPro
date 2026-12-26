@@ -1,8 +1,9 @@
 // Люминофор: яркость пикселя = сколько времени луч в нём провёл.
 //
-// Длинные развёртки: на столбец приходятся десятки точек, яркость считается по самой записи
-// во время рисования, отдельной памяти не нужно.
-// Быстрые: яркость копится за много захватов в карте 300×200 по 4 бита.
+// Trace: Phosphor. Яркость считается по одной записи во время рисования, отдельной памяти не нужно.
+// Trace: Persistence. Яркость копится за много захватов в карте 300×200 по 4 бита. Счёт там логарифмический: на уровень выше
+// пиксель поднимается с вероятностью вдвое меньшей, чем на предыдущий. Прямой счёт в 4 бита показал бы одинаково бледными
+// всё, что бывает реже одного раза из 15, а любой крутой фронт, где луч в каждой строке лишь мгновение, всегда.
 #pragma once
 #include <cstdint>
 
@@ -30,15 +31,13 @@ struct Horizontal { uint64_t sppQ16 = 65536; int trigX = kWaveW / 2; Curve curve
 int curveAt(const Record& r, int64_t posQ16);
 int lineAt(const Record& r, int64_t posQ16);              // то же по прямой между соседними точками
 
-// С какой плотности точек (на пиксель, Q16) хватает одной записи.
-constexpr uint64_t kDwellFrom = 8 << 16;
-
 // Прозрачность луча 0..32 для столбца x по одной записи. false: данных нет.
 bool dwellColumn(const Record& r, const Horizontal& h, const Vertical& v, int x, uint8_t alpha[kWaveH]);
 
 class Phosphor {
 public:
     static constexpr uint32_t kBytes = kWaveW * kWaveH / 2;
+    static constexpr int kOnce = 4;         // уровень после первого же прохода; ниже только угасание
     void clear();
     bool empty() const { return max_ == 0; }
     void add(const Record& r, const Horizontal& h, const Vertical& v);
@@ -53,7 +52,7 @@ public:
     void alphas(uint8_t table[16]) const;   // уровень -> прозрачность, самый яркий всегда 32
 
 private:
-    void halve();
+    void lower();
     int brightest() const;
     int max_ = 0, phase_ = 0;
     uint32_t random_ = 1;

@@ -12,6 +12,10 @@ constexpr uint32_t kSlot = SettingsStore::kSlot, kSlots = SettingsStore::kSlots,
 constexpr uint8_t kMagic[4] = {'D', 'S', 'S', 1};         // последний байт: версия формата
 constexpr uint64_t kSettle = 2ull * hal::kCpuHz, kEraseTime = hal::kCpuHz / 2;
 
+// Раньше затуханий было три: быстрое (около 2 с), долгое (10 с) и никакого. Прежний байт пишем по-старому.
+constexpr uint8_t kOldFades[] = {2, 4, kFadeCount - 1};
+uint8_t oldFade(uint8_t persist) { return persist == kOldFades[2] ? 2 : persist > kOldFades[0]; }
+
 void encode(const Saved& s, uint8_t* d) {
     std::memset(d, 0, kSlot);
     std::memcpy(d, kMagic, 4);
@@ -19,10 +23,11 @@ void encode(const Saved& s, uint8_t* d) {
     const uint8_t flags = uint8_t(t.light | t.phosphor << 1 | t.fast20 << 2 | s.ac << 3 | s.x10 << 4 | int(t.curve) << 5 | t.russian << 7);
     const uint8_t body[] = {
         uint8_t(t.measures), uint8_t(t.measures >> 8), uint8_t(t.type), uint8_t(t.cond), t.width, t.noise, t.holdoff,
-        t.persist, uint8_t(t.acquire), uint8_t(t.grid), flags, uint8_t(s.tb), uint8_t(s.range), uint8_t(s.mode),
+        oldFade(t.persist), uint8_t(t.acquire), uint8_t(t.grid), flags, uint8_t(s.tb), uint8_t(s.range), uint8_t(s.mode),
         uint8_t(s.groundPx), uint8_t(s.trigX), uint8_t(s.trigX >> 8),
         uint8_t(s.levelUv), uint8_t(s.levelUv >> 8), uint8_t(s.levelUv >> 16), uint8_t(s.levelUv >> 24),
-        t.average, t.pretrigger, uint8_t(int(!t.popup) | int(!t.aliasCheck) << 1)};                         // в записях прежних версий здесь нули
+        t.average, t.pretrigger, uint8_t(int(!t.popup) | int(!t.aliasCheck) << 1 | int(t.phosphor && !t.afterglow) << 2),
+        uint8_t(t.persist + 1)};                         // в записях прежних версий здесь нули
     static_assert(sizeof body <= kCrcAt - 4);
     std::memcpy(d + 4, body, sizeof body);
     const uint32_t c = crc32(d, kCrcAt);
@@ -46,25 +51,27 @@ bool decode(const uint8_t* d, Saved& out) {
     for (int i = 0; i < 16; ++i) shown += t.measures >> i & 1;
     if (t.measures >> kMeasureCount || shown > kMeasureShown) return false;
     if (p[2] > 4 || p[3] > 1 || p[4] >= kWidthCount || p[5] >= sizeof kNoise || p[6] >= kHoldoffCount ||
-        p[7] >= sizeof kFadeMs / sizeof kFadeMs[0] || p[8] > 3 || p[9] > 2) return false;
+        p[7] >= sizeof kOldFades || p[24] > kFadeCount || p[8] > 3 || p[9] > 2) return false;
     t.type = TrigType(p[2]); t.cond = WidthCond(p[3]); t.width = p[4]; t.noise = p[5]; t.holdoff = p[6];
-    t.persist = p[7]; t.acquire = Acquire(p[8]); t.grid = Grid(p[9]);
+    t.persist = p[24] ? uint8_t(p[24] - 1) : kOldFades[p[7]]; t.acquire = Acquire(p[8]); t.grid = Grid(p[9]);
     t.light = p[10] & 1; t.phosphor = p[10] & 2; t.fast20 = p[10] & 4; s.ac = p[10] & 8; s.x10 = p[10] & 16;
     if (p[13] > 2 || (p[10] >> 5 & 3) > 2) return false;
     if (p[21] >= sizeof kAverages || (p[21] && t.phosphor)) return false;
     t.average = p[21];
     if (p[22] > 9) return false;
     if (p[22]) t.pretrigger = p[22];                      // 0: прежняя версия, остаётся обычное значение
-    if (p[23] > 3) return false;
+    if (p[23] > 7) return false;
     t.popup = !(p[23] & 1);                               // наоборот: в прежних записях нуль, а окно и проверка по умолчанию есть
     t.aliasCheck = !(p[23] & 2);
+    t.afterglow = t.phosphor && !(p[23] & 4);             // раньше люминофор на быстрых развёртках копил всегда
     t.curve = Curve(p[10] >> 5 & 3);
     t.russian = p[10] & 128;
-    s.tb = p[11]; s.range = p[12]; s.mode = TrigMode(p[13]);
+    s.tb = int8_t(p[11]);                                 // 255: 100 нс/дел
+    s.range = p[12]; s.mode = TrigMode(p[13]);
     s.groundPx = int8_t(p[14]);
     s.trigX = p[15] | p[16] << 8;
     s.levelUv = int32_t(p[17] | p[18] << 8 | p[19] << 16 | uint32_t(p[20]) << 24);
-    if (s.tb >= kTimebases || (s.mode != TrigMode::Auto && s.tb > kSlowestTriggered) || s.range >= kRangeCount ||
+    if (s.tb < kFastest || s.tb >= kTimebases || (s.mode != TrigMode::Auto && s.tb > kSlowestTriggered) || s.range >= kRangeCount ||
         s.groundPx < -95 || s.groundPx > 95 || s.trigX >= kWaveW) return false;
     out = s;
     return true;
