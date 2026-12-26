@@ -35,6 +35,7 @@ void Kept::keep(const Record& r, uint64_t sppQ16, int trigX, bool averaging) {
     k.period = r.period * group;
     // Точка из нескольких прежних стоит в их середине.
     k.trigQ16 = (r.trigQ16 - (from << 16) - int64_t(group - 1) * 32768) / int64_t(group);
+    if (r.trigQ16 == to << 16) k.trigQ16 = int64_t(k.length) << 16;   // конец ленты остаётся концом
 
     uint8_t* const out = tail();
     hal::spent(n * (twoBytes ? 40 : 18));
@@ -82,6 +83,15 @@ void Kept::keep(const Record& r, uint64_t sppQ16, int trigX, bool averaging) {
     }
     rec_ = k;
     wide_ = !averaging;
+}
+
+// Хвост лежит сразу за хранилищем, поэтому для чтения это та же запись, только начинается за его концом.
+Record Kept::peek() const {
+    Record r = rec_;
+    const uint32_t size = r.store == Store::Packed ? 1 : 2;
+    r.start = hal::kStoreBytes / size;
+    r.capacity = (hal::kStoreBytes + kBytes) / size;
+    return r;
 }
 
 Record Kept::restore() {

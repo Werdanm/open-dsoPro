@@ -24,6 +24,7 @@ public:
     // Окно: триггер в столбце trigX, sppQ16 точек на столбец. Сэмплер должен стоять.
     void keep(const Record& r, uint64_t sppQ16, int trigX, bool averaging);
     void averageStarts() { if (wide_) clear(); }          // среднее займёт конец хвоста
+    Record peek() const;                                  // читать на месте, пока пишется новая запись
     Record restore();                                     // в хранилище; здесь после этого пусто
 
 private:

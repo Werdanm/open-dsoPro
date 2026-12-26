@@ -2540,6 +2540,67 @@ static void keptSurvivesTheWait() {
         }
     }
 }
+// Второе событие вскоре после первого: цифры реже кадров, но под новой кривой должны стать её собственными.
+static void numbersFollowTheLastEvent() {
+    static double at, volts;
+    for (int trace : {0, 3}) for (int tb : {5, 11}) for (int gap : {60, 120, 200}) {
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        at = 1e9;
+        static double width;
+        width = double(timebaseNs(tb)) * 2e-9;
+        sim::setSignal([](double t) { return t >= at && t < at + width ? volts : 0.0; });
+        if (trace) setItem(app, MenuPage::Display, MenuItem::Trace, trace);
+        toTimebase(app, tb);
+        levelTo(app, 1'000'000);
+        app.press(KeyTrig);
+        runFor(app, 1500);
+        const auto fire = [&](double v) { volts = v; at = double(hal::now()) / hal::kCpuHz + 5e-3; };
+        const uint32_t before = app.acquisition().stats().records;
+        fire(3.0);
+        runFor(app, gap);
+        fire(1.4);
+        runFor(app, 700);
+        CHECK(app.acquisition().stats().records == before + 2);
+        const double real = double(app.toUv(app.measurement().maxQ4 * 16) - app.toUv(app.measurement().minQ4 * 16)) / 1e6;
+        if (!trace && (std::fabs(real - 1.4) > 0.25 || std::fabs(shownValue(app, "Vpp") - real) > 0.02)) std::printf("  trace %d tb %d gap %d: %.2f, on screen %.2f\n", trace, tb, gap, real, shownValue(app, "Vpp"));
+        CHECK(trace ? real < 2.7 : std::fabs(real - 1.4) < 0.25);                 // с Average это среднее двух событий
+        CHECK(std::fabs(shownValue(app, "Vpp") - real) < 0.02);
+    }
+}
+// Лента, STOP, Normal без событий: STOP возвращает конец ленты на весь экран, и второй раз тоже.
+static void tapeComesBackWhole() {
+    for (Acquire acq : {Acquire::Normal, Acquire::Peak, Acquire::Hd}) for (int tb : {17, kSlowestTriggered}) {
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        sim::setSignal([](double t) { return 1.0 + 0.8 * std::sin(6.283185307 * t); });
+        setAcquire(app, acq);
+        toTimebase(app, tb);
+        app.press(KeyOk); app.press(KeyOk);
+        for (int i = 0; i < 100; ++i) app.press(KeyUp);                          // уровень выше сигнала
+        app.press(KeyOk);
+        runFor(app, 12 * double(timebaseNs(tb)) * 1e-6);
+        app.press(KeyRun);
+        runFor(app, 300);
+        CHECK(!app.running() && app.inMemory());
+        const std::vector<Column> was(app.scene().view->col, app.scene().view->col + kWaveW);
+        app.press(KeyTrig);
+        for (int again = 0; again < 2; ++again) {
+            if (!app.running()) app.press(KeyRun);
+            runFor(app, 300);
+            CHECK(app.running() && !app.inMemory());
+            app.press(KeyRun);
+            for (int i = 0; i < 200 && app.running(); ++i) runFor(app, 100);
+            CHECK(!app.running() && app.inMemory());
+            int blank = 0, off = 0;
+            for (int x = 0; x < kWaveW; ++x) {
+                const Column& c = app.scene().view->col[x];
+                blank += c.lo > c.hi;
+                off += c.lo <= c.hi && (c.lo > was[x].hi + 48 || c.hi < was[x].lo - 48);
+            }
+            if (blank > 2 || off) std::printf("  acquire %d tb %d: blank %d, off %d\n", int(acq), tb, blank, off);
+            CHECK(blank <= 2 && !off);
+        }
+    }
+}
 static void toFile(App& app, MenuItem what) {              // новейший файл, пункт его меню
     while (app.menu().open()) app.press(KeyMenu);
     app.press(KeyMenu);
@@ -4768,7 +4829,7 @@ int main(int argc, char** argv) {
         {"reportFits", reportFits},
         {"fileStorage", fileStorage}, {"filePowerLoss", filePowerLoss}, {"compression", compression},
         {"savedRecordComesBack", savedRecordComesBack}, {"pictureIsTheScreen", pictureIsTheScreen}, {"saveQuestion", saveQuestion},
-        {"rareEventInNormal", rareEventInNormal}, {"keptWindowIsTrue", keptWindowIsTrue}, {"normalKeepsTheLastEvent", normalKeepsTheLastEvent}, {"keptEventIsNeverStale", keptEventIsNeverStale}, {"keptSurvivesTheWait", keptSurvivesTheWait}, {"filesSpareTheRoll", filesSpareTheRoll}, {"fileKeepsItsVolts", fileKeepsItsVolts},
+        {"rareEventInNormal", rareEventInNormal}, {"keptWindowIsTrue", keptWindowIsTrue}, {"normalKeepsTheLastEvent", normalKeepsTheLastEvent}, {"keptEventIsNeverStale", keptEventIsNeverStale}, {"keptSurvivesTheWait", keptSurvivesTheWait}, {"numbersFollowTheLastEvent", numbersFollowTheLastEvent}, {"tapeComesBackWhole", tapeComesBackWhole}, {"filesSpareTheRoll", filesSpareTheRoll}, {"fileKeepsItsVolts", fileKeepsItsVolts},
         {"savedOverTheList", savedOverTheList}, {"settingsDoNotBreakWaiting", settingsDoNotBreakWaiting},
         {"fileList", fileList}, {"unsavedRecordIsAsked", unsavedRecordIsAsked}, {"damagedRecordsAreRefused", damagedRecordsAreRefused},
         {"russianText", russianText}, {"menuRowsFit", menuRowsFit}, {"popupShowsTheValue", popupShowsTheValue}, {"popupFits", popupFits}, {"popupKeepsSearching", popupKeepsSearching}, {"firstEventDrawsOnce", firstEventDrawsOnce}, {"russianKeysAreSafe", russianKeysAreSafe},

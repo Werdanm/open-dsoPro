@@ -373,6 +373,9 @@ void App::afterglowHint() {
     toast(note_);
 }
 
+// Запись остановленной ленты: события в ней нет, а на экране был её конец.
+static bool tapeEnd(const Record& r) { return !r.triggered && r.trigQ16 == int64_t(r.length) << 16; }
+
 // Прячем событие, которое сейчас на экране: иначе после STOP вернулось бы другое. Окно всегда вокруг триггера, даже если запись
 // пролистали: без триггера внутри её не принял бы обратно loadCapture().
 void App::keepShown() {
@@ -380,7 +383,7 @@ void App::keepShown() {
     kept_.clear();
     if (!recLive_ || mode_ != TrigMode::Normal || auto_ != Auto::Off || mapOn_ || !last_.length) return;
     const uint64_t from = hal::now();
-    kept_.keep(last_, (windowCycles(viewTb_) << 16) / kWaveW / last_.period, runTrigX_, set_.average || average_.frames());
+    kept_.keep(last_, (windowCycles(viewTb_) << 16) / kWaveW / last_.period, tapeEnd(last_) ? kWaveW : runTrigX_, set_.average || average_.frames());
     keptUs_ = uint32_t((hal::now() - from) / hal::kCyclesPerUs);
     keptTb_ = viewTb_;
     keptGain_ = recGain_;
@@ -401,7 +404,7 @@ bool App::bringBack() {
     mapOn_ = mapShown_ = false;
     // Развёртку тоже могли сменить. Если на новой от записи осталась бы чёрточка или пара точек, возвращаем её собственную.
     if (spp() < kFinestZoom || kWaveW * spp() > uint64_t(last_.length) << 17) { tb_ = keptTb_; dirty_ |= PTime; }
-    trigX_ = clampPan(runTrigX_);
+    trigX_ = tapeEnd(last_) ? kWaveW : clampPan(runTrigX_);
     held();
     rebuild();
     return true;
@@ -508,6 +511,39 @@ bool App::measureDue() const {
     return !running_ || stopping_ || auto_ != Auto::Off || textDirty_ || remeasure_ || hal::now() - lastRead_ > 250 * kMs;
 }
 
+// Измерения окна экрана: запись last_, вид spp точек на столбец, from это его левый край.
+void App::measureShown(uint64_t s, int64_t from, Acquisition* feed) {
+    meas_ = measure(last_, from >> 16, (from + int64_t(kWaveW * s)) >> 16, feed, !running_);
+    // По всей записи частота точнее. После STOP важнее то, что выбрали на экране.
+    if (running_ || !meas_.periodic) {
+        const Measurement all = measure(last_, 0, last_.length, feed);
+        meas_.periodic = all.periodic;
+        meas_.freqMilliHz = all.freqMilliHz;
+        meas_.periodPs = all.periodPs;
+        meas_.dutyPermille = all.dutyPermille;
+    }
+    trueFrequency();
+    hideDoubtful();
+    if (avgShown_) average_.measure(meas_, view_);
+}
+
+// Кадр показали, а цифры нет, и следующий так и не пришёл: иначе под новой кривой остались бы цифры прошлого события.
+// Мерить сразу каждый кадр нельзя: всё это время прибор не ждёт событие. В Normal меряем спрятанное окно, запись уже затёрта.
+void App::measureLate() {
+    lateText_ = false;
+    if (!running_) { rebuild(); return; }
+    const Record rec = last_;
+    const Measurement quick = quick_;
+    last_ = kept_.peek();
+    quick_ = keptQuick_;
+    const uint64_t s = (windowCycles(viewTb_) << 16) / kWaveW / last_.period;
+    measureShown(s, last_.trigQ16 - int64_t(viewTrigX_) * int64_t(s), startAfterDraw_ ? nullptr : &acq_);
+    last_ = rec;
+    quick_ = quick;
+    measured();
+    fieldDirty_ = true;
+}
+
 void App::rebuild() {
     if (recLive_) {
         const uint64_t s = spp();
@@ -517,19 +553,9 @@ void App::rebuild() {
         if (avgShown_) average_.show(view_, set_.curve); else view_.build(last_, {s, trigX_, set_.curve});
         viewTb_ = tb_;
         viewTrigX_ = trigX_;
-        if (!measureDue()) { dirty_ |= PMemory; fieldDirty_ = true; return; }   // цифры реже кадров
-        meas_ = measure(last_, from >> 16, (from + int64_t(kWaveW * s)) >> 16, nullptr, !running_);
-        // По всей записи частота точнее. После STOP важнее то, что выбрали на экране.
-        if (running_ || !meas_.periodic) {
-            const Measurement all = measure(last_, 0, last_.length);
-            meas_.periodic = all.periodic;
-            meas_.freqMilliHz = all.freqMilliHz;
-            meas_.periodPs = all.periodPs;
-            meas_.dutyPermille = all.dutyPermille;
-        }
-        trueFrequency();
-        hideDoubtful();
-        if (avgShown_) average_.measure(meas_, view_);
+        lateText_ = !measureDue();                        // цифры реже кадров
+        if (lateText_) { dirty_ |= PMemory; fieldDirty_ = true; return; }
+        measureShown(s, from, nullptr);
         remeasure_ = false;
         measured();
     }
@@ -789,7 +815,7 @@ void App::settingChanged(bool viewMoved) {
     mapShown_ = false;
     if (mapOn_ && running_) phosphor_.clear();
     // Старая кривая в новом масштабе времени была бы неправдой. В Auto её тут же сменит новая.
-    if (viewMoved && running_ && mode_ != TrigMode::Auto) { view_.clear(); meas_ = {}; }
+    if (viewMoved && running_ && mode_ != TrigMode::Auto) { view_.clear(); meas_ = {}; lateText_ = false; }
     fieldDirty_ = textDirty_ = true;
 }
 
@@ -1644,6 +1670,10 @@ void App::tick() {
         }
     }
 
+    // Пока кадры идут, цифры обновятся сами, а лишнее рисование отняло бы время у ожидания. Свежий кадр в памяти ждём: его окно ещё спрячут.
+    const bool late = lateText_ && auto_ == Auto::Off && hal::now() > std::max(lastRead_, lastTrig_) + 250 * kMs && drawX_ >= fieldEnd() &&
+                      (running_ ? mode_ == TrigMode::Normal && !recLive_ && !kept_.empty() : recLive_);
+    if (late) fieldDirty_ = true;
     // При быстрой выборке шина памяти нужна DMA целиком: рисуем только между захватами.
     const auto st = acq_.state();
     const bool busy = running_ && !startAfterDraw_ && fast_ &&
@@ -1654,6 +1684,7 @@ void App::tick() {
         if (hal::now() - lastBattery_ > kBatteryEvery) measureBattery();   // до рисования, чтобы не прерываться второй раз
         startAfterDraw_ = true;
     }
+    if (late) measureLate();
     store_.step();
     if (store_.takeFailure()) toast(tr("Settings NOT SAVED", "Настройки НЕ ЗАПИСАНЫ"_ru));
     if (!drawStep() && startAfterDraw_ && running_ && settingsWritten(t)) restart();

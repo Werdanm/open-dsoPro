@@ -109,6 +109,8 @@ private:
     void afterglowHint();
     bool tape() const;                      // на этой развёртке сигнал идёт лентой
     bool measureDue() const;
+    void measureShown(uint64_t s, int64_t from, Acquisition* feed);
+    void measureLate();
     void autosetStep();
     bool autosetRange();
     void zeroStep();
@@ -262,6 +264,7 @@ private:
     int drawX_ = 320;
     bool fieldDirty_ = false, textDirty_ = true;
     bool remeasure_ = true;                 // измерения сняты в прежнем масштабе
+    bool lateText_ = false;                 // кадр на экране новее измерений
     uint32_t dirty_ = PBars;
     const char* label_ = "";
     uint64_t lastKeys_ = 0, lastRoll_ = 0, lastRead_ = 0, lastTrig_ = 0, toastUntil_ = 0, stopAt_ = 0, lastFrame_ = 0, lastFade_ = 0, lastBattery_ = 0, plugPoll_ = 0, pressedAt_ = 0, lastRepeat_ = 0;
