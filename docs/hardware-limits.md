@@ -96,7 +96,7 @@ The span is given with zero in the middle of the screen.
   constant of about 70 ns, which is about 2 MHz [estimate]. This includes the probe and the signal source, the device itself may be faster.
 - **At 20 MSa/s Single and Normal miss events**: the CPU is fully busy reading the ADC
   and has nothing left to search with. This is a hardware ceiling. So by default all modes run at 15 MSa/s
-  without gaps (verified on the device), and the pulse width search at 10 MSa/s. 20 MSa/s is turned on by Menu, Trigger, 20MSa/s. Details in [capture.md](ru/capture.md) (Russian).
+  without gaps (verified on the device), and the pulse width search at 10 MSa/s. 20 MSa/s is turned on by Menu, 20MSa/s. Details in [capture.md](ru/capture.md) (Russian).
 
 ## 5. Safety
 

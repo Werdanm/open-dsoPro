@@ -24,7 +24,8 @@ MIDDLE_X, MIDDLE_Y = W // 2, H // 2                                  # посл�
 US, MS = 1000, 1000_000
 # Место раздела в Menu и строки в разделе, src/core/menu.cpp
 TRIGGER, DISPLAY, SYSTEM = 1, 2, 3
-TYPE, CONDITION, WIDTH, NOISE, HOLDOFF, PRETRIGGER = 2, 3, 4, 5, 6, 7
+ACQUIRE, FAST20 = 6, 7                                               # эти настройки стоят прямо в Menu
+TYPE, CONDITION, WIDTH, NOISE, HOLDOFF, PRETRIGGER = 1, 2, 3, 4, 5, 6
 TRACE, PERSIST, REFERENCE = 1, 2, 3
 
 
@@ -376,7 +377,8 @@ def pretrigger(b):
             b.check(max(v[at - 20:at - 5]) < middle < min(v[at + 5:at + 20]), 'фронт в записи там же')
             b.keys('run')
 
-    b.menu(TRIGGER, (1, 'right'))                                    # 20MSa/s: On, действует до 20 мкс/дел
+    b.keys(f'menu down*{FAST20} right')                              # 20MSa/s: On, действует до 20 мкс/дел
+    b.close_menu()
     # Место в памяти на всех развёртках проверяют тесты симулятора. Прибору остаётся то, что зависит от скорости остановки.
     for percent in (30, 60) if b.full else (30,):                    # 30 стоит после сброса
         if percent == 60:
@@ -412,7 +414,7 @@ def peak(b):
     b.level()
     b.signal('pulses 1000 3000 0 0 0')
     b.scope.timebase(10 * MS)
-    b.keys('menu up*2 right*2')                                      # Acquire в меню предпоследний: Auto, Normal, Peak
+    b.keys(f'menu down*{ACQUIRE} right*2')                           # Acquire: Auto, Normal, Peak
     b.close_menu()
     b.scope.wait(1200)
     i = b.info()

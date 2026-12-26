@@ -323,7 +323,7 @@ static void singleFillsTheRecord() {
         App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
         sim::setSignal([](double t) { return std::fmod(t * 50e3, 1.0) < 0.5 ? 3.3 : 0.0; });
         levelTo(app, 1'600'000);
-        if (k.fast20) setItem(app, MenuPage::Trigger, MenuItem::Fast20, 1);
+        if (k.fast20) setItem(app, MenuPage::Root, MenuItem::Fast20, 1);
         if (k.phosphor) setItem(app, MenuPage::Display, MenuItem::Trace, 2);
         toTimebase(app, k.tb);
         app.press(KeyTrig);
@@ -364,7 +364,7 @@ static void depthSurvivesTheMode() {
         App& app = withoutPopup(freshApp("square", true, 8, 8));
         sim::setSignal([](double t) { return std::fmod(t * 300e3, 1.0) < 0.9 ? 3.3 : 0.0; });
         levelTo(app, 1'600'000);
-        if (fast20) setItem(app, MenuPage::Trigger, MenuItem::Fast20, 1);
+        if (fast20) setItem(app, MenuPage::Root, MenuItem::Fast20, 1);
         toTimebase(app, tb);
         for (int i = 0; i < 6; ++i) {
             runFor(app, 300);
@@ -796,7 +796,7 @@ static void singleOdds(const Odds& o, double& caught, double& shown) {
     for (int n = 0; n < o.shots; ++n) {
         App& app = withoutPopup(freshApp(nullptr, o.cpu20, o.live, o.minPeriod));
         at = 1e9;
-        if (o.fast) setItem(app, MenuPage::Trigger, MenuItem::Fast20, 1);
+        if (o.fast) setItem(app, MenuPage::Root, MenuItem::Fast20, 1);
         sim::setSignal([](double t) { return t >= at && t < at + 2e-6 ? 3.0 : 0.0; });
         while (app.timebase() > o.tb) app.press(KeyLeft);
         while (app.timebase() < o.tb) app.press(KeyRight);
@@ -1025,7 +1025,7 @@ static void slowSearchIsAdmitted() {
 }
 static void cpuCaptureMeasures() {
     App& app = freshApp("sine1m", true);
-    setItem(app, MenuPage::Trigger, MenuItem::Fast20, 1);
+    setItem(app, MenuPage::Root, MenuItem::Fast20, 1);
     app.press(KeyAuto);
     runFor(app, 3000);
     CHECK(app.acquisition().record().basePeriod == hal::kCpuPeriod);
@@ -1275,7 +1275,7 @@ static void atMostSixMeasures() {
 // Выставить пункт меню, нажимая «вправо» нужное число раз.
 static void setItem(App& app, MenuPage page, MenuItem item, int times) {
     app.press(KeyMenu);
-    for (int i = 0; app.menu().page == MenuPage::Root && i < 8; ++i) {
+    for (int i = 0; app.menu().page == MenuPage::Root && i < app.menu().count(); ++i) {
         const MenuItem here = app.menu().item(app.menu().row);
         if (here == item) break;
         if (page != MenuPage::Root && int(here) - int(MenuItem::OpenMeasure) == int(page) - int(MenuPage::Measure)) { app.press(KeyOk); break; }
@@ -2804,6 +2804,7 @@ static void menuRowsFit() {
                 for (int k = 0; k < 16; ++k) { setItem(app, page, m.item(i), 1); check(m.item(i)); }
             }
         for (int k = 0; k < 4; ++k) { setItem(app, MenuPage::Root, MenuItem::Acquire, +1); check(MenuItem::Acquire); }
+        for (int k = 0; k < 2; ++k) { setItem(app, MenuPage::Root, MenuItem::Fast20, 1); check(MenuItem::Fast20); }
         // Вольты: самые длинные числа, поправка на пределе в обе стороны, все пределы и щупы.
         for (const char* signal : {"dc", "sine"}) for (int probe = 0; probe < 2; ++probe) for (int range = 0; range < kRangeCount; ++range) {
             sim::select(signal);
@@ -3061,7 +3062,7 @@ static void averageKeepsFastSignals() {
     for (const double hz : {4.3e6, 6.1e6, 9.1e6}) {
         App& app = freshApp(nullptr, true, 12);
         sim::setSignal([hz](double t) { return 2 * std::sin(6.283185307 * hz * t); });
-        setItem(app, MenuPage::Trigger, MenuItem::Fast20, 1);
+        setItem(app, MenuPage::Root, MenuItem::Fast20, 1);
         setItem(app, MenuPage::Display, MenuItem::Trace, 5);
         toTimebase(app, 4);
         runFor(app, 4500);
@@ -4032,7 +4033,7 @@ static void limitOfCountingIsAdmitted() {
         App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
         hz = f;
         sim::setSignal([](double t) { return 1.5 * std::sin(6.283185307 * hz * t); });
-        if (fast20) setItem(app, MenuPage::Trigger, MenuItem::Fast20, 1);
+        if (fast20) setItem(app, MenuPage::Root, MenuItem::Fast20, 1);
         app.press(KeyAuto);
         runFor(app, 3000);
         const double limit = (fast20 ? 20e6 : 15e6) / 3.1;
@@ -4247,13 +4248,13 @@ static void fastestTimebase() {
         app.press(KeyAuto);
         runFor(app, 3000);
         CHECK(app.timebase() == (f < 2e6 ? 0 : kFastest) && app.shown().triggered);
-        setItem(app, MenuPage::Trigger, MenuItem::Fast20, 1);
+        setItem(app, MenuPage::Root, MenuItem::Fast20, 1);
         toTimebase(app, kFastest);
         app.press(KeyLeft);
         CHECK(app.timebase() == kFastest);                 // быстрее некуда
         runFor(app, 1000);
         CHECK(rateIs(app, f));
-        setItem(app, MenuPage::Trigger, MenuItem::Fast20, 1);
+        setItem(app, MenuPage::Root, MenuItem::Fast20, 1);
         app.press(KeyTrig);
         runFor(app, 1000);
         CHECK(app.mode() == TrigMode::Normal && app.shown().triggered && app.shown().period == 8);
@@ -4454,7 +4455,7 @@ static void unevenEventIsNotLost() {
             const double at = double(uint32_t(int64_t(n)) * 2654435761u >> 16) / 65536 * spread * 5e-3;
             return t - n / 200 >= at && t - n / 200 < at + 3e-6 ? 3.3 : 0.0; });
         levelTo(app, 1'600'000);
-        setItem(app, MenuPage::Trigger, MenuItem::Fast20, 1);
+        setItem(app, MenuPage::Root, MenuItem::Fast20, 1);
         toTimebase(app, 3);
         app.press(KeyTrig);
         runFor(app, 1000);
@@ -4477,7 +4478,7 @@ static void rareEventStaysInPlace() {
         levelTo(app, 1'600'000);
         setItem(app, MenuPage::Trigger, MenuItem::Type, 4);
         setItem(app, MenuPage::Trigger, MenuItem::Condition, 1);
-        setItem(app, MenuPage::Trigger, MenuItem::Fast20, 1);
+        setItem(app, MenuPage::Root, MenuItem::Fast20, 1);
         toTimebase(app, tb);
         app.press(KeyTrig);
         runFor(app, 1000);

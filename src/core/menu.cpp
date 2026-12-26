@@ -8,9 +8,9 @@
 namespace dso {
 namespace {
 using I = MenuItem;
-constexpr I kRoot[] = {I::OpenMeasure, I::OpenTrigger, I::OpenDisplay, I::OpenSystem, I::OpenFiles, I::OpenSave, I::Acquire, I::AliasCheck};
+constexpr I kRoot[] = {I::OpenMeasure, I::OpenTrigger, I::OpenDisplay, I::OpenSystem, I::OpenFiles, I::OpenSave, I::Acquire, I::Fast20, I::AliasCheck};
 constexpr I kMeasure[] = {I::Freq, I::Period, I::Duty, I::Vpp, I::Rms, I::Avg, I::Max, I::Min, I::Rate};
-constexpr I kTrigger[] = {I::Mode, I::Fast20, I::Type, I::Condition, I::Width, I::Noise, I::Holdoff, I::Pretrigger};
+constexpr I kTrigger[] = {I::Mode, I::Type, I::Condition, I::Width, I::Noise, I::Holdoff, I::Pretrigger};
 constexpr I kDisplay[] = {I::Curve, I::Trace, I::Persist, I::Reference, I::Theme, I::Grid, I::Popup};
 constexpr I kSystem[] = {I::Language, I::Zero, I::Volts, I::Defaults, I::SelfTest, I::Version};
 constexpr I kFile[] = {I::OpenFile, I::DeleteFile};
@@ -56,8 +56,8 @@ const char* Menu::label(MenuItem i) {
     static constexpr const char* names[] = {
         "", "Measure", "Trigger", "Display", "System", "Files", "Save",
         "Frequency", "Period", "Duty", "Vpp", "RMS", "Average", "Max", "Min", "Sample rate",
-        "Acquire", "Alias check",
-        "Mode", "20MSa/s", "Type", "Pulse", "Width", "Noise rej.", "Holdoff", "Pretrigger",
+        "Acquire", "20MSa/s", "Alias check",
+        "Mode", "Type", "Pulse", "Width", "Noise rej.", "Holdoff", "Pretrigger",
         "Curve", "Trace", "Fade", "Theme", "Grid", "Reference", "Popup",
         "Language", "Zero adjust", "V", "Defaults", "Self-test", "Version",
         "", "No files", "Open", "Delete",
@@ -68,8 +68,8 @@ const char* Menu::label(MenuItem i) {
     static constexpr const char* russian[] = {
         "", "Измерения"_ru, "Триггер"_ru, "Экран"_ru, "Система"_ru, "Файлы"_ru, "Сохранить"_ru,
         "Частота"_ru, "Период"_ru, "Заполнение"_ru, "Vpp", "RMS", "Среднее"_ru, "Максимум"_ru, "Минимум"_ru, "Частота выборки"_ru,
-        "Выборка"_ru, "ALIAS",
-        "Режим"_ru, "20MSa/s", "Тип"_ru, "Импульс"_ru, "Ширина"_ru, "Фильтр"_ru, "Удержание"_ru, "Предзапись"_ru,
+        "Выборка"_ru, "20MSa/s", "ALIAS",
+        "Режим"_ru, "Тип"_ru, "Импульс"_ru, "Ширина"_ru, "Фильтр"_ru, "Удержание"_ru, "Предзапись"_ru,
         "Линия"_ru, "Луч"_ru, "Затухание"_ru, "Тема"_ru, "Сетка"_ru, "Опорная"_ru, "Окно"_ru,
         "Language", "Подстройка нуля"_ru, "V", "Сброс настроек"_ru, "Самопроверка"_ru, "Версия"_ru,
         "", "Нет файлов"_ru, "Открыть"_ru, "Удалить"_ru,
