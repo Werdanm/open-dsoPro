@@ -9,6 +9,7 @@
 #include "core/capture_file.hpp"
 #include "core/files.hpp"
 #include "core/lang.hpp"
+#include "core/kept.hpp"
 #include "core/menu.hpp"
 #include "core/reference.hpp"
 #include "core/remote.hpp"
@@ -84,10 +85,12 @@ private:
         PMenu0 = 512, PBars = 511, PMenuAll = 0x3FF << 9
     };
 
-    void restart();
+    void restart(bool shown = true);        // shown: запись в памяти сейчас и на экране
     void run();
     void stop();
     void held();                            // запись остановлена и лежит в буфере
+    void keepShown();                       // запись сейчас затрётся: спрятать видимое окно
+    bool bringBack();                       // STOP: вернуть его; false: возвращать нечего
     void applyFrontEnd();
     void pollKeys();
     void onRecord();
@@ -200,6 +203,11 @@ private:
     bool avgShown_ = false;
     int viewTb_ = 0, viewTrigX_ = 0;        // то же для view_
     Reference ref_;
+    Kept kept_;                             // прошлое событие в Normal, пока ждём следующее
+    int keptTb_ = 0, keptGain_ = 0, keptGround_ = 128;   // и как оно снято
+    Measurement keptQuick_;                 // quick_ того же времени: пока ждём, на входе может появиться другой сигнал
+    bool keptSaved_ = false;                // оно уже есть в файле
+    uint32_t keptUs_ = 0;                   // сколько заняло последнее копирование
     Measurement meas_;
     Record last_;
     Settings set_;

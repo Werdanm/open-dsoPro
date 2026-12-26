@@ -408,6 +408,33 @@ def pretrigger(b):
     steady('послесвечение 50 мкс', 60)
 
 
+def kept(b):
+    """Один импульс в Normal: после STOP он возвращается, хотя прибор уже ждал следующий."""
+    b.signal('square 1000 500')
+    b.level()
+    b.keys('trig')                                                   # Normal
+    for tb, width in ((10 * US, 5000), (50 * US, 50_000), (MS, 500_000)) if b.full else ((10 * US, 5000), (MS, 500_000)):
+        b.signal('off')
+        b.scope.timebase(tb)
+        b.scope.wait(500)
+        before = b.info()['records']
+        b.signal(f'pulses {width} 100000 1 0 0')
+        b.scope.wait(700)
+        i = b.info()
+        b.check(i['records'] == before + 1 and not i['memory'], f'{tb // US} мкс/дел: записей {i["records"] - before}, ждёт дальше')
+        b.keys('run')
+        i = b.wait_for(lambda i: not i['running'], 3000, 'остановка')
+        good = i['memory'] and i['rec_triggered'] and i['max_uv'] > 2.2e6
+        screens = i['rec_points'] * i['rec_period'] / (tb * 10 * 0.12)
+        b.check(0.99 < screens < 3, f'в записи {screens:.1f} экрана')         # окно этой развёртки, а не прежней
+        v = b.points()
+        middle = (min(v) + max(v)) / 2
+        seen = sum(p > middle for p in v) * i['rec_period'] / 120             # ширина в мкс у каждой развёртки своя: старое событие не сойдёт за новое
+        b.check(abs(seen - width / 1000) < width / 1000 * 0.05 + i['rec_period'] / 60, f'ширина {seen:.1f} мкс вместо {width / 1000:.0f}')
+        b.check(good, f'после STOP точек {i["rec_points"]}, вершина {i["max_uv"] / 1e6:.2f} В, копирование {i["keep_us"]} мкс')
+        b.keys('run')
+
+
 def peak(b):
     """Импульс 1 мкс на 10 мс/дел: Peak его показывает."""
     b.signal('square 1000 500')
@@ -569,7 +596,7 @@ def busy(b):
 
 # На приборе только то, чего нет в симуляторе: скорость процессора, остановка DMA, шум, вход. Рисование и расчёты там те же самые.
 # Остальное на приборе запускается по имени.
-DEVICE = [link, trigger, edges, holdoff, busy, pretrigger, tape, peak, autoset, slope]
+DEVICE = [link, trigger, edges, holdoff, busy, pretrigger, kept, tape, peak, autoset, slope]
 CHECKS = [*DEVICE, phosphor, average, reference]
 
 

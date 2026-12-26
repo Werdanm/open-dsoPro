@@ -22,6 +22,7 @@ see [how to search them](docs/development.md#reading-the-code).
 | `trigger`, `adc_code.hpp` | software trigger; ADC bit order on port C |
 | `record.hpp` | finished record, storage kinds Raw, Packed, Peak, Hd |
 | `scales` | timebases, voltage ranges, sample rate selection |
+| `kept` | screen window of the last event, kept while Normal waits for the next one |
 | `view`, `phosphor`, `average`, `reference` | record to 300 columns, phosphor, averaging, reference curve |
 | `paint`, `font/`, `lang.hpp`, `menu` | drawing, font (`font_data.hpp` is generated), translation, menu contents |
 | `files`, `capture_file`, `screenshot`, `deflate`, `crc.hpp` | files on SPI flash, saving to `.gz`, PNG, compression |

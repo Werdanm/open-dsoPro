@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -2287,9 +2288,11 @@ static void unsavedRecordIsAsked() {
     CHECK(app.viewing());
 }
 static void rareEventInNormal() {
-    // Импульс один. В Normal он на экране, но память уже ждёт следующий: говорим сразу. В Single сохраняется.
-    for (int mode : {1, 2}) for (int tb : {5, 11}) {
-        App& app = freshApp(nullptr, true, 12);
+    // Импульс один. Single хранит запись целиком, Normal возвращает окно экрана. С послесвечением хранить его негде: говорим сразу.
+    for (int mode : {1, 2}) for (int tb : {5, 11}) for (bool map : {false, true}) {
+        if (map && (mode == 2 || tb == 11)) continue;
+        App& app = freshApp(nullptr, true, 12, 12);
+        if (map) setItem(app, MenuPage::Display, MenuItem::Trace, 2);
         sim::setSignal([](double t) { return t > 1.5 && t < 1.5 + 30e-6 ? 3.0 : 0.0; });
         toTimebase(app, tb);
         app.press(KeyOk); app.press(KeyOk);
@@ -2301,10 +2304,240 @@ static void rareEventInNormal() {
         runFor(app, 600);
         char v[24];
         app.menuValue(MenuItem::SaveRaw, v);
-        CHECK(app.menu().page == MenuPage::Save && onScreen(app, "No record: use Single") == (mode == 1));
-        CHECK(std::strcmp(v, mode == 1 ? "no record" : "") == 0);
+        CHECK(app.menu().page == MenuPage::Save && onScreen(app, "No record: use Single") == map);
+        CHECK(std::strcmp(v, map ? "no record" : "") == 0);
         choose(app, 1);
-        CHECK(files::nextNumber() == (mode == 1 ? 1u : 2u));
+        CHECK(files::nextNumber() == (map ? 1u : 2u));
+    }
+}
+// Копия окна: каждая точка на своём месте, крайние значения не теряются, триггер не сдвигается.
+static void keptWindowIsTrue() {
+    for (Store store : {Store::Raw, Store::Packed, Store::Peak, Store::Hd}) for (uint32_t window : {15u, 750u, 3000u, 5000u, 7500u, 12'000u, 20'000u})
+        for (int trigX : {0, 150, 299}) for (bool averaging : {false, true}) {
+            Record r;
+            r.store = store;
+            r.capacity = storeCapacity(store);
+            r.length = r.capacity - 100;
+            if (window > r.length) continue;
+            r.start = 5000;                                     // запись переходит через конец кольца
+            r.period = 8;
+            r.basePeriod = store == Store::Peak || store == Store::Hd ? 4 : 8;
+            r.triggered = true;
+            r.trigQ16 = int64_t(r.length / 2) * 65536 + 12'345;
+            std::mt19937 random(window);
+            for (uint32_t i = 0; i < r.length; ++i) {
+                const uint32_t at = (r.start + i) % r.capacity, v = random() & 255;
+                if (store == Store::Raw) hal::ring[at] = uint16_t(encodeRaw(uint8_t(v)) | 0x10);
+                else if (store == Store::Packed) hal::store()[at] = uint8_t(v);
+                else if (store == Store::Hd) hal::ring[hal::kSmallRing + at] = uint16_t(v * 16 + 5);
+                else { hal::store()[2 * at] = uint8_t(v / 2); hal::store()[2 * at + 1] = uint8_t(v / 2 + 90); }
+            }
+            std::vector<std::pair<int, int>> was(r.length);
+            for (uint32_t i = 0; i < r.length; ++i) r.span(i, was[i].first, was[i].second);
+            const uint64_t spp = (uint64_t(window) << 16) / kWaveW;
+            Kept kept;
+            kept.keep(r, spp, trigX, averaging);
+            CHECK(!kept.empty());
+            const Record k = kept.restore();
+            CHECK(kept.empty() && k.triggered && k.basePeriod == r.basePeriod && k.length <= k.capacity);
+            const uint32_t group = k.period / r.period, room = averaging ? Kept::kBesideAverage : Kept::kBytes;
+            const bool two = store == Store::Peak || store == Store::Hd;
+            CHECK(k.length * (k.store == Store::Packed ? 1 : 2) <= room);
+            if ((window + 9) * (two ? 2 : 1) <= room) CHECK(group == 1);          // помещается: без потерь
+            else CHECK(k.length >= room / 2 * 3 / 4 || k.length >= 1000);         // нет: место зря не пустует
+            CHECK(k.store == (store == Store::Hd ? Store::Hd : store == Store::Peak || group > 1 ? Store::Peak : Store::Packed));
+            const int64_t shift = (r.trigQ16 - k.trigQ16 * group - int64_t(group - 1) * 32768 + 32768) >> 16;
+            bool same = true;
+            for (uint32_t i = 0; i < k.length; ++i) {
+                int lo = 1 << 20, hi = 0, sum = 0, n = 0, a, b;
+                for (uint32_t j = 0; j < group && size_t(shift + i * group + j) < was.size(); ++j) {
+                    if (i + 1 == k.length && j && group > 1) break;               // последняя группа бывает неполной
+                    const auto& p = was[size_t(shift + i * group + j)];
+                    lo = std::min(lo, p.first); hi = std::max(hi, p.second); sum += p.first; ++n;
+                }
+                k.span(i, a, b);
+                if (i + 1 == k.length && group > 1) continue;
+                same &= store == Store::Hd ? a == sum / n : a == lo && b == hi;
+            }
+            CHECK(same);
+            // Экран покрыт целиком.
+            const int64_t left = k.trigQ16 - int64_t(trigX) * int64_t(spp) / group, right = left + int64_t(spp) * kWaveW / group;
+            const int64_t wasLeft = r.trigQ16 - int64_t(trigX) * int64_t(spp);
+            if (wasLeft >= 0) CHECK(left >= -32768);                              // триггер у края экрана: сама запись могла быть короче
+            if (wasLeft + int64_t(spp) * kWaveW <= int64_t(r.length) << 16) CHECK(right <= int64_t(k.length) << 16);
+        }
+}
+// Редкое событие в Normal: после STOP то же самое, что было на экране, можно листать, мерить и сохранить.
+static void normalKeepsTheLastEvent() {
+    static double width;
+    for (Acquire acq : {Acquire::Normal, Acquire::Peak, Acquire::Hd}) for (int tb : {kFastest, 3, 6, 7, 9, 10, 11, 14}) for (bool averaging : {false, true}) for (bool fast : {false, true}) {
+        if (fast && (tb > 6 || acq != Acquire::Normal)) continue;
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        const_cast<Settings&>(app.settings()).aliasCheck = false;
+        setAcquire(app, acq);
+        if (fast) setItem(app, MenuPage::Root, MenuItem::Fast20, 1);
+        if (averaging) setItem(app, MenuPage::Display, MenuItem::Trace, 3);
+        toTimebase(app, tb);
+        levelTo(app, 1'000'000);
+        width = double(timebaseNs(tb)) * 1e-9 * 2;                               // импульс в два деления
+        static double at;
+        at = 1e9;
+        sim::setSignal([](double t) { return t >= at && t < at + width ? 3.0 : 0.0; });
+        app.press(KeyTrig);
+        runFor(app, 600);
+        CHECK(app.running() && !app.inMemory());
+        // На 20 млн/с одиночный импульс можно и пропустить: повторяем, пока не попадёт.
+        const uint32_t before = app.acquisition().stats().records;
+        for (int i = 0; i < 40 && app.acquisition().stats().records == before; ++i) {
+            at = double(hal::now()) / hal::kCpuHz + 20e-3 + i * 37.3e-6;
+            runFor(app, 40 + double(timebaseNs(tb)) * 60e-6);
+        }
+        CHECK(app.acquisition().stats().records == before + 1);
+        runFor(app, 400);
+        CHECK(app.running() && !app.inMemory());                                  // память уже ждёт следующее
+        const Measurement seen = app.measurement();
+        app.press(KeyRun);
+        runFor(app, 1500 + double(timebaseNs(tb)) * 60e-6);
+        const Record& r = app.shown();
+        CHECK(!app.running() && app.inMemory() && app.timebase() == tb && r.triggered && !r.lost);
+        CHECK(app.measurement().valid && std::abs(app.measurement().max - seen.max) <= 6 && std::abs(app.measurement().min - seen.min) <= 6);
+        const double span = double(r.length) * r.period / 120;                   // мкс в записи: экран весь
+        CHECK(span >= double(timebaseNs(tb)) / 1000 * 10 * 0.99);
+        int lo, hi, after = 0, early = 0;
+        const int64_t t = r.trigQ16 >> 16, dev = std::max<int64_t>(1, int64_t(timebaseNs(tb)) * 120 / 1000 / r.period);
+        r.span(uint32_t(t + dev), lo, hi); after = lo;
+        r.span(uint32_t(t - dev), lo, hi); early = hi;
+        CHECK(after > 170 * 16 && early < 150 * 16);                              // фронт на своём месте
+        app.press(KeyRight); app.press(KeyLeft);                                  // листается
+        CHECK(app.inMemory());
+        app.longPress(KeyProbe);
+        runFor(app, 300);
+        choose(app, 1);
+        CHECK(files::nextNumber() == 2);
+        if (!app.running()) continue;
+        app.press(KeyRun);                                                        // и после сохранения оно ещё здесь
+        runFor(app, 1500 + double(timebaseNs(tb)) * 60e-6);
+        CHECK(!app.running() && app.inMemory() && app.measurement().max >= seen.max - 6);
+        openNewest(app);                                                          // файл читается обратно
+        app.press(KeyOk);
+        CHECK(app.viewing() && app.measurement().max >= seen.max - 6);
+    }
+}
+// Старое событие не должно выскочить там, где на экране уже другое.
+static void keptEventIsNeverStale() {
+    App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+    sim::setSignal([](double t) { return t > 0.8 && t < 0.8 + 20e-6 ? 3.0 : 0.0; });
+    toTimebase(app, 5);
+    levelTo(app, 1'000'000);
+    app.press(KeyTrig);
+    runFor(app, 1500);
+    CHECK(app.measurement().max > 180);
+    app.press(KeyTrig);                                                           // Single ждёт своё событие, чужое ему не подставляем
+    runFor(app, 500);
+    app.press(KeyRun);
+    runFor(app, 500);
+    CHECK(!app.running() && !app.inMemory());
+    app.press(KeyTrig);                                                           // Auto: на экране уже ровная линия
+    runFor(app, 800);
+    CHECK(app.measurement().max < 140);
+    app.press(KeyTrig);
+    runFor(app, 800);
+    app.press(KeyRun);
+    runFor(app, 800);
+    CHECK(!app.running() && (!app.inMemory() || app.measurement().max < 140));
+}
+// Что бы ни делали, пока Normal ждёт, STOP возвращает то же событие в верном масштабе или честно ничего.
+static void keptSurvivesTheWait() {
+    enum Act { None, Range, Ground, Probe, Slower, Bit, Zero, Fast, Lost, Map, Test, File, Acts };
+    static double at, volts, noisy;
+    for (Acquire acq : {Acquire::Normal, Acquire::Hd}) for (int tb : {5, 11}) for (int act = 0; act < Acts; ++act) for (int shift : {0, 45}) {
+        if (acq == Acquire::Hd && (tb == 5 || (act != None && act != Fast))) continue;
+        if (shift && act != None && act != Slower) continue;
+        if (act == Fast && tb == 5) continue;                                     // быстрая проверка бывает только на медленных
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        at = noisy = 1e9;
+        volts = 3.0;
+        static double width;
+        width = double(timebaseNs(tb)) * 2e-9;
+        sim::setSignal([](double t) { return t >= at && t < at + width ? volts : t >= noisy ? 0.95 + 0.95 * std::sin(6.283185307 * 1.0003e6 * t) : 0.0; });
+        if (act == File) {                                                        // настоящий файл, чтобы открыть его потом
+            runFor(app, 500);
+            app.longPress(KeyProbe);
+            runFor(app, 300);
+            choose(app, 1);
+            runFor(app, 300);
+        }
+        setAcquire(app, acq);
+        toTimebase(app, tb);
+        levelTo(app, 2'200'000);
+        if (shift) {
+            app.press(KeyOk);
+            for (int i = 0; i < shift; ++i) app.press(KeyRight);
+            app.press(KeyOk); app.press(KeyOk);
+        }
+        if (act == Lost) setItem(app, MenuPage::Display, MenuItem::Trace, 3);
+        app.press(KeyTrig);
+        runFor(app, 300);
+        const auto fire = [&](double v) {
+            volts = v;
+            at = double(hal::now()) / hal::kCpuHz + 0.03;
+            runFor(app, 300);
+        };
+        fire(act == Lost ? 3.0 : 2.6);                                            // прежнее событие: выскочить не должно
+        fire(3.0);
+        CHECK(app.running() && !app.inMemory());
+        const auto top = [&] { return double(app.toUv(app.measurement().maxQ4 * 16)) / 1e6; };
+        double want = 3.05;                                                       // вместе с шумом; цифры на экране после двух событий подряд могут быть и от первого
+        int wantTb = tb;
+        switch (act) {
+            case Range: app.press(KeyDown); app.press(KeyDown); break;
+            case Ground: app.press(KeyOk); for (int i = 0; i < 30; ++i) app.press(KeyDown); break;
+            case Probe: {
+                const int g = kRanges[app.range()].gain;
+                want *= double(kUvPerCodeX10[g]) / kUvPerCode[g];
+                app.press(KeyProbe);
+                app.press(KeyDown);
+                break;
+            }
+            case Slower: toTimebase(app, tb + 4); break;
+            case Bit: toTimebase(app, wantTb = tb + 1); break;
+            case Zero: toSystem(app, MenuItem::Zero); app.press(KeyOk); runFor(app, 3000); break;
+            case Fast:
+                noisy = 0;
+                for (int i = 0; i < 6; ++i) { toTimebase(app, tb + 1); runFor(app, 150); toTimebase(app, tb); runFor(app, 150); }
+                break;
+            case Lost: sim::loseEvery = 500; fire(2.6); sim::loseEvery = 0; break;    // испорченный кадр события не вытесняет
+            case Map: if (tb == 11) toTimebase(app, 5); setItem(app, MenuPage::Display, MenuItem::Trace, 2); runFor(app, 300);
+                      setItem(app, MenuPage::Display, MenuItem::Trace, 4); break;
+            case Test: app.longPress(KeyMenu); break;
+            case File:
+                runFor(app, 700);                                                 // о повторяющемся сигнале не спрашивает
+                openNewest(app);
+                CHECK(!app.viewing() && app.message());                          // событие пропадёт: спросил
+                app.press(KeyOk);
+                CHECK(app.viewing());
+                app.press(KeyRun);
+                toTimebase(app, tb);
+                break;
+            default: break;
+        }
+        runFor(app, 300);
+        CHECK(app.running());
+        while (app.menu().open()) app.press(KeyMenu);
+        app.press(KeyRun);
+        for (int i = 0; i < 20 && app.running(); ++i) runFor(app, 100);
+        CHECK(!app.running());
+        const bool gone = act == Map || act == Test || act == File;
+        const Record& r = app.shown();
+        const bool good = gone ? !app.inMemory()
+            : app.inMemory() && r.triggered && !r.lost && app.timebase() == wantTb && std::fabs(top() / want - 1) < 0.04 && !app.measurement().periodic;
+        if (!good) std::printf("  acquire %d tb %d act %d shift %d: memory %d tb %d top %.2f of %.2f periodic %d\n", int(acq), tb, act, shift, app.inMemory(), app.timebase(), top(), want, app.measurement().periodic);
+        CHECK(good);
+        if (act == None) {
+            int blank = 0;
+            for (const Column& c : app.scene().view->col) blank += c.lo > c.hi;
+            CHECK(blank <= 1);                                                    // сдвинутый экран тоже покрыт целиком
+        }
     }
 }
 static void toFile(App& app, MenuItem what) {              // новейший файл, пункт его меню
@@ -4535,7 +4768,7 @@ int main(int argc, char** argv) {
         {"reportFits", reportFits},
         {"fileStorage", fileStorage}, {"filePowerLoss", filePowerLoss}, {"compression", compression},
         {"savedRecordComesBack", savedRecordComesBack}, {"pictureIsTheScreen", pictureIsTheScreen}, {"saveQuestion", saveQuestion},
-        {"rareEventInNormal", rareEventInNormal}, {"filesSpareTheRoll", filesSpareTheRoll}, {"fileKeepsItsVolts", fileKeepsItsVolts},
+        {"rareEventInNormal", rareEventInNormal}, {"keptWindowIsTrue", keptWindowIsTrue}, {"normalKeepsTheLastEvent", normalKeepsTheLastEvent}, {"keptEventIsNeverStale", keptEventIsNeverStale}, {"keptSurvivesTheWait", keptSurvivesTheWait}, {"filesSpareTheRoll", filesSpareTheRoll}, {"fileKeepsItsVolts", fileKeepsItsVolts},
         {"savedOverTheList", savedOverTheList}, {"settingsDoNotBreakWaiting", settingsDoNotBreakWaiting},
         {"fileList", fileList}, {"unsavedRecordIsAsked", unsavedRecordIsAsked}, {"damagedRecordsAreRefused", damagedRecordsAreRefused},
         {"russianText", russianText}, {"menuRowsFit", menuRowsFit}, {"popupShowsTheValue", popupShowsTheValue}, {"popupFits", popupFits}, {"popupKeepsSearching", popupKeepsSearching}, {"firstEventDrawsOnce", firstEventDrawsOnce}, {"russianKeysAreSafe", russianKeysAreSafe},

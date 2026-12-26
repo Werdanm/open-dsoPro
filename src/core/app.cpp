@@ -373,7 +373,42 @@ void App::afterglowHint() {
     toast(note_);
 }
 
-void App::restart() {
+// Прячем событие, которое сейчас на экране: иначе после STOP вернулось бы другое. Окно всегда вокруг триггера, даже если запись
+// пролистали: без триггера внутри её не принял бы обратно loadCapture().
+void App::keepShown() {
+    if (average_.frames() && last_.lost) return;          // такой кадр в среднее не взяли и не показали: прежний ценнее
+    kept_.clear();
+    if (!recLive_ || mode_ != TrigMode::Normal || auto_ != Auto::Off || mapOn_ || !last_.length) return;
+    const uint64_t from = hal::now();
+    kept_.keep(last_, (windowCycles(viewTb_) << 16) / kWaveW / last_.period, runTrigX_, set_.average || average_.frames());
+    keptUs_ = uint32_t((hal::now() - from) / hal::kCyclesPerUs);
+    keptTb_ = viewTb_;
+    keptGain_ = recGain_;
+    keptGround_ = recGround_;
+    keptQuick_ = quick_;
+    keptSaved_ = recSaved_;
+}
+
+bool App::bringBack() {
+    if (mode_ != TrigMode::Normal || kept_.empty()) return false;
+    last_ = kept_.restore();
+    recGain_ = keptGain_;
+    recGround_ = keptGround_;
+    recUv_ = uvPerCode(recGain_);                         // щуп и поправку могли сменить, пока ждали
+    quick_ = keptQuick_;
+    recSaved_ = keptSaved_;
+    dimmed_ = last_.lost != 0;
+    mapOn_ = mapShown_ = false;
+    // Развёртку тоже могли сменить. Если на новой от записи осталась бы чёрточка или пара точек, возвращаем её собственную.
+    if (spp() < kFinestZoom || kWaveW * spp() > uint64_t(last_.length) << 17) { tb_ = keptTb_; dirty_ |= PTime; }
+    trigX_ = clampPan(runTrigX_);
+    held();
+    rebuild();
+    return true;
+}
+
+void App::restart(bool shown) {
+    if (shown && (recLive_ || tape())) keepShown();       // до всего, что пишет в общую память
     if (hwGroundPx_ != groundPx_) applyFrontEnd();        // ленту двигали только на экране, теперь можно и вход
     lookFaster();
     const SamplePlan plan = this->plan();
@@ -383,7 +418,7 @@ void App::restart() {
     const bool blind = auto_ == Auto::Off && !c.roll && set_.type >= TrigType::PulseHigh &&
                        set_.cond == WidthCond::Shorter && c.trigger.width < 2;
     minWidthNs_ = blind ? (plan.period * 2000 + hal::kCyclesPerUs - 1) / hal::kCyclesPerUs : 0;
-    if (plan.map) average_.clear();                   // карта займёт его память
+    if (plan.map) { average_.clear(); kept_.clear(); }   // карта займёт их память
     if (plan.map && !mapOn_) phosphor_.clear();       // раньше здесь лежали отсчёты
     mapOn_ = plan.map;
     if (!mapOn_) mapShown_ = false;
@@ -428,7 +463,7 @@ void App::run() {
 }
 
 // Останавливаемся на целой записи, чтобы её можно было листать. Если экранная уже затёрта,
-// ждём следующую, но недолго: на экране в любом случае останется последний кадр.
+// ждём следующую, но недолго: потом Normal возвращает спрятанное окно, а в других режимах остаётся последний кадр.
 void App::stop() {
     if (recLive_) { held(); return; }
     if (rolling()) {
@@ -443,6 +478,7 @@ void App::stop() {
     if (mode_ == TrigMode::Single && !startAfterDraw_ && !pending_ && acq_.finishNow()) { onRecord(); return; }
     if (stopping_ || startAfterDraw_ || mode_ == TrigMode::Single) {
         acq_.stop();
+        if (bringBack()) return;
         running_ = stopping_ = pending_ = startAfterDraw_ = false;
         dirty_ |= PState | PMemory;
         return;
@@ -553,6 +589,7 @@ bool App::addToAverage() {
         return true;
     }
     lastAvg_ = t;
+    kept_.averageStarts();
     average_.add(last_, {spp(), trigX_, set_.curve}, kAverages[set_.average]);
     avgTb_ = tb_;
     avgTrigX_ = trigX_;
@@ -565,6 +602,7 @@ void App::onRecord() {
     if (last_.triggered) lastTrig_ = hal::now();
     if (auto_ == Auto::Zero) {
         meas_ = measure(last_, 0, last_.length);
+        recLive_ = false;                                 // это не сигнал: спрятанному событию такая запись не замена
         zeroStep();
         return;
     }
@@ -576,7 +614,7 @@ void App::onRecord() {
     else average_.clear();
     if (mapOn_ || average_.frames()) {                    // кадры копим чаще, чем рисуем
         const bool keep = stopping_ || (mode_ == TrigMode::Single && last_.triggered);
-        if (!keep && !dirty_ && !fieldDirty_ && !textDirty_ && !remeasure_ && hal::now() - lastFrame_ < kFrame) { restart(); return; }
+        if (!keep && !dirty_ && !fieldDirty_ && !textDirty_ && !remeasure_ && hal::now() - lastFrame_ < kFrame) { restart(false); return; }
         lastFrame_ = hal::now();
     }
     if (fresh) rebuild();
@@ -866,6 +904,7 @@ void App::selfTest() {
     acq_.stop();
     recLive_ = false;
     average_.clear();
+    kept_.clear();
     mapOn_ = mapShown_ = false;             // проверка DMA пишет поверх карты яркости
     drawX_ = 320;                           // недорисованный кадр брал данные оттуда же
     hal::selfTest();
@@ -1321,8 +1360,8 @@ void App::note(const char* a, uint32_t number, const char* b) {
 }
 
 // Вопрос задаём уже остановленному прибору: пока человек выбирает, нужный кадр не уедет.
-// Кроме Normal: там после события память сразу занята новым ожиданием, и если событие
-// не повторится, останется только картинка. Об этом говорим сразу, а не после выбора.
+// В Normal от прошлого события остаётся окно экрана, а с послесвечением и до первого события записи нет.
+// Об этом говорим сразу, а не после выбора.
 void App::askSave() {
     if (menu_.page == MenuPage::Save || saveWhat_) return;
     if (auto_ != Auto::Off) { auto_ = Auto::Off; applyFrontEnd(); dirty_ |= PBars; settingChanged(false); }
@@ -1408,6 +1447,7 @@ __attribute__((noinline)) FileWriter::Error App::savePng(uint32_t number) {
         mapShown_ = false;
         scratch = hal::store();
     } else if (last_.store == Store::Raw) {
+        kept_.clear();                                    // запись ещё цела, RUN спрячет её окно заново
         scratch = arena + hal::kRingSize * 2;
         bytes = hal::kArenaBytes - hal::kRingSize * 2 - Average::kBytes;   // среднее ещё на экране
     }
@@ -1485,7 +1525,9 @@ void App::openFile(uint32_t key) {
     files::feed = nullptr;
     if (!good) { toast(tr("File is damaged", "Файл повреждён"_ru)); return; }
     // Идущая лента такая же запись: в ней могут быть минуты.
-    const bool unsaved = running_ ? rolling() : recLive_ && !recSaved_ && !viewing_;
+    // В Normal файл сотрёт спрятанное событие. Повторяющийся сигнал снимется снова, о нём не спрашиваем.
+    const bool rare = mode_ == TrigMode::Normal && kept_.triggered() && !keptSaved_ && hal::now() - lastTrig_ > windowCycles(tb_) * 2 + 400 * kMs;
+    const bool unsaved = running_ ? rolling() || rare : recLive_ && !recSaved_ && !viewing_;
     if (unsaved && !confirm(MenuItem::OpenFile, tr("OK again: lose record", "OK: запись пропадёт"_ru))) return;
     const bool wasRunning = running_;
     if (running_) { held(); recLive_ = false; }
@@ -1505,6 +1547,7 @@ void App::openFile(uint32_t key) {
         toast(tr("File is damaged", "Файл повреждён"_ru));
         return;
     }
+    kept_.clear();                                        // после файла прошлое событие только запутало бы
     before_ = own;
     viewing_ = recLive_ = recSaved_ = true;
     mapOn_ = mapShown_ = false;
@@ -1717,6 +1760,7 @@ void App::report(remote::Text& t) const {
     t.add("duty_permille", meas_.dutyPermille);
     t.add("min_uv", toUv(meas_.minQ4 * 16));
     t.add("max_uv", toUv(meas_.maxQ4 * 16));
+    t.add("keep_us", keptUs_);                            // копирование прошлого окна в Normal. Последним: ответ почти полон
 }
 
 void App::startDrawing() {
