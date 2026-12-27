@@ -16,6 +16,19 @@ void blendIn(uint16_t& mean, int v, int frames) {
 }
 }
 
+// Сигнал на входе сменился. Без этого прежний исчезал бы долго: в Dots столбец обновляется раз в 15...20 захватов, и точки
+// ползли бы к новому сигналу секундами. Сравниваем с обычным расхождением, а не с порогом: на данных UART захваты не похожи
+// друг на друга всегда, и начинать из-за этого заново незачем. По той же причине мало нескольких захватов: на импульсах разной ширины
+// и на шумном синусе непохожих бывает и восемь подряд. Числа подобраны по записи 280 тысяч захватов восьми видов сигнала.
+bool Average::changed(uint32_t moved, uint32_t compared) {
+    if (!compared) return false;
+    const int off = int(moved / compared);
+    odd_ = judged_ >= 16 && off > 2 * usual_ + 2 * 256 ? odd_ + 1 : 0;
+    judged_ = std::min(judged_ + 1, 64);
+    usual_ += (off - usual_) / judged_;
+    return odd_ >= 12;
+}
+
 void Average::add(const Record& r, const Horizontal& h, int most) {
     sparse_ = h.sppQ16 < 65536;
     const bool dots = sparse_ && h.curve == Curve::Dots;
@@ -30,28 +43,32 @@ void Average::add(const Record& r, const Horizontal& h, int most) {
         // Каждый захват попадает между прежними выборками, поэтому столбцы заполняются постепенно, и счёт у каждого свой.
         // Границы столбцов здесь не нужны, в их памяти он и лежит.
         uint16_t* const count = edges();
+        uint32_t moved = 0, compared = 0;
         for (int x = 0; x < kWaveW; ++x) {
             if (frames_ == 1) { p[2 * x] = kNone; count[2 * x] = count[2 * x + 1] = kNone; }
             const int64_t a = r.trigQ16 + int64_t(x - h.trigX) * int64_t(h.sppQ16), i = (a + 0xFFFF) >> 16;
             if (i >= 0 && i <= last && i << 16 < a + int64_t(h.sppQ16)) {
-                const int seen = count[2 * x] == kNone ? 1 : std::min(count[2 * x] + 1, most);
-                blendIn(p[2 * x], r.q4(uint32_t(i)) * 16, seen);
+                const int seen = count[2 * x] == kNone ? 1 : std::min(count[2 * x] + 1, most), v = r.q4(uint32_t(i)) * 16;
+                if (seen > 1) { moved += uint32_t(std::abs(v - p[2 * x])); ++compared; }
+                blendIn(p[2 * x], v, seen);
                 count[2 * x] = uint16_t(seen);
             }
             p[2 * x + 1] = p[2 * x];
         }
+        if (changed(moved, compared)) { clear(); add(r, h, most); }
         return;
     }
+    uint32_t moved = 0, compared = 0;
     for (int i = 0; i < kPoints; ++i) {
         const int64_t at = r.trigQ16 + int64_t(i - 2 * h.trigX) * int64_t(h.sppQ16) / 2;
         const bool inside = at >= 0 && (at + 0xFFFF) >> 16 <= last;
         if (frames_ == 1) p[i] = kNone;
         if (!inside) continue;
         const int v = (smooth ? curveAt(r, at) : lineAt(r, at)) * 16;
+        if (!samples_ && p[i] != kNone) { moved += uint32_t(std::abs(v - p[i])); ++compared; }
         blendIn(p[i], v, frames_);
     }
     uint16_t* const e = edges();
-    uint32_t moved = 0, compared = 0;
     for (int x = 0; x < kWaveW; ++x) {
         if (frames_ == 1) e[2 * x] = e[2 * x + 1] = kNone;
         if (!samples_) continue;
@@ -64,7 +81,8 @@ void Average::add(const Record& r, const Horizontal& h, int most) {
         }
     }
     // Первый кадр сравнить не с чем, второй даёт первую оценку.
-    if (compared) noise_ += (int(moved / compared) - noise_) / std::max(frames_ - 1, 1);
+    if (samples_ && compared) noise_ += (int(moved / compared) - noise_) / std::max(frames_ - 1, 1);
+    if (changed(moved, compared)) { clear(); add(r, h, most); }
 }
 
 void Average::show(View& v, Curve curve) {

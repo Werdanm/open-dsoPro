@@ -3893,6 +3893,60 @@ static void averageKeepsItsPlace() {
     setItem(app, MenuPage::Display, MenuItem::Trace, 3);   // 64, обычный, люминофор
     CHECK(app.settings().average == 0 && app.settings().phosphor);
 }
+static uint32_t mixed(uint32_t n) { n *= 2654435761u; n ^= n >> 15; n *= 0x85EBCA6B; return n ^ n >> 13; }
+static void averageFollowsTheSignal() {
+    // Сигнал сменился: прежнего на экране скоро нет. Без сброса в Dots он исчезал бы секундами.
+    static double hz, cell, shift;
+    static int kind;
+    for (int curve : {0, 2}) for (int trace : {4, 5}) for (int tb : {kFastest, 1, 3, 10}) {
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        hz = 5.0003e6;
+        sim::setSignal([](double t) { const double u = std::fmod(t * hz, 1.0) / hz * 1e9, half = 0.5e9 / hz;   // фронты по 40 нс
+            return 3.3 * std::clamp(u < half ? u / 40 : 1 - (u - half) / 40, 0.0, 1.0); });
+        levelTo(app, 1'600'000);
+        if (curve) setItem(app, MenuPage::Display, MenuItem::Curve, curve);
+        setItem(app, MenuPage::Display, MenuItem::Trace, trace);
+        toTimebase(app, tb);
+        runFor(app, 3000);
+        CHECK(app.averaged() == (trace == 4 ? 16 : 64));
+        hz = tb == 10 ? 2.0003e3 : 1.00037e6;
+        runFor(app, tb == 10 ? 500 : 250);
+        static Column soon[kWaveW];
+        std::copy(app.view().col, app.view().col + kWaveW, soon);
+        runFor(app, 1500);
+        int off = 0;
+        for (int x = 0; x < kWaveW; ++x) {
+            const Column a = soon[x], b = app.view().col[x];
+            if (a.lo <= a.hi && b.lo <= b.hi) off += std::abs(int(a.lo) + a.hi - b.lo - b.hi) / 2 > 12 * 16;
+        }
+        CHECK(off <= kWaveW / 20);
+    }
+    // А на постоянном, даже случайном, не сбрасывается.
+    for (kind = 0; kind < 4; ++kind) for (int curve : {0, 2}) for (int tb : {kFastest, 2, 8}) for (int phase : {0, 1}) {
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        sim::noiseCodes = kind ? 0.7 : 3;
+        cell = double(timebaseNs(tb)) * 2e-9;
+        shift = phase * 0.37 * cell;
+        sim::setSignal([](double now) -> double {
+            const double t = now + shift;
+            const uint32_t n = mixed(uint32_t(int64_t(t / cell)));
+            const double u = std::fmod(t, cell) / cell;
+            switch (kind) {
+                case 0: return 1.65 + 0.4 * std::sin(6.283185307 * t / cell);   // шум
+                case 1: return mixed(uint32_t(int64_t(t / cell * 4))) & 1 ? 3.3 : 0.0;   // данные
+                case 2: return u < (n % 10 ? 0.3 : 0.6) ? 3.3 : 0.0;            // каждый десятый импульс другой
+                default: return u < (n % 3 ? 0.3 : 0.6) ? 3.3 : 0.0;
+            } });
+        levelTo(app, 1'650'000);
+        if (curve) setItem(app, MenuPage::Display, MenuItem::Curve, curve);
+        setItem(app, MenuPage::Display, MenuItem::Trace, 4);
+        toTimebase(app, tb);
+        runFor(app, 1500);
+        bool steady = app.averaged() == 16;
+        for (int k = 0; k < 1500; ++k) { runFor(app, 1); steady &= app.averaged() == 16; }
+        CHECK(steady);
+    }
+}
 static void averageStartsOnTheEdge() {
     // Шумный синус после смены настройки: размах ещё не измерен, гистерезис мал, и первый захват мог сработать на спаде.
     App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
@@ -5371,7 +5425,7 @@ int main(int argc, char** argv) {
         {"savedOverTheList", savedOverTheList}, {"settingsDoNotBreakWaiting", settingsDoNotBreakWaiting},
         {"fileList", fileList}, {"unsavedRecordIsAsked", unsavedRecordIsAsked}, {"damagedRecordsAreRefused", damagedRecordsAreRefused},
         {"russianText", russianText}, {"menuRowsFit", menuRowsFit}, {"popupShowsTheValue", popupShowsTheValue}, {"popupFits", popupFits}, {"popupKeepsSearching", popupKeepsSearching}, {"firstEventDrawsOnce", firstEventDrawsOnce}, {"russianKeysAreSafe", russianKeysAreSafe},
-        {"screenAverage", screenAverage}, {"averageCutsNoise", averageCutsNoise}, {"averageKeepsFastSignals", averageKeepsFastSignals}, {"averageKeepsItsPlace", averageKeepsItsPlace}, {"averageSkipsStrayFrames", averageSkipsStrayFrames}, {"averageStartsOnTheEdge", averageStartsOnTheEdge},
+        {"screenAverage", screenAverage}, {"averageCutsNoise", averageCutsNoise}, {"averageKeepsFastSignals", averageKeepsFastSignals}, {"averageKeepsItsPlace", averageKeepsItsPlace}, {"averageSkipsStrayFrames", averageSkipsStrayFrames}, {"averageFollowsTheSignal", averageFollowsTheSignal}, {"averageStartsOnTheEdge", averageStartsOnTheEdge},
         {"referenceStaysPut", referenceStaysPut}, {"referenceIsOnlyDrawing", referenceIsOnlyDrawing},
         {"blindPartIsShaded", blindPartIsShaded},
         {"batteryScale", batteryScale}, {"batteryOnScreen", batteryOnScreen}, {"batteryIsNeverStale", batteryIsNeverStale}, {"batterySparesAuto", batterySparesAuto}, {"batterySparesNormal", batterySparesNormal}, {"batterySparesSingle", batterySparesSingle}, {"batterySparesWaiting", batterySparesWaiting},

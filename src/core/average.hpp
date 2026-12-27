@@ -18,7 +18,7 @@ class Average {
 public:
     static constexpr int kPoints = 2 * kWaveW;            // по две на столбец
     static constexpr uint32_t kBytes = (kPoints + 2 * kWaveW) * 2;   // точки и границы столбцов
-    void clear() { frames_ = noise_ = 0; }
+    void clear() { frames_ = noise_ = usual_ = judged_ = odd_ = 0; }
     int frames() const { return frames_; }                // сколько накоплено, не больше most
     // Первые most кадров это честное среднее, дальше старые постепенно забываются.
     void add(const Record& r, const Horizontal& h, int most);
@@ -27,11 +27,14 @@ public:
     void measure(Measurement& m, const View& v) const;    // напряжения по усреднённой кривой; v из show()
 
 private:
+    bool changed(uint32_t moved, uint32_t compared);
     // Хвост общей памяти: его занимает только карта люминофора, а с ней усреднение не работает.
     static uint16_t* point() { return hal::ring + (hal::kArenaBytes - kBytes) / 2; }   // коды × 256
     static uint16_t* edges() { return point() + kPoints; }   // нижняя и верхняя граница столбца, тоже × 256
     int frames_ = 0;
     int noise_ = 0;                                       // среднее отклонение границы от своего среднего, код × 256
+    int usual_ = 0;                                       // на сколько захват обычно расходится с накопленным, код × 256
+    int judged_ = 0, odd_ = 0;                            // захватов сравнили; из них последних подряд разошлось намного сильнее
     int samples_ = 0;                                     // выборок в столбце; 0 = не больше двух, границы не нужны
     bool dots_ = false;                                   // копим сами выборки, а не точки кривой между ними
     bool sparse_ = false;                                 // выборок меньше, чем столбцов
