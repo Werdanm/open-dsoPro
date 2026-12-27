@@ -1,6 +1,6 @@
 // Генератор на ESP32: слушает команды по USB (115200) и выдаёт сигнал на GPIO25.
 // Ответ всегда одна строка: «ok ...» или «err ...». Кроме команд из command.hpp есть
-//   id     кто это и какой набор команд: «ok dsogen 3»
+//   id     кто это и какой набор команд: «ok dsogen 4»
 //   sent   сколько импульсов выдано и идёт ли выдача: «ok 60 0»
 //
 // Один вывод на всё: щуп не переставлять. GPIO25 выбран потому, что на нём есть ЦАП.
@@ -29,8 +29,9 @@ std::atomic<uint32_t> sent{0};
 // выдерживает процессор: точность там не нужна, важно только, чтобы счёт был верным.
 void pulseTask(void*) {
     int64_t at = esp_timer_get_time();
+    gen::Gaps gaps{now.seed};
     for (uint32_t n = 1; !quit && (!now.count || n <= now.count); ++n) {
-        at += now.periodUs;
+        at += now.kind == gen::Kind::Random ? gaps.next(now.periodUs, now.untilUs) : now.periodUs;
         for (int64_t left; (left = at - esp_timer_get_time()) > 0 && !quit;) {
             if (left > 3000) vTaskDelay(1); else delayMicroseconds(uint32_t(left));
         }
@@ -57,7 +58,7 @@ void stopAll() {
         rtc_gpio_deinit(gpio_num_t(kPin));                 // после ЦАП вывод остаётся аналоговым
     }
     if (now.kind == gen::Kind::Square) ledcDetach(kPin);
-    if (now.kind == gen::Kind::Pulses || now.kind == gen::Kind::Train) rmtDeinit(kPin);
+    if (now.kind == gen::Kind::Pulses || now.kind == gen::Kind::Random || now.kind == gen::Kind::Train) rmtDeinit(kPin);
     pinMode(kPin, OUTPUT);
     digitalWrite(kPin, LOW);
     now = {};
@@ -114,7 +115,7 @@ bool startTrain(const gen::Command& c) {
 }
 
 void run(const char* line) {
-    if (!strcmp(line, "id")) { Serial.println("ok dsogen 3"); return; }
+    if (!strcmp(line, "id")) { Serial.println("ok dsogen 4"); return; }
     if (!strcmp(line, "sent")) { Serial.printf("ok %lu %d\n", (unsigned long)sent.load(), int(busy.load())); return; }
     gen::Command c;
     if (!gen::parse(line, c)) { Serial.println("err command"); return; }
@@ -125,9 +126,10 @@ void run(const char* line) {
         case gen::Kind::Off: break;
         case gen::Kind::Square: ok = startSquare(c); break;
         case gen::Kind::Sine: gen::sineTable(c, table); ok = startDac(c.hz * gen::kPerPeriod); break;
-        case gen::Kind::Pulses: ok = startPulses(); break;
+        case gen::Kind::Pulses: case gen::Kind::Random: ok = startPulses(); break;
         case gen::Kind::Wave: gen::waveTable(c, table); ok = startDac(gen::waveRate(c)); break;
         case gen::Kind::Train: ok = startTrain(c); break;
+        case gen::Kind::Dc: gen::levelTable(c, table); ok = startDac(gen::kLevelRate); break;
     }
     if (!ok) stopAll();
     Serial.println(ok ? "ok" : "err hardware");

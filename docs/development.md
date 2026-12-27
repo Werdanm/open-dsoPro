@@ -38,6 +38,7 @@ Details for [CLAUDE.md](../CLAUDE.md), which has the file map, build and test co
 | `emulate.py` | runs the real `firmware.elf` on the PC |
 | `check_*.py` | checks |
 | `bench.py` | runs the device on signals from an ESP32 |
+| `soak.py` | long run on the device: random signals and settings, about 28 minutes per round |
 | `signals.py` | the same signals for checking by hand |
 | `generator/` | firmware of the signal generator, a separate project |
 

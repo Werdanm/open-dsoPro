@@ -33,8 +33,13 @@ uint32_t read(uint32_t a) {
 std::string generate(const char* line) {
     static gen::Command c;
     static double from = 0;                               // нулевой импульс, его самого нет
+    static std::vector<double> at;                        // Random: когда каждый импульс, секунды
     const double t = double(hal::now()) / hal::kCpuHz;
-    if (!std::strcmp(line, "id")) return "0 ok dsogen 3";
+    if (!std::strcmp(line, "id")) return "0 ok dsogen 4";
+    if (!std::strcmp(line, "sent") && c.kind == gen::Kind::Random) {
+        const auto n = std::upper_bound(at.begin(), at.end(), t) - at.begin();
+        return "0 ok " + std::to_string(n) + (n < std::ptrdiff_t(at.size()) ? " 1" : " 0");
+    }
     if (!std::strcmp(line, "sent")) {
         uint64_t n = c.kind == gen::Kind::Pulses ? uint64_t((t - from) * 1e6 / c.periodUs) : 0;
         const bool busy = c.kind == gen::Kind::Pulses && (!c.count || n < c.count);
@@ -50,6 +55,22 @@ std::string generate(const char* line) {
         case gen::Kind::Square:
             sim::setSignal([c = c](double at) { const double x = at * c.hz; return (x - std::floor(x)) * 1000 < c.duty ? 3.3 : 0.0; });
             break;
+        case gen::Kind::Random: {
+            at.clear();
+            gen::Gaps gaps{c.seed};
+            double when = from;
+            for (uint32_t i = 0; i < c.count; ++i) at.push_back(when += gaps.next(c.periodUs, c.untilUs) * 1e-6);
+            sim::setSignal([times = at, width = c.widthNs * 1e-9](double t) {
+                const auto next = std::upper_bound(times.begin(), times.end(), t);
+                return next != times.begin() && t - next[-1] < width ? 3.3 : 0.0; });
+            break;
+        }
+        case gen::Kind::Dc: {
+            std::vector<uint8_t> table(gen::kSamples);
+            gen::levelTable(c, table.data());
+            sim::setSignal([v = 0.08 + table[0] * 3.1 / 255](double) { return v; });
+            break;
+        }
         case gen::Kind::Sine: case gen::Kind::Wave: {
             const bool sine = c.kind == gen::Kind::Sine;
             std::vector<uint8_t> table(gen::kSamples);

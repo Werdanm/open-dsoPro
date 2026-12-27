@@ -7,6 +7,9 @@
 //   sine ГЦ РАЗМАХ ШУМ           синус с ЦАП, 100...5000 Гц; размах и шум в промилле полной шкалы
 //   pulses НС МКС СКОЛЬКО НС2 N  импульсы шириной НС раз в МКС, каждый N-й шириной НС2 (N = 0: все одинаковые);
 //                                СКОЛЬКО = 0: без конца
+//   random НС ОТ ДО СКОЛЬКО ЗЕРНО  импульсы шириной НС через случайные промежутки ОТ...ДО мкс;
+//                                одно ЗЕРНО всегда даёт одни и те же промежутки
+//   dc УРОВЕНЬ                   постоянное напряжение с ЦАП, в промилле полной шкалы
 //   wave ФИГУРА ГЦ НИЗ ВЕРХ      фигура с ЦАП, уровни в промилле полной шкалы (примерно 0,1...3,2 В).
 //                                Частота повторения фигуры: triangle, saw, stairs 200...5000 Гц,
 //                                am, burst, ring, runt, ecg 5...150 Гц
@@ -21,7 +24,7 @@
 
 namespace gen {
 
-enum class Kind : uint8_t { Off, Square, Sine, Pulses, Wave, Train };
+enum class Kind : uint8_t { Off, Square, Sine, Pulses, Wave, Train, Random, Dc };
 enum class Shape : uint8_t { Triangle, Saw, Stairs, Am, Burst, Ring, Runt, Ecg };
 constexpr const char* kShapes[] = {"triangle", "saw", "stairs", "am", "burst", "ring", "runt", "ecg"};
 
@@ -29,14 +32,25 @@ struct Group { uint32_t repeat, highNs, lowNs; };
 constexpr int kGroups = 8;
 constexpr uint32_t kTrainPulses = 500;      // передатчик повторяет сам только то, что влезло в его память: 512
 
+// Случайные промежутки. Тот же расчёт повторяет tools/soak.py, чтобы знать, когда был каждый импульс.
+struct Gaps {
+    uint32_t x;
+    uint32_t next(uint32_t from, uint32_t to) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        return from + x % (to - from + 1);
+    }
+};
 
 struct Command {
     Kind kind = Kind::Off;
     uint32_t hz = 0, duty = 0;              // Square
     uint32_t swing = 0, noise = 0;          // Sine
     uint32_t widthNs = 0, periodUs = 0, count = 0, otherNs = 0, every = 0;   // Pulses
+    uint32_t untilUs = 0, seed = 0;         // Random: промежуток от periodUs до untilUs
     Shape shape = Shape::Triangle;          // Wave, частота в hz
-    uint32_t low = 0, high = 0;
+    uint32_t low = 0, high = 0;             // Wave, а у Dc уровень в low
     Group groups[kGroups] = {};             // Train
     int groupCount = 0;
 
@@ -81,6 +95,15 @@ inline bool parse(const char* s, Command& c) {
         const uint32_t longest = std::max(c.widthNs, c.otherNs);
         return n == 6 && c.widthNs >= 100 && (!c.every || c.otherNs >= 100) && longest <= 3'000'000 &&
                c.periodUs <= 1'000'000 && c.periodUs >= 100 + longest / 1000;
+    }
+    if (!std::strcmp(name, "random")) {
+        c.kind = Kind::Random; c.widthNs = v[0]; c.periodUs = v[1]; c.untilUs = v[2]; c.count = v[3]; c.seed = v[4];
+        return n == 6 && c.widthNs >= 100 && c.widthNs <= 3'000'000 && c.periodUs >= 100 + c.widthNs / 1000 && c.periodUs <= c.untilUs &&
+               c.untilUs <= 60'000'000 && c.count >= 1 && c.count <= 10'000 && c.seed;
+    }
+    if (!std::strcmp(name, "dc")) {
+        c.kind = Kind::Dc; c.low = v[0];
+        return n == 2 && c.low <= 1000;
     }
     if (!std::strcmp(name, "wave")) {
         char shape[12] = {};
@@ -152,5 +175,9 @@ inline void waveTable(const Command& c, uint8_t* out) {
         out[i] = uint8_t(std::clamp(v * 0.255f + 0.5f, 0.0f, 255.0f));
     }
 }
+
+// Постоянный уровень тоже крутится таблицей: отдельного пути к ЦАП не нужно.
+inline void levelTable(const Command& c, uint8_t* out) { std::memset(out, int(float(c.low) * 0.255f + 0.5f), kSamples); }
+constexpr uint32_t kLevelRate = 128'000;
 
 }  // namespace gen
