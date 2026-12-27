@@ -4,7 +4,6 @@
 
 namespace dso {
 namespace {
-constexpr uint32_t kChunk = 512;
 constexpr uint32_t kGuard = 256;    // ближе к голове DMA не подпускаем
 
 // Точка Peak: младший байт минимум, старший максимум. Точка HD: среднее × 16.
@@ -570,12 +569,20 @@ void Acquisition::pollStream() {
         const uint64_t before = w;
         if (!torn) {
             const uint64_t from = pos_;
+            const uint32_t edges = scanner_.edges();
+            hal::spent(kPieceCost);
             const bool found = search && look(from, from + n);
             if (cfg_.store != Store::Raw) append(hal::ring + at, n); else points_ += n;
             pos_ += n;
             w = hal::samplerWritten();
             // Убывает понемногу: лёгкий кусок бывает и посреди удержания, где фронты не разбираются.
-            if (search && n >= kChunk / 4) pace_ = std::max(uint32_t((w - before) * kChunk / n), pace_ - pace_ / 8);
+            // Мелкий кусок дорог и без фронтов: плата за вызов у него та же, что у целого. Сочти мы его тяжёлым, остались бы
+            // на мелких навсегда и отставали из-за них самих. Поэтому тяжёлым кусок делают только фронты.
+            if (search && n >= kChunk / 4) {
+                const bool edgy = uint64_t(scanner_.edges() - edges) * Scanner::kEdgeCost * 4 > (w - before) * cfg_.period;
+                const uint32_t pace = uint32_t((w - before) * kChunk / n);
+                pace_ = std::max(edgy ? pace : std::min(pace, kChunk), pace_ - pace_ / 8);
+            }
             torn = w - from > ringSize_;               // кусок затёрли прямо во время чтения
             if (found || spare_) state_ = State::Tail;  // запасное событие тоже нельзя бросать ради экрана
         }

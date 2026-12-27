@@ -170,11 +170,12 @@ int main() {
     cpu20 = board::cpu20Init();
     board::stage(Stage::Benchmark);
     cost10 = board::scanCostX10(48);
-    // Самая быстрая выборка, за которой поиск успевает с запасом 12% на остальной цикл.
+    // Самая быстрая выборка, за которой поиск успевает: просмотр и плата за каждый кусок, 3% запаса на остальной цикл.
+    constexpr uint32_t kPieceX10 = dso::Acquisition::kPieceCost * 10 / dso::Acquisition::kChunk;
     for (const uint32_t p : {kFast, uint32_t(12), uint32_t(15), uint32_t(20), uint32_t(24)}) {
         if (p < chosen) continue;
         find10 = board::searchCostX10(p);
-        if (hal::samplerLost() == 0 && find10 * 100 <= p * 10 * 88) { live = p; break; }
+        if (hal::samplerLost() == 0 && (find10 + kPieceX10) * 100 <= p * 10 * 97) { live = p; break; }
     }
     board::stage(Stage::SelfTest);
     if (hal::keys() == 1u << (KeyOk - 1)) runSelfTest();

@@ -2700,6 +2700,204 @@ static void keptSurvivesTheWait() {
         }
     }
 }
+// Второе событие вскоре после первого: цифры реже кадров, но под новой кривой должны стать её собственными.
+static void numbersFollowTheLastEvent() {
+    static double at, volts;
+    for (int trace : {0, 2, 3}) for (int tb : {5, 11}) for (int gap : {60, 120, 200}) {
+        if (trace == 2 && gap == 60) continue;                                    // чаще 60 мс Persistence не рисует: на экране и кривая, и цифры первого
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        at = 1e9;
+        static double width;
+        width = double(timebaseNs(tb)) * 2e-9;
+        sim::setSignal([](double t) { return t >= at && t < at + width ? volts : 0.0; });
+        if (trace) setItem(app, MenuPage::Display, MenuItem::Trace, trace);
+        toTimebase(app, tb);
+        levelTo(app, 1'000'000);
+        app.press(KeyTrig);
+        runFor(app, 1500);
+        const auto fire = [&](double v) { volts = v; at = double(hal::now()) / hal::kCpuHz + 5e-3; };
+        const uint32_t before = app.acquisition().stats().records;
+        fire(3.0);
+        runFor(app, gap);
+        fire(1.4);
+        runFor(app, 700);
+        CHECK(app.acquisition().stats().records == before + 2);
+        const double real = double(app.toUv(app.measurement().maxQ4 * 16) - app.toUv(app.measurement().minQ4 * 16)) / 1e6;
+        if (trace != 3 && (std::fabs(real - 1.4) > 0.25 || std::fabs(shownValue(app, "Vpp") - real) > 0.02)) std::printf("  trace %d tb %d gap %d: %.2f, on screen %.2f\n", trace, tb, gap, real, shownValue(app, "Vpp"));
+        CHECK(trace == 3 ? real < 2.7 : std::fabs(real - 1.4) < 0.25);                 // с Average это среднее двух событий
+        CHECK(std::fabs(shownValue(app, "Vpp") - real) < 0.02);
+        if (!trace && tb == 11) CHECK(onScreen(app, "~"));                        // окно сжато, Rms по нему приблизительный
+        int away = 0;                                                             // дорисовали один раз, а не каждые 250 мс
+        for (int i = 0; i < 1500; ++i) { runFor(app, 1); away += app.acquisition().state() != Acquisition::State::Search; }
+        if (away > 150) std::printf("  trace %d tb %d gap %d: not watching for %d ms\n", trace, tb, gap, away);
+        CHECK(away <= 150);
+    }
+    // STOP, пока второе событие ещё рисуется.
+    App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+    at = 1e9;
+    sim::setSignal([](double t) { return t >= at && t < at + 20e-6 ? volts : 0.0; });
+    toTimebase(app, 5);
+    levelTo(app, 1'000'000);
+    app.press(KeyTrig);
+    runFor(app, 1500);
+    volts = 3.0;
+    at = double(hal::now()) / hal::kCpuHz + 5e-3;
+    runFor(app, 100);
+    const uint32_t before = app.acquisition().stats().records;
+    volts = 1.4;
+    at = double(hal::now()) / hal::kCpuHz + 5e-3;
+    for (int i = 0; i < 100 && app.acquisition().stats().records == before; ++i) runFor(app, 1);
+    CHECK(app.inMemory());
+    app.press(KeyRun);
+    runFor(app, 1000);
+    CHECK(!app.running() && std::fabs(shownValue(app, "Vpp") - 1.4) < 0.25);
+}
+// Подстройка нуля меряет сама себя. Под кривой события её цифр быть не должно, и само событие она не стирает.
+static void zeroLeavesTheEvent() {
+    static double at, width;
+    for (int trace : {0, 2}) for (bool stopped : {false, true}) for (int tb : {5, 11}) {
+        if (trace && (stopped || tb == 11)) continue;
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        at = 1e9;
+        width = double(timebaseNs(tb)) * 2e-9;
+        sim::setSignal([](double t) { return t >= at && t < at + width ? 3.0 : 0.0; });
+        if (trace) setItem(app, MenuPage::Display, MenuItem::Trace, trace);
+        toTimebase(app, tb);
+        levelTo(app, 1'000'000);
+        app.press(KeyTrig);
+        runFor(app, 800);
+        at = double(hal::now()) / hal::kCpuHz + 0.01;
+        runFor(app, 600);
+        if (stopped) { app.press(KeyRun); runFor(app, 600); CHECK(!app.running() && app.inMemory()); }
+        toSystem(app, MenuItem::Zero);
+        app.press(KeyOk);
+        runFor(app, 5000);
+        while (app.menu().open()) app.press(KeyMenu);
+        runFor(app, 3000);
+        CHECK(app.running() && !app.inMemory());
+        if (trace) { CHECK(!app.measurement().valid); continue; }                 // мерить нечего: прочерк, а не чужие цифры
+        const double vpp = shownValue(app, "Vpp");
+        if (std::fabs(vpp - 3.05) > 0.2) std::printf("  stopped %d tb %d: Vpp %.2f\n", stopped, tb, vpp);
+        CHECK(std::fabs(vpp - 3.05) < 0.2);
+        app.press(KeyRun);
+        for (int i = 0; i < 30 && app.running(); ++i) runFor(app, 100);
+        CHECK(app.inMemory() && app.shown().triggered && std::fabs(shownValue(app, "Vpp") - 3.05) < 0.2);
+    }
+}
+// Лента, STOP, Normal без событий: STOP возвращает конец ленты на весь экран, и второй раз тоже.
+static void tapeComesBackWhole() {
+    for (Acquire acq : {Acquire::Normal, Acquire::Peak, Acquire::Hd}) for (int tb : {17, kSlowestTriggered}) {
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        sim::setSignal([](double t) { return 1.0 + 0.8 * std::sin(6.283185307 * t); });
+        setAcquire(app, acq);
+        toTimebase(app, tb);
+        app.press(KeyOk); app.press(KeyOk);
+        for (int i = 0; i < 100; ++i) app.press(KeyUp);                          // уровень выше сигнала
+        app.press(KeyOk);
+        runFor(app, 12 * double(timebaseNs(tb)) * 1e-6);
+        app.press(KeyRun);
+        runFor(app, 300);
+        CHECK(!app.running() && app.inMemory());
+        const std::vector<Column> was(app.scene().view->col, app.scene().view->col + kWaveW);
+        app.press(KeyTrig);
+        for (int again = 0; again < 2; ++again) {
+            if (!app.running()) app.press(KeyRun);
+            runFor(app, 300);
+            CHECK(app.running() && !app.inMemory());
+            app.press(KeyRun);
+            for (int i = 0; i < 200 && app.running(); ++i) runFor(app, 100);
+            CHECK(!app.running() && app.inMemory());
+            int blank = 0, off = 0;
+            for (int x = 0; x < kWaveW; ++x) {
+                const Column& c = app.scene().view->col[x];
+                blank += c.lo > c.hi;
+                off += c.lo <= c.hi && (c.lo > was[x].hi + 48 || c.hi < was[x].lo - 48);
+            }
+            if (blank > 2 || off) std::printf("  acquire %d tb %d: blank %d, off %d\n", int(acq), tb, blank, off);
+            CHECK(blank <= 2 && !off);
+        }
+    }
+}
+// Редкие пути прошлого события: развёртку сменили, пока кадр ещё рисуется, между событием и STOP была лента,
+// окно лежит рядом со средним, а быстрый сигнал появился раньше, чем досчитаны цифры.
+static void keptOnRarePaths() {
+    static double at, noisy, width;
+    const auto begin = [](int tb) -> App& {
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        at = noisy = 1e9;
+        width = double(timebaseNs(tb)) * 2e-9;
+        sim::setSignal([](double t) { return t >= at && t < at + width ? 3.0 : t >= noisy ? 0.7 + 0.7 * std::sin(6.283185307 * 1.0003e6 * t) : 0.0; });
+        toTimebase(app, tb);
+        levelTo(app, 2'200'000);
+        app.press(KeyTrig);
+        runFor(app, 600);
+        return app;
+    };
+    const auto fire = [] { at = double(hal::now()) / hal::kCpuHz + 0.01; };
+    const auto halt = [](App& app) {
+        app.press(KeyRun);
+        for (int i = 0; i < 150 && app.running(); ++i) runFor(app, 100);
+        CHECK(!app.running());
+    };
+    {
+        App& app = begin(7);
+        const uint32_t before = app.acquisition().stats().records;
+        fire();
+        for (int i = 0; i < 200 && app.acquisition().stats().records == before; ++i) runFor(app, 1);
+        CHECK(app.inMemory());                                                    // ещё рисуется
+        app.press(KeyLeft);
+        runFor(app, 600);
+        CHECK(app.running() && !app.inMemory() && app.timebase() == 6);
+        halt(app);
+        app.press(KeyRight);                                                      // на прежней развёртке экран полон
+        runFor(app, 300);
+        int blank = 0;
+        for (const Column& c : app.scene().view->col) blank += c.lo > c.hi;
+        CHECK(app.inMemory() && app.timebase() == 7 && blank <= 1);
+    }
+    {
+        App& app = begin(11);
+        fire();
+        runFor(app, 600);
+        toTimebase(app, 19);
+        app.press(KeyTrig); app.press(KeyTrig);                                   // Auto: лента
+        runFor(app, 3000);
+        CHECK(app.running() && app.measurement().max < 140);
+        app.press(KeyTrig);
+        runFor(app, 300);
+        halt(app);
+        CHECK(!app.inMemory() || !app.shown().triggered);
+    }
+    for (bool normal : {false, true}) {
+        static std::vector<Column> want;
+        App& app = withoutPopup(freshApp("square", true, 8, 8));
+        setItem(app, MenuPage::Display, MenuItem::Trace, 4);
+        toTimebase(app, 11);
+        runFor(app, 500);
+        app.press(KeyHalf);
+        if (normal) app.press(KeyTrig);
+        runFor(app, 4000);
+        CHECK(app.averaged() >= 16);
+        const auto& col = app.scene().view->col;
+        if (!normal) { want.assign(col, col + kWaveW); continue; }
+        int off = 0;
+        for (int x = 0; x < kWaveW; ++x) off += std::abs(col[x].lo - want[x].lo) > 64 || std::abs(col[x].hi - want[x].hi) > 64;
+        if (off > 12) std::printf("  average beside the window: %d columns off\n", off);
+        CHECK(off <= 12);                                                         // сами фронты могут сдвинуться на столбец
+    }
+    {
+        App& app = begin(11);
+        fire();
+        runFor(app, 80);
+        fire();                                                                   // цифры второго ещё не посчитаны
+        runFor(app, 50);
+        noisy = 0;
+        for (Key k : {KeyUp, KeyDown, KeyUp, KeyDown}) { app.press(k); runFor(app, 45); }
+        runFor(app, 1000);
+        CHECK(app.running() && !app.inMemory());
+        CHECK(app.measurement().valid && !app.measurement().periodic);
+    }
+}
 static void toFile(App& app, MenuItem what) {              // новейший файл, пункт его меню
     while (app.menu().open()) app.press(KeyMenu);
     app.press(KeyMenu);
@@ -2820,6 +3018,33 @@ static void settingsDoNotBreakWaiting() {
     app.press(KeyTrig); app.press(KeyTrig);
     runFor(app, 2500);
     CHECK(app.running() && app.watchShown() == 100);
+}
+static void persistenceWatchesAllTheTime() {
+    // Кольцо с картой яркости короткое. Мелкими кусками поиск за 15 млн/с не успевает, и прибор видел 58% времени.
+    static double at, width;
+    for (int busy : {0, 1}) for (int tb : {2, 5, 7}) {
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        at = 1e9;
+        width = double(timebaseNs(tb)) * 1e-9;
+        static double until;
+        until = busy ? 1e9 : 0;                            // сначала частые фронты: после них поиск должен снова ускориться
+        sim::setSignal([](double t) { return t < until ? (std::fmod(t * 1e6, 1.0) < 0.5 ? 3.0 : 0.0) : t >= at && t < at + width ? 3.0 : 0.0; });
+        setItem(app, MenuPage::Display, MenuItem::Trace, 2);
+        toTimebase(app, tb);
+        levelTo(app, 1'500'000);
+        app.press(KeyTrig);
+        runFor(app, 500);
+        until = 0;
+        runFor(app, 6000);
+        const uint32_t before = app.acquisition().stats().records, gaps = app.acquisition().stats().scanGaps;
+        if (app.watchShown() != 100) std::printf("  busy %d tb %d: watching %d%%\n", busy, tb, app.watchShown());
+        CHECK(app.watchShown() == 100);
+        for (int i = 0; i < 10; ++i) {
+            at = double(hal::now()) / hal::kCpuHz + 5e-3;
+            runFor(app, 700 + i * 13);
+        }
+        CHECK(app.acquisition().stats().records == before + 10 && app.acquisition().stats().scanGaps == gaps);
+    }
 }
 static void damagedRecordsAreRefused() {
     // Файл цел, но внутри чепуха: любое поле заголовка может быть любым.
@@ -4927,7 +5152,7 @@ int main(int argc, char** argv) {
         {"reportFits", reportFits},
         {"fileStorage", fileStorage}, {"filePowerLoss", filePowerLoss}, {"compression", compression},
         {"savedRecordComesBack", savedRecordComesBack}, {"pictureIsTheScreen", pictureIsTheScreen}, {"saveQuestion", saveQuestion},
-        {"rareEventInNormal", rareEventInNormal}, {"keptWindowIsTrue", keptWindowIsTrue}, {"normalKeepsTheLastEvent", normalKeepsTheLastEvent}, {"keptEventIsNeverStale", keptEventIsNeverStale}, {"keptSurvivesTheWait", keptSurvivesTheWait}, {"filesSpareTheRoll", filesSpareTheRoll}, {"fileKeepsItsVolts", fileKeepsItsVolts},
+        {"rareEventInNormal", rareEventInNormal}, {"keptWindowIsTrue", keptWindowIsTrue}, {"normalKeepsTheLastEvent", normalKeepsTheLastEvent}, {"keptEventIsNeverStale", keptEventIsNeverStale}, {"keptSurvivesTheWait", keptSurvivesTheWait}, {"numbersFollowTheLastEvent", numbersFollowTheLastEvent}, {"tapeComesBackWhole", tapeComesBackWhole}, {"zeroLeavesTheEvent", zeroLeavesTheEvent}, {"keptOnRarePaths", keptOnRarePaths}, {"filesSpareTheRoll", filesSpareTheRoll}, {"fileKeepsItsVolts", fileKeepsItsVolts},
         {"savedOverTheList", savedOverTheList}, {"settingsDoNotBreakWaiting", settingsDoNotBreakWaiting},
         {"fileList", fileList}, {"unsavedRecordIsAsked", unsavedRecordIsAsked}, {"damagedRecordsAreRefused", damagedRecordsAreRefused},
         {"russianText", russianText}, {"menuRowsFit", menuRowsFit}, {"popupShowsTheValue", popupShowsTheValue}, {"popupFits", popupFits}, {"popupKeepsSearching", popupKeepsSearching}, {"firstEventDrawsOnce", firstEventDrawsOnce}, {"russianKeysAreSafe", russianKeysAreSafe},
@@ -4942,7 +5167,7 @@ int main(int argc, char** argv) {
         {"narrowPulsesKeepTheirRate", narrowPulsesKeepTheirRate}, {"tapeForgetsTheOldSignal", tapeForgetsTheOldSignal}, {"fewPointsKeepTheRate", fewPointsKeepTheRate}, {"averageLeavesPeak", averageLeavesPeak}, {"idlePeakWarns", idlePeakWarns}, {"quickMeanTakesWholePeriods", quickMeanTakesWholePeriods}, {"hdAliasKeepsRms", hdAliasKeepsRms}, {"peakDutyIsMarked", peakDutyIsMarked},
         {"tapeKeepsTheEnvelope", tapeKeepsTheEnvelope}, {"autoShowsWhatItCannotTrigger", autoShowsWhatItCannotTrigger}, {"strongFilterLetsGo", strongFilterLetsGo},
         {"levelStaysAtTheEdge", levelStaysAtTheEdge}, {"holdoffKeepsTheOnlyEvent", holdoffKeepsTheOnlyEvent}, {"holdoffSurvivesBusySignal", holdoffSurvivesBusySignal},
-        {"busySignalNeverStopsNormal", busySignalNeverStopsNormal}, {"singleSurvivesBusyTail", singleSurvivesBusyTail}, {"watchedShareIsTrue", watchedShareIsTrue}, {"watchTextDoesNotBlink", watchTextDoesNotBlink}, {"secondPressDoesNotFreeze", secondPressDoesNotFreeze}, {"themeSparesTheCapture", themeSparesTheCapture}, {"holdoffIsNotSearched", holdoffIsNotSearched}, {"suddenEdgesSpareTheEvent", suddenEdgesSpareTheEvent},
+        {"busySignalNeverStopsNormal", busySignalNeverStopsNormal}, {"persistenceWatchesAllTheTime", persistenceWatchesAllTheTime}, {"singleSurvivesBusyTail", singleSurvivesBusyTail}, {"watchedShareIsTrue", watchedShareIsTrue}, {"watchTextDoesNotBlink", watchTextDoesNotBlink}, {"secondPressDoesNotFreeze", secondPressDoesNotFreeze}, {"themeSparesTheCapture", themeSparesTheCapture}, {"holdoffIsNotSearched", holdoffIsNotSearched}, {"suddenEdgesSpareTheEvent", suddenEdgesSpareTheEvent},
         {"aliasIsNotInvented", aliasIsNotInvented}, {"lastPulseFollows", lastPulseFollows},
         {"fastestTimebase", fastestTimebase}, {"afterglowIsSeparate", afterglowIsSeparate}, {"afterglowGradesTheEdges", afterglowGradesTheEdges},
         {"averagedDotsStayDots", averagedDotsStayDots}, {"messagesAreLarge", messagesAreLarge}, {"rareEventStaysInPlace", rareEventStaysInPlace},

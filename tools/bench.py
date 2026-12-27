@@ -416,7 +416,7 @@ def kept(b):
     for tb, width in ((10 * US, 5000), (50 * US, 50_000), (MS, 500_000)) if b.full else ((10 * US, 5000), (MS, 500_000)):
         b.signal('off')
         b.scope.timebase(tb)
-        b.scope.wait(1300)                                          # через секунду стирается окно со значением: 35 мс прибор слеп
+        b.scope.wait(3000)                                           # через 1 с гаснет окно развёртки, и ожидание прерывается
         before = b.info()['records']
         b.signal(f'pulses {width} 100000 1 0 0')
         b.scope.wait(700)

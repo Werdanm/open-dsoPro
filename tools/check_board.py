@@ -13,8 +13,12 @@ children = []
 
 
 def start(*args, cwd):
-    children.append(subprocess.Popen([sys.executable, *args], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8'))
-    return children[-1]
+    p = subprocess.Popen([sys.executable, *args], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8')
+    children.append(p)                                               # запускают и потоки пула: последний в списке может быть чужим
+    return p
+
+
+LIMIT = 400                                                          # секунд на один прогон: на занятом компьютере эмулятор в разы медленнее
 
 
 def stop(all):
@@ -25,18 +29,18 @@ def stop(all):
 
 
 def session(d, port, emulate, *actions):
-    e = start(EMULATE, '--port', str(port), *emulate, cwd=d)
-    time.sleep(1)
-    return e, actions, port, d
+    return d, port, emulate, actions
 
 
 def finish(s):
     """scope.py ждёт прибор 10 секунд, а эмулятор с --upset сначала включается: пробуем, пока не откроет порт."""
-    e, actions, port, d = s
+    d, port, emulate, actions = s
+    e = start(EMULATE, '--port', str(port), *emulate, cwd=d)
     try:
+        time.sleep(1)
         for _ in range(60):
             r = start(SCOPE, '--port', str(port), *actions, cwd=d)
-            out = r.communicate(timeout=100)[0]
+            out = r.communicate(timeout=LIMIT)[0]
             if 'никто не отвечает' not in out or e.poll() is not None:
                 return r.returncode, out
         return 1, 'эмулятор не открыл порт'
@@ -75,7 +79,7 @@ def check(d, port, stock):
             session(d, port + 5, ['--flash', 'stock.bin', '--locked', '--spi', 'small.bin'], 'spi=copy.bin', 'program'),
             session(d, port + 6, ['--flash', 'stock.bin', '--locked'], 'unlock=nokey.bin'),
             session(d, port + 7, ['--flash', 'stock.bin', '--locked'], 'unlock=key.bin', 'program')]
-    with ThreadPoolExecutor(len(runs)) as pool:
+    with ThreadPoolExecutor(max(2, min(len(runs), (os.cpu_count() or 4) // 2 - 2))) as pool:
         jump, stack, phase, late, lossy, drawing, busy, burn, bad, locked, nokey, freed = pool.map(finish, runs)
     copies = [n for n in os.listdir(d) if n.startswith('before-')]
     assert jump[0] == 0 and 'УПАЛ: сбой процессора' in jump[1] and '0x12345678' in jump[1], jump[1]
@@ -100,7 +104,7 @@ def check(d, port, stock):
     assert nokey[0] != 0 and 'не полная копия' in nokey[1] and 'снята' not in nokey[1], nokey[1]
     assert freed[0] == 0 and 'защита снята' in freed[1] and 'прошито и сверено' in freed[1], freed[1]
     for half in halves:
-        out = half.communicate(timeout=100)[0]
+        out = half.communicate(timeout=LIMIT)[0]
         assert half.returncode == 0, out
     print(f'ok   прошивка платы в эмуляторе, стек не занимал никогда {info["stack_free"]} байт')
 
