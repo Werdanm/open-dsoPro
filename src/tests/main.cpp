@@ -4814,7 +4814,7 @@ static void aliasCheckIsSeparate() {
         const char* said = nullptr;
         for (int i = 0; i < app.scene().texts; ++i) if (const char* t = std::strstr(app.scene().text[i].text, "ALIAS")) said = t;
         CHECK((said != nullptr) == (!off && acq != Acquire::Peak));
-        if (said) CHECK((std::strstr(said, "PEAK ON") != nullptr) == (acq == Acquire::Auto));
+        if (said) CHECK(!std::strcmp(said, "ALIAS") && says(app, "Peak") == (acq == Acquire::Auto));
         const bool right = app.measurement().periodic && std::fabs(double(app.measurement().freqMilliHz) / 1.0003e9 - 1) < 0.01;
         if (!off) CHECK(right);
         if (acq == Acquire::Normal) {
@@ -4883,7 +4883,7 @@ static void aliasWarnsEarly() {
         levelTo(app, 1'600'000);
         toTimebase(app, tb);
         runFor(app, 1500);
-        CHECK(says(app, "ALIAS") == (tb >= 10) && says(app, "PEAK ON") == (tb >= 11));
+        CHECK(says(app, "ALIAS") == (tb >= 10) && says(app, "Peak") == (tb >= 11));
         CHECK(rateIs(app, 1.0003e6));
     }
     App& app = withoutPopup(freshApp(nullptr, true, 8, 8));     // пять точек на период: ещё не предупреждаем
@@ -4892,21 +4892,37 @@ static void aliasWarnsEarly() {
     runFor(app, 1500);
     CHECK(!says(app, "ALIAS"));
 }
+// Зашкал не вытесняет вид записи: Peak остаётся строкой ниже.
+static void clipKeepsAcquireName() {
+    App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+    sim::setSignal([](double t) { return 100 * std::sin(6.283185307 * 100 * t); });
+    setAcquire(app, Acquire::Peak);
+    toTimebase(app, 14);
+    runFor(app, 1500);
+    int clip = -1, peak = -1;
+    for (int i = 0; i < app.scene().texts; ++i) {
+        const TextItem& t = app.scene().text[i];
+        if (!std::strcmp(t.text, "CLIP")) clip = t.y;
+        if (!std::strcmp(t.text, "Peak")) peak = t.y;
+    }
+    CHECK(clip >= 0 && peak > clip);
+}
 // Надписи поверх графика не накладываются друг на друга и не выходят за поле.
 static void textsDoNotOverlap() {
     int widths = 0;
-    for (bool menu : {false, true}) for (bool cursors : {false, true}) for (int trace : {0, 4}) for (int kind : {0, 1, 2, 3, 4, 5, 6}) {
+    for (int lang : {0, 1}) for (bool menu : {false, true}) for (bool cursors : {false, true}) for (int trace : {0, 4}) for (int kind : {0, 1, 2, 3, 4, 5, 6, 7}) {
         // 3, 4: быстрый сигнал пропал, а Normal ждёт слишком короткий импульс, 4 ещё и сообщение; 5: ждёт с пропусками, на экране глаз;
-        // 6: длинные импульсы кончились, остались частые короткие: глаз, ALIAS и ширина
+        // 6: длинные импульсы кончились, остались частые короткие: глаз, ALIAS и ширина; 7: зашкал, HD с усреднением и ALIAS
         App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        if (lang) setItem(app, MenuPage::System, MenuItem::Language, 1);
         static double hz;
         const bool lost = kind == 3 || kind == 4;
-        hz = kind == 1 || lost || kind == 6 ? 1.0003e6 : 1e3;
+        hz = kind == 1 || lost || kind >= 6 ? 1.0003e6 : 1e3;
         sim::setSignal([](double t) { return std::fmod(t * hz, 1.0) < 0.5 ? 3.3 : 0.0; });
         levelTo(app, 1'600'000);
         for (const MenuItem m : {MenuItem::Period, MenuItem::Avg}) setItem(app, MenuPage::Measure, m, 1);
         if (trace) setItem(app, MenuPage::Display, MenuItem::Trace, trace);
-        toTimebase(app, kind == 1 || lost ? 14 : kind == 5 ? 6 : 11);
+        toTimebase(app, kind == 1 || lost || kind == 7 ? 14 : kind == 5 ? 6 : 11);
         if (cursors) app.longPress(KeyOk);
         if (kind == 2) { sim::setSignal([](double) { return 0.0; }); app.press(KeyTrig); }
         if (kind == 5) {
@@ -4927,6 +4943,11 @@ static void textsDoNotOverlap() {
             runFor(app, 2000);
             until = 0;
         }
+        if (kind == 7) {
+            sim::setSignal([](double t) { return std::fmod(t * hz, 1.0) < 0.5 ? 100.0 : -100.0; });
+            setAcquire(app, Acquire::Hd);
+            const_cast<Settings&>(app.settings()).average = 3;
+        }
         if (lost) {
             app.press(KeyTrig);
             runFor(app, 1500);
@@ -4945,10 +4966,14 @@ static void textsDoNotOverlap() {
             setItem(app, MenuPage::Measure, MenuItem::Max, 1);
             if (menu) app.press(KeyMenu);
             runFor(app, 700);
-            CHECK(says(app, "6 values"));
+            CHECK(lang || says(app, "6 values"));
         }
         const Scene& s = app.scene();
-        if (lost) CHECK(says(app, "WIDTH"));
+        if (lost) CHECK(says(app, lang ? "ШИРИНА"_ru : "WIDTH"));
+        if (kind == 7) {                                        // при меню рядом с ALIAS число кадров не помещается
+            CHECK(says(app, lang ? "ЗАШКАЛ"_ru : "CLIP") && says(app, "ALIAS"));
+            CHECK(says(app, "HD") == !(menu && cursors) && says(app, lang ? "Сред "_ru : "Avg ") >= !menu);
+        }
         if (kind == 5) CHECK(says(app, "\x08"));
         if (kind == 6) CHECK(says(app, "\x08") && says(app, "ALIAS"));
         widths += kind == 6 && says(app, "\x03");
@@ -4962,7 +4987,7 @@ static void textsDoNotOverlap() {
             for (int j = 0; j < i; ++j) {
                 const TextItem& b = s.text[j];
                 const bool over = a.x < b.x + textW(b.text, b.font) && b.x < a.x + aw && a.y < b.y + fontH(b.font) && b.y < a.y + ah;
-                if (over) std::printf("  menu %d, cursors %d, trace %d, kind %d: '%s' over '%s'\n", menu, cursors, trace, kind, a.text, b.text);
+                if (over) std::printf("  lang %d, menu %d, cursors %d, trace %d, kind %d: '%s' over '%s'\n", lang, menu, cursors, trace, kind, a.text, b.text);
                 CHECK(!over);
             }
         }
@@ -5452,7 +5477,7 @@ int main(int argc, char** argv) {
         {"pretriggerIsExact", pretriggerIsExact}, {"triggerStaysInMemory", triggerStaysInMemory}, {"autoHoldoffStillTriggers", autoHoldoffStillTriggers},
         {"autoNeverFreezes", autoNeverFreezes}, {"rareEventKeepsItsRecord", rareEventKeepsItsRecord}, {"normalOddsAreKept", normalOddsAreKept},
         {"earlyEventFillsTheScreen", earlyEventFillsTheScreen}, {"earlyEventIsKept", earlyEventIsKept},
-        {"singleFillsTheRecord", singleFillsTheRecord}, {"singleKeepsTheFirstEdge", singleKeepsTheFirstEdge}, {"depthSurvivesTheMode", depthSurvivesTheMode}, {"phosphorExplainsTheDepth", phosphorExplainsTheDepth}, {"aliasWarnsEarly", aliasWarnsEarly}, {"textsDoNotOverlap", textsDoNotOverlap}, {"limitOfCountingIsAdmitted", limitOfCountingIsAdmitted}, {"stopKeepsTheCaughtEvent", stopKeepsTheCaughtEvent}, {"phosphorFadesSmoothly", phosphorFadesSmoothly}, {"noRareEventMissed", noRareEventMissed},
+        {"singleFillsTheRecord", singleFillsTheRecord}, {"singleKeepsTheFirstEdge", singleKeepsTheFirstEdge}, {"depthSurvivesTheMode", depthSurvivesTheMode}, {"phosphorExplainsTheDepth", phosphorExplainsTheDepth}, {"aliasWarnsEarly", aliasWarnsEarly}, {"clipKeepsAcquireName", clipKeepsAcquireName}, {"textsDoNotOverlap", textsDoNotOverlap}, {"limitOfCountingIsAdmitted", limitOfCountingIsAdmitted}, {"stopKeepsTheCaughtEvent", stopKeepsTheCaughtEvent}, {"phosphorFadesSmoothly", phosphorFadesSmoothly}, {"noRareEventMissed", noRareEventMissed},
         {"gapsAreReported", gapsAreReported}, {"lostSamplesAreReported", lostSamplesAreReported},
         {"modes", modes}, {"holdoff", holdoff}, {"triggerPointIsStable", triggerPointIsStable},
         {"timebases", timebases}, {"numbers", numbers}, {"frequency", frequency},

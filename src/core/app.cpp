@@ -2158,45 +2158,58 @@ void App::layoutText() {
         si(put(add(kFieldX + 6, top + kStep, t.cursor, f), "\x05V "), uv, -6, "V", true);
         if (ps && !narrow) si(put(add(kFieldX + 6 + 10 * kW, top, t.cursor), "1/\x05t "), 1'000'000'000'000'000'000 / ps, -6, "Hz", true);
     }
-    auto toRight = [&] { items_[n - 1].x = int16_t(right - textW(items_[n - 1].text, items_[n - 1].font)); };
     const char* const bad = last_.lost ? tr("DATA LOST", "ПОТЕРИ"_ru)
                           : meas_.valid && (meas_.min == 0 || meas_.max == 255) ? tr("CLIP", "ЗАШКАЛ"_ru) : nullptr;
     // Карта яркости занимает большую часть памяти: отсюда и короткая запись.
     const char* const mode = mapOn_ ? tr("Persist", "Послесв"_ru) : !last_.length || last_.decim() <= 1 ? nullptr
                            : last_.store == Store::Peak ? "Peak" : "HD";
-    const bool head = bad || (mode && !tight);
-    if (head) {
-        put(add(0, top, bad ? t.bad : t.muted, tight ? Font::Small : Font::Big), bad ? bad : mode);
-        toRight();
-    }
-    // Справа друг под другом: вид записи, число кадров, ALIAS, глаз с долей, ширина импульса. Больше четырёх строк не помещается,
-    // поэтому рядом с ALIAS число кадров уступает место ожиданию: предупреждения важнее.
+    // Справа три строки по смыслу: что не так с записью; что это за запись и можно ли ей верить; чего ждёт триггер.
+    // Вторая поднимается на место первой, если та свободна и слева нет 1/Δt курсоров.
     const bool alias = running_ && verdict_ >= Look::Few && !stale_;
-    const bool frames = averaged() > 1 && !tight && !(alias && (watchVisible(watchShown_) || pulseNs_));
-    if (frames) {                       // сколько кадров уже накоплено
-        char* e = si(put(add(0, top + kStep, t.muted), tr("Avg ", "Сред "_ru)), averaged(), 0, "");
-        if (averaged() < kAverages[set_.average]) si(put(e, "/"), kAverages[set_.average], 0, "");
-        toRight();
+    const Font sf = tight ? Font::Small : Font::Big;
+    int at = right;                                       // правый край следующей надписи, строка набирается справа налево
+    auto place = [&] {
+        at -= textW(items_[n - 1].text, sf);
+        items_[n - 1].x = int16_t(at);
+        at -= fontW(sf);
+    };
+    if (bad) {
+        put(add(0, top, t.bad, sf), bad);
+        place();
     }
+    const int y1 = top + (bad || cursors_ ? kStep : 0);
+    at = right;
     if (alias) {                                          // выборка этой развёртки слишком редкая для сигнала
-        put(add(0, top + (frames ? 2 : 1) * kStep, t.bad, tight ? Font::Small : Font::Big),
-            last_.store == Store::Peak && !tight ? "ALIAS: PEAK ON" : "ALIAS");
-        toRight();
+        put(add(0, y1, t.bad, sf), "ALIAS");
+        place();
+    }
+    const bool frames = averaged() > 1 && !(narrow && alias);   // рядом с меню вместе не входят
+    if (!tight && (mode || frames)) {                     // вид записи и сколько кадров уже накоплено
+        char* e = add(0, y1, t.muted, sf);
+        if (mode) e = put(e, mode);
+        if (frames) {
+            if (mode) e = put(e, " ");
+            e = si(put(e, tr("Avg ", "Сред "_ru)), averaged(), 0, "");
+            if (averaged() < kAverages[set_.average]) si(put(e, "/"), kAverages[set_.average], 0, "");
+        }
+        place();
     }
     if (watchShown_ == kBlind && minWidthNs_) {
         char* const s = add(0, kFieldY + 43, t.bad, Font::Medium);
         si(put(s, narrow ? tr("MIN WIDTH ", "МИН. ШИРИНА "_ru) : tr("WIDTH TOO LOW! MIN ", "ШИРИНА МАЛА! МИН. "_ru)), minWidthNs_, -9, "s");
         items_[n - 1].x = int16_t(std::max(kFieldX + 2, kFieldX + (fieldEnd() - kFieldX - textW(s, Font::Medium)) / 2));
     }
-    int row = frames || alias ? 1 + frames + alias : head;    // первая свободная строка справа
-    if (watchShown_ >= 0 && watchVisible(watchShown_)) {
-        put(si(put(add(0, top + row++ * kStep, t.bad, tight ? Font::Small : Font::Big), "\x08\x09 "), watchShown_, 0, ""), "%");   // глаз и доля
-        toRight();
-    }
+    // С WIDTH TOO LOW третья строка не встречается: там обещать долю нечего.
+    const int y2 = top + 2 * kStep;
+    at = right;
     // Событий нет, а импульсы идут: показываем их ширину, иначе не понять, что не так с условием.
     if (watchShown_ >= 0 && !toast_ && pulseNs_) {
-        si(put(add(0, top + row * kStep, t.trigger, tight ? Font::Small : Font::Big), kTrigIcon[int(set_.type)]), pulseNs_, -9, "s");
-        toRight();
+        si(put(add(0, y2, t.trigger, sf), kTrigIcon[int(set_.type)]), pulseNs_, -9, "s");
+        place();
+    }
+    if (watchShown_ >= 0 && watchVisible(watchShown_)) {
+        put(si(put(add(0, y2, t.bad, sf), "\x08\x09 "), watchShown_, 0, ""), "%");   // глаз и доля
+        place();
     }
     if (toast_) {
         for (int line = 0; line < (second ? 2 : 1); ++line) {
