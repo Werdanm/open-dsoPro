@@ -4431,6 +4431,28 @@ static void busySignalNeverStopsNormal() {
     if (late || few) std::printf("  %u late stops in %u frames, few frames %u times, none %u\n", unsigned(late), unsigned(total), unsigned(few), unsigned(none));
     CHECK(real == 0 && late * 100 <= total * 3 && few <= 6 && none <= 1);
 }
+static void fastSquareIsNotRetaken() {
+    // На несколько мегагерц фронтов в разы больше, чем успевает разобрать поиск. Разбег перед разрешённым местом стоил тысяч выборок,
+    // и на 50 мкс/дел, где запись занимает почти всё кольцо, снятое затиралось и захват начинался заново.
+    static double hz;
+    for (const TrigMode mode : {TrigMode::Auto, TrigMode::Normal}) for (int tb : {5, 6, 7, 8})
+        for (double mhz : {1.0, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 7.0}) {
+            App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+            hz = mhz * 1.00023e6;
+            sim::setSignal([](double t) { return std::fmod(t * hz, 1.0) < 0.5 ? 3.3 : 0.0; });
+            levelTo(app, 1'650'000);
+            toTimebase(app, tb);
+            if (mode == TrigMode::Normal) app.press(KeyTrig);
+            runFor(app, 300);
+            const Acquisition::Stats before = app.acquisition().stats();
+            int good = 0;
+            eachRecord(app, 300, [&](const Record& r) { good += r.triggered; });
+            const Acquisition::Stats& s = app.acquisition().stats();
+            const unsigned late = s.lateStops - before.lateStops, gaps = s.scanGaps - before.scanGaps;
+            if (late || gaps || good < 10) std::printf("  %s %d us, %.1f MHz: %u late, %u gaps, %d frames\n", mode == TrigMode::Auto ? "auto" : "normal", int(kTimebaseNs[tb] / 1000), mhz, late, gaps, good);
+            CHECK(!late && !gaps && good >= 10);
+        }
+}
 static void singleSurvivesBusyTail() {
     // Событие раньше полной предзаписи, а сразу за ним частые фронты: поиск замены отстаёт, но первое событие терять нельзя.
     static double period;
@@ -5339,7 +5361,7 @@ int main(int argc, char** argv) {
         {"narrowPulsesKeepTheirRate", narrowPulsesKeepTheirRate}, {"tapeForgetsTheOldSignal", tapeForgetsTheOldSignal}, {"fewPointsKeepTheRate", fewPointsKeepTheRate}, {"averageLeavesPeak", averageLeavesPeak}, {"idlePeakWarns", idlePeakWarns}, {"quickMeanTakesWholePeriods", quickMeanTakesWholePeriods}, {"hdAliasKeepsRms", hdAliasKeepsRms}, {"peakDutyIsMarked", peakDutyIsMarked},
         {"tapeKeepsTheEnvelope", tapeKeepsTheEnvelope}, {"autoShowsWhatItCannotTrigger", autoShowsWhatItCannotTrigger}, {"strongFilterLetsGo", strongFilterLetsGo},
         {"levelStaysAtTheEdge", levelStaysAtTheEdge}, {"holdoffKeepsTheOnlyEvent", holdoffKeepsTheOnlyEvent}, {"holdoffSurvivesBusySignal", holdoffSurvivesBusySignal},
-        {"busySignalNeverStopsNormal", busySignalNeverStopsNormal}, {"persistenceWatchesAllTheTime", persistenceWatchesAllTheTime}, {"singleSurvivesBusyTail", singleSurvivesBusyTail}, {"watchedShareIsTrue", watchedShareIsTrue}, {"watchTextDoesNotBlink", watchTextDoesNotBlink}, {"secondPressDoesNotFreeze", secondPressDoesNotFreeze}, {"themeSparesTheCapture", themeSparesTheCapture}, {"holdoffIsNotSearched", holdoffIsNotSearched}, {"suddenEdgesSpareTheEvent", suddenEdgesSpareTheEvent},
+        {"busySignalNeverStopsNormal", busySignalNeverStopsNormal}, {"persistenceWatchesAllTheTime", persistenceWatchesAllTheTime}, {"fastSquareIsNotRetaken", fastSquareIsNotRetaken}, {"singleSurvivesBusyTail", singleSurvivesBusyTail}, {"watchedShareIsTrue", watchedShareIsTrue}, {"watchTextDoesNotBlink", watchTextDoesNotBlink}, {"secondPressDoesNotFreeze", secondPressDoesNotFreeze}, {"themeSparesTheCapture", themeSparesTheCapture}, {"holdoffIsNotSearched", holdoffIsNotSearched}, {"suddenEdgesSpareTheEvent", suddenEdgesSpareTheEvent},
         {"aliasIsNotInvented", aliasIsNotInvented}, {"lastPulseFollows", lastPulseFollows},
         {"fastestTimebase", fastestTimebase}, {"afterglowIsSeparate", afterglowIsSeparate}, {"afterglowGradesTheEdges", afterglowGradesTheEdges},
         {"averagedDotsStayDots", averagedDotsStayDots}, {"messagesAreLarge", messagesAreLarge}, {"rareEventStaysInPlace", rareEventStaysInPlace},

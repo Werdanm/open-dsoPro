@@ -214,6 +214,15 @@ bool Acquisition::scanRange(uint64_t from, uint64_t to) {
         from = std::min(to, minTrig_ - lead);
         if (pulse && cfg_.trigger.cond == WidthCond::Longer) scanner_.reset();
     }
+    // Но и на этом куске фронты разбирать дорого: на 3 МГц за это время приходит ещё 5000 выборок. До разрешённого места обычному
+    // фронту нужна только последняя выборка, где уровень ясен: что было до неё, на дальнейший поиск не влияет.
+    if (!pulse && from < minTrig_) {
+        const uint64_t end = std::min(to, minTrig_);
+        uint64_t at = end;
+        while (at > from && !scanner_.clear(decode(hal::ring[uint32_t(at - 1) & (ringSize_ - 1)]))) --at;
+        hal::spent(uint32_t(end - at + 1) * 20);
+        if (at > from) from = at - 1;
+    }
     while (from < to) {
         const uint32_t at = uint32_t(from) & (ringSize_ - 1);
         const uint32_t n = uint32_t(std::min<uint64_t>(to - from, ringSize_ - at));

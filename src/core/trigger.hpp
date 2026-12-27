@@ -23,6 +23,8 @@ public:
     // base: абсолютный номер p[0]. События раньше minIndex учитываются, но не срабатывают.
     bool scan(const uint16_t* p, uint32_t n, uint64_t base, uint64_t minIndex, uint64_t& trigAt);
     const TriggerConfig& config() const { return cfg_; }
+    // Сигнал уверенно по одну сторону от уровня: с такой выборки поиск можно начинать, не зная прошлого.
+    bool clear(uint8_t code) const { return code <= lo_ || code >= hi_; }
     uint32_t edges() const { return edges_; }   // разобрано фронтов с запуска
     static constexpr uint32_t kEdgeCost = 200;   // тактов на фронт сверх просмотра выборок: посчитано по машинному коду прошивки
     // Ослабить гистерезис на ходу, не теряя уже увиденного.
