@@ -2098,6 +2098,55 @@ static void settingsBeforeWaiting() {
     }
     CHECK(written == 10);
 }
+static bool says(App& app, const char* word);
+// Пока прибор видит всё, на экране ничего не меняется: ни перед событием, ни после него. Цифры сменятся, когда станет тихо.
+static void quietWaitIsNotRedrawn() {
+    static double at;
+    App& app = withoutPopup(freshApp("square", true, 8, 8));
+    levelTo(app, 1'600'000);
+    toTimebase(app, 6);
+    app.press(KeyTrig);
+    at = 1e9;
+    static double volts;
+    volts = 3.3;
+    sim::setSignal([](double t) { return t >= at && t < at + 2e-6 ? volts : 0.0; });
+    for (int n = 0; n < 3; ++n) {
+        volts = n % 2 ? 2.8 : 3.3;                         // цифры каждый раз другие
+        runFor(app, 2500);
+        CHECK(app.watchShown() == 100 && !says(app, "WATCHING"));
+        const uint32_t px = sim::fieldPixels, before = app.acquisition().stats().records;
+        at = double(hal::now()) / hal::kCpuHz + 20e-6;
+        double blind = 0, first = 0;                       // мс без поиска: за секунду и за первые 200 мс
+        for (const uint64_t from = hal::now(); hal::now() - from < 1000ull * 120'000;) {
+            const auto st = app.acquisition().state();
+            const uint64_t t = hal::now();
+            app.tick();
+            const auto now = app.acquisition().state();
+            const auto searching = [](Acquisition::State x) { return x == Acquisition::State::Search || x == Acquisition::State::Tail; };
+            if (searching(st) && searching(now)) continue;
+            blind += double(hal::now() - t) / 120'000;
+            if (t - from < 200ull * 120'000) first += double(hal::now() - t) / 120'000;
+        }
+        CHECK(std::fabs(shownValue(app, "Vpp") - volts) < 0.25);
+        CHECK(app.acquisition().stats().records == before + 1);
+        if (n) std::printf("  event after silence: %u field pixels, blind for %.0f ms, %.0f of them at once\n", unsigned(sim::fieldPixels - px), blind, first);
+        if (n) CHECK(first <= 20 && blind <= 60);
+    }
+    // Ровная серия не должна попадать на отложенные цифры.
+    static double period;
+    for (double ms : {180.0, 230.0, 270.0, 285.0, 400.0}) {
+        at = 1e9;
+        runFor(app, 1500);
+        period = ms / 1000;
+        const uint32_t before = app.acquisition().stats().records;
+        at = double(hal::now()) / hal::kCpuHz + 0.01;
+        sim::setSignal([](double t) { return t >= at && t < at + 9.5 * period && std::fmod(t - at, period) < 2e-6 ? 3.3 : 0.0; });
+        runFor(app, 10 * ms + 300);
+        const uint32_t got = app.acquisition().stats().records - before;
+        if (got != 10) std::printf("  every %.0f ms: %u of 10\n", ms, unsigned(got));
+        CHECK(got >= 9);                                   // второе может прийтись на цифры первого
+    }
+}
 // Обычный кадр выводит малую часть поля.
 static void beamAloneIsCheap() {
     App& app = withoutPopup(freshApp("sine", true, 8, 8));
@@ -2984,7 +3033,7 @@ static void savedOverTheList() {
     CHECK(onScreen(app, "Saved 2 Raw"));
 }
 static void settingsDoNotBreakWaiting() {
-    // Сменили настройки и ждём одиночный импульс. Когда бы он ни пришёл, WATCHING 100% не должно врать.
+    // Сменили настройки и ждём одиночный импульс. Когда бы он ни пришёл, доля 100% не должна врать.
     static double at;
     for (bool full : {false, true}) for (int i = 0; i < 6; ++i) {
         App& app = freshApp(nullptr, false, 12);
@@ -4263,7 +4312,7 @@ static double rareInBusy(double t, double us) {
 static void busySignalNeverStopsNormal() {
     // Разбор частых фронтов отстаёт от DMA. Предзапись при этом терять нельзя, иначе кадра не будет никогда.
     static double period;
-    uint32_t late = 0, few = 0;
+    uint32_t late = 0, few = 0, total = 0, real = 0;
     // Потом с ценами повыше: на приборе рисование и расчёты бывают дольше, чем в симуляторе.
     for (double slower : {1.0, 1.5, 2.5}) for (bool longer : {false, true}) for (double us : {2.0, 1.0}) for (int tb : {8, 9, 10, 12, 14}) {
         App& app = freshApp(nullptr, true, 8, 8);
@@ -4285,12 +4334,15 @@ static void busySignalNeverStopsNormal() {
         int good = 0;
         eachRecord(app, 1000, [&](const Record& r) { good += r.triggered; });
         CHECK(good > 0);
+        total += good;
         few += good < (tb == 14 || slower > 2 ? 3 : 6);
         late += app.acquisition().stats().lateStops - before;
+        if (slower == 1) real = late;
     }
-    // Зависит от того, как длительность рисования легла на период сигнала. При переборе длительностей поздних остановок
-    // 8 на 2160 случаев, мало кадров в 36, но ни разу ноль.
-    CHECK(late <= 1 && few <= 2);
+    // Зависит от того, как длительность рисования легла на период сигнала. С настоящими ценами поздних остановок нет.
+    // С завышенными поиск занял бы больше 100% времени, и 15 млн/с прибор не включил бы: там они бывают, но кадры должны идти.
+    if (late || few) std::printf("  %u late stops in %u frames, few frames %u times\n", unsigned(late), unsigned(total), unsigned(few));
+    CHECK(real == 0 && late * 100 <= total && few <= 2);
 }
 static void singleSurvivesBusyTail() {
     // Событие раньше полной предзаписи, а сразу за ним частые фронты: поиск замены отстаёт, но первое событие терять нельзя.
@@ -4360,7 +4412,8 @@ static void watchTextDoesNotBlink() {
         bool was = false;
         for (const uint64_t end = hal::now() + 6000ull * 120'000; hal::now() < end;) {
             app.tick();
-            const bool idle = app.acquisition().state() == Acquisition::State::Idle;
+            const auto st = app.acquisition().state();
+            const bool idle = st != Acquisition::State::Search && st != Acquisition::State::Tail;
             stops += idle && !was;
             was = idle;
         }
@@ -4603,7 +4656,7 @@ static void aliasWarnsEarly() {
 }
 // Надписи поверх графика не накладываются друг на друга и не выходят за поле.
 static void textsDoNotOverlap() {
-    for (bool menu : {false, true}) for (bool cursors : {false, true}) for (int trace : {0, 4}) for (int kind : {0, 1, 2, 3, 4}) {   // 3, 4: быстрый сигнал пропал, Normal ждёт, 4 ещё и сообщение
+    for (bool menu : {false, true}) for (bool cursors : {false, true}) for (int trace : {0, 4}) for (int kind : {0, 1, 2, 3, 4}) {   // 3, 4: быстрый сигнал пропал, а Normal ждёт слишком короткий импульс, 4 ещё и сообщение
         App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
         static double hz;
         hz = kind == 1 || kind > 2 ? 1.0003e6 : 1e3;
@@ -4618,6 +4671,11 @@ static void textsDoNotOverlap() {
             app.press(KeyTrig);
             runFor(app, 1500);
             sim::setSignal([](double) { return 0.0; });
+            Settings& set = const_cast<Settings&>(app.settings());   // 100% не пишем, а на том же месте предупреждение о ширине
+            set.type = TrigType::PulseHigh;
+            set.cond = WidthCond::Shorter;
+            set.width = 0;
+            setItem(app, MenuPage::Trigger, MenuItem::Holdoff, 1);
         }
         if (menu && kind != 4) app.press(KeyMenu);
         runFor(app, 3000);
@@ -4628,7 +4686,7 @@ static void textsDoNotOverlap() {
             CHECK(says(app, "6 values"));
         }
         const Scene& s = app.scene();
-        if (kind > 2) CHECK(says(app, "ALIAS") && says(app, "WATCHING"));
+        if (kind > 2) CHECK(says(app, "WIDTH"));
         int rows = 0;
         for (int i = 0; i < s.texts; ++i) {
             const TextItem& a = s.text[i];
@@ -5172,7 +5230,7 @@ int main(int argc, char** argv) {
         {"fastestTimebase", fastestTimebase}, {"afterglowIsSeparate", afterglowIsSeparate}, {"afterglowGradesTheEdges", afterglowGradesTheEdges},
         {"averagedDotsStayDots", averagedDotsStayDots}, {"messagesAreLarge", messagesAreLarge}, {"rareEventStaysInPlace", rareEventStaysInPlace},
         {"fadeTakesItsTime", fadeTakesItsTime}, {"unevenEventIsNotLost", unevenEventIsNotLost},
-        {"partialFrameIsWhole", partialFrameIsWhole}, {"closedMenuLeavesNothing", closedMenuLeavesNothing}, {"beamAloneIsCheap", beamAloneIsCheap}, {"stillPartSeesEverything", stillPartSeesEverything}, {"settingsBeforeWaiting", settingsBeforeWaiting},
+        {"partialFrameIsWhole", partialFrameIsWhole}, {"closedMenuLeavesNothing", closedMenuLeavesNothing}, {"beamAloneIsCheap", beamAloneIsCheap}, {"quietWaitIsNotRedrawn", quietWaitIsNotRedrawn}, {"stillPartSeesEverything", stillPartSeesEverything}, {"settingsBeforeWaiting", settingsBeforeWaiting},
         {"randomKeysAreSafe", randomKeysAreSafe}};
     for (const T& t : tests) {
         if (argc > 1 && !std::strstr(argv[1], t.name)) continue;   // можно назвать нужные тесты

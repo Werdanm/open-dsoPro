@@ -83,7 +83,7 @@ void App::restore(const Saved& s) {
 }
 
 // Запись во флеш прерывает быстрый захват. Поэтому перед ожиданием события настройки пишем
-// сразу: через две секунды это был бы разрыв, о котором надпись WATCHING 100% не знает.
+// сразу: через две секунды это был бы разрыв, о котором доля наблюдения не знает.
 bool App::settingsWritten(uint64_t t) {
     if (!touched_ || mode_ == TrigMode::Auto || auto_ != Auto::Off || plan().period >= drawSafe_) return true;
     // Каждый раз, а не только первый: нажатие во время записи снова отложило бы её на две секунды.
@@ -535,7 +535,7 @@ void App::measureShown(uint64_t s, int64_t from, Acquisition* feed) {
 void App::measureLate() {
     lateText_ = false;
     if (!running_) { rebuild(); return; }
-    if (mapOn_) { measured(); fieldDirty_ = true; return; }   // измерено вместе с кадром
+    if (mapOn_ || afterSilence_) { measured(); fieldDirty_ = true; return; }   // измерено вместе с кадром
     const Record rec = last_;
     const Measurement quick = quick_;
     last_ = kept_.peek();
@@ -557,9 +557,9 @@ void App::rebuild() {
         if (avgShown_) average_.show(view_, set_.curve); else view_.build(last_, {s, trigX_, set_.curve});
         viewTb_ = tb_;
         viewTrigX_ = trigX_;
-        lateText_ = !measureDue();                        // цифры реже кадров
+        lateText_ = afterSilence_ || !measureDue();       // цифры реже кадров
         // С картой яркости окно не спрятать, зато запись короткая: меряем сразу, а выводим в свой срок.
-        if (lateText_ && mapOn_ && mode_ == TrigMode::Normal) measureShown(s, from, nullptr);
+        if (lateText_ && (mapOn_ || afterSilence_) && mode_ == TrigMode::Normal) measureShown(s, from, nullptr);
         if (lateText_) { dirty_ |= PMemory; fieldDirty_ = true; return; }
         measureShown(s, from, nullptr);
         remeasure_ = false;
@@ -631,6 +631,10 @@ bool App::addToAverage() {
 void App::onRecord() {
     last_ = acq_.record();
     recLive_ = true;
+    // Цифры меняют поле целиком, это 35 мс без поиска. Второе событие часто идёт сразу за первым, поэтому они подождут.
+    // Но не в ровной серии: события раз в 270 мс попадали бы точно на отложенное рисование, и терялось бы каждое второе.
+    afterSilence_ = fast_ && running_ && !stopping_ && auto_ == Auto::Off && mode_ == TrigMode::Normal && last_.triggered && !remeasure_ && !textDirty_ &&
+                    meas_.valid && hal::now() - lastTrig_ > 1000 * kMs;
     if (last_.triggered) lastTrig_ = hal::now();
     if (auto_ == Auto::Zero) {
         meas_ = measure(last_, 0, last_.length);
@@ -1380,10 +1384,10 @@ void App::updateWatch(uint64_t t) {
     const bool same = pulse == pulseNs_ && (now == watchShown_ || (now >= 0 && watchShown_ >= 0 && watchShown_ != 100 &&
                                              (t - watchAt_ < 2000 * kMs || (now != 100 && std::abs(now - watchShown_) < 3))));
     if (same) return;
+    if (watchVisible(now) || watchVisible(watchShown_) || pulse != pulseNs_) textDirty_ = fieldDirty_ = true;
     pulseNs_ = pulse;
     watchShown_ = now;
     watchAt_ = t;
-    textDirty_ = fieldDirty_ = true;
 }
 
 // ---------------------------------------------------------------- файлы
@@ -1807,7 +1811,7 @@ void App::startDrawing() {
     if (running_) { const SamplePlan p = plan(); showPlan(p, captureConfig(p)); }
     // Цифры обновляем четыре раза в секунду, иначе последний знак не прочитать.
     const uint64_t t = hal::now();
-    if (textDirty_ || t - lastRead_ > 250 * kMs) { lastRead_ = t; textDirty_ = false; layoutText(); }
+    if (textDirty_ || (!afterSilence_ && t - lastRead_ > 250 * kMs)) { lastRead_ = t; textDirty_ = false; layoutText(); }
     layoutPopup();
     Scene& s = scene_;
     s.theme = &theme();
@@ -2152,7 +2156,7 @@ void App::layoutText() {
     }
     // Под ALIAS уходит вторая строка. Если третью занимает ожидание, число кадров уступает ему место: предупреждение важнее.
     const bool alias = running_ && verdict_ >= Look::Few && !stale_;
-    const bool frames = averaged() > 1 && !tight && !(alias && watchShown_ != -1);
+    const bool frames = averaged() > 1 && !tight && !(alias && watchVisible(watchShown_));
     if (frames) {                       // сколько кадров уже накоплено
         char* e = si(put(add(0, top + kStep, t.muted), tr("Avg ", "Сред "_ru)), averaged(), 0, "");
         if (averaged() < kAverages[set_.average]) si(put(e, "/"), kAverages[set_.average], 0, "");
@@ -2168,12 +2172,9 @@ void App::layoutText() {
         si(put(s, narrow ? tr("MIN WIDTH ", "МИН. ШИРИНА "_ru) : tr("WIDTH TOO LOW! MIN ", "ШИРИНА МАЛА! МИН. "_ru)), minWidthNs_, -9, "s");
         items_[n - 1].x = int16_t(std::max(kFieldX + 2, kFieldX + (fieldEnd() - kFieldX - textW(s, Font::Medium)) / 2));
     }
-    if (watchShown_ >= 0) {
-        const bool all = watchShown_ == 100;
-        char* const s = add(0, kFieldY + 43, all ? t.run : t.bad, Font::Medium);
-        char* const e = put(si(put(s, all ? tr("WATCHING ", "ВИЖУ "_ru) : narrow ? tr("MISS! SEES ", "ПРОПУСКИ! ВИЖУ "_ru) : tr("CAN MISS! WATCHING ", "ПРОПУСКИ! ВИЖУ "_ru)), watchShown_, 0, ""), "%");
-        // Цена непрерывного поиска: частота выборки может быть ниже обычной для этой развёртки.
-        if (all && !narrow) si(put(e, ", "), hal::kCpuHz / plan().period, 0, "Sa/s");
+    if (watchShown_ >= 0 && watchVisible(watchShown_)) {
+        char* const s = add(0, kFieldY + 43, t.bad, Font::Medium);
+        put(si(put(s, narrow ? tr("MISS! SEES ", "ПРОПУСКИ! ВИЖУ "_ru) : tr("CAN MISS! WATCHING ", "ПРОПУСКИ! ВИЖУ "_ru)), watchShown_, 0, ""), "%");
         items_[n - 1].x = int16_t(std::max(kFieldX + 2, kFieldX + (fieldEnd() - kFieldX - textW(s, Font::Medium)) / 2));
     }
     // Событий нет, а импульсы идут: показываем их ширину, иначе не понять, что не так с условием.

@@ -272,6 +272,7 @@ private:
     bool fieldDirty_ = false, textDirty_ = true;
     bool remeasure_ = true;                 // измерения сняты в прежнем масштабе
     bool lateText_ = false;                 // кадр на экране новее цифр
+    bool afterSilence_ = false;             // событие после тишины: сначала кривая, а измеренные цифры выведем позже
     Store measStore_ = Store::Raw;          // по какой записи сняты измерения: last_ к выводу цифр может быть уже другой
     bool measQuick_ = false;                // и была ли у неё быстрая проверка
     uint32_t dirty_ = PBars;
@@ -289,7 +290,9 @@ private:
     Popup popup_;
     const char* toast_ = nullptr;
     char toastLine_[40] = {};                // первая строка сообщения, если строк две
-    int watchShown_ = -1;                   // доля времени наблюдения на экране, -1 = не показана, или kBlind
+    int watchShown_ = -1;                   // доля времени наблюдения, -1 = не ждём, или kBlind
+    // Пока прибор видит всё, хватает плашки WAIT: надпись стоила бы полной перерисовки поля до и после каждого события.
+    static constexpr bool watchVisible(int share) { return share != -1 && share != 100; }
     uint32_t minWidthNs_ = 0;               // условие «короче» невыполнимо, нужна ширина не меньше этой; 0 = всё в порядке
     uint64_t watchAt_ = 0;
     uint32_t capPeriod_ = 0;                // подпись внизу: тактов на выборку АЦП

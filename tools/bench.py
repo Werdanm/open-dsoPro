@@ -594,9 +594,56 @@ def busy(b):
     b.check(i['late_stops'] == before['late_stops'], f'поздних остановок {i["late_stops"] - before["late_stops"]}')
 
 
+def deadtime(b):
+    """Мёртвое время в Normal: сколько прибор не ищет, пока рисует кадр. Зависит от настоящей скорости рисования."""
+    b.signal('square 1000 500')
+    b.level()
+    b.keys('trig')                                                   # Normal
+    b.signal('off')
+    b.scope.timebase(20 * US)
+    b.scope.wait(600)
+    before = b.info()
+    # Пары после тишины: тогда рисуется весь экран, это самый долгий кадр.
+    lost, gaps = [], range(100, 170, 5 if b.full else 10)
+    for ms in gaps:
+        b.scope.wait(1500)
+        was = b.info()['records']
+        b.signal(f'pulses 2000 {ms * 1000} 2 0 0')
+        b.scope.wait(100 + ms + 150)
+        if b.info()['records'] - was != 2:
+            lost.append(ms)
+    b.check(len(lost) <= 1, f'второй импульс через {gaps[0]}...{gaps[-1]} мс потерян {len(lost)} раз из {len(gaps)}' +
+            (f' ({", ".join(map(str, lost))} мс)' if lost else ''))
+    # Сразу после первого события рисуется только кривая, цифры ждут 250 мс.
+    b.scope.wait(1500)
+    lost = 0
+    for ms in (40, 45, 50, 60):
+        was = b.info()['records']
+        b.signal(f'pulses 2000 {ms * 1000} 2 0 0')
+        b.scope.wait(2000)
+        lost += b.info()['records'] - was != 2
+    b.check(lost <= 1, f'через 40...60 мс потерян {lost} раз из 4')
+    # Ровная серия не должна попадать на эти цифры.
+    was = b.info()['records']
+    b.signal('pulses 2000 270000 8 0 0')
+    b.scope.wait(100 + 8 * 270 + 300)
+    got = b.info()['records'] - was
+    b.check(got >= 7, f'каждые 270 мс: {got} из 8 (нужно 7)')
+    # Частые события: рисуются только строки луча. Прибор, который каждый раз рисует весь экран, ловит 14 из 60.
+    for ms, need in (40, 45), (10, 34):
+        was = b.info()['records']
+        b.signal(f'pulses 2000 {ms * 1000} 60 0 0')
+        b.scope.wait(100 + 60 * ms + 200)
+        got = b.info()['records'] - was
+        b.check(got >= need, f'каждые {ms} мс: {got} из 60 (нужно {need})')
+    i = b.info()
+    torn = sum(i[k] - before[k] for k in ('scan_gaps', 'late_stops', 'lost_records'))
+    b.check(torn == 0, f'сбоев захвата {torn}')
+
+
 # На приборе только то, чего нет в симуляторе: скорость процессора, остановка DMA, шум, вход. Рисование и расчёты там те же самые.
 # Остальное на приборе запускается по имени.
-DEVICE = [link, trigger, edges, holdoff, busy, pretrigger, kept, tape, peak, autoset, slope]
+DEVICE = [link, trigger, edges, holdoff, busy, pretrigger, kept, deadtime, tape, peak, autoset, slope]
 CHECKS = [*DEVICE, phosphor, average, reference]
 
 
