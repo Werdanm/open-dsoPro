@@ -1008,6 +1008,7 @@ static void earlyEventFillsTheScreen() {
         CHECK(r.triggered && trig >= 1500 && int64_t(r.length) - trig >= 1503);
     }
 }
+static bool says(App& app, const char* word);
 // Поиск не успевает за выборкой: 100% обещать нельзя, а записи должны остаться целыми.
 static void slowSearchIsAdmitted() {
     static App app;
@@ -1022,6 +1023,9 @@ static void slowSearchIsAdmitted() {
     app.press(KeyTrig); app.press(KeyTrig);
     runFor(app, 300);
     CHECK(app.running() && app.watchShown() > 40 && app.watchShown() < 100);
+    char eye[8];
+    std::snprintf(eye, sizeof eye, "\x08\x09 %d%%", app.watchShown());
+    CHECK(says(app, eye));                                      // глаз и доля
     CHECK(app.acquisition().stats().scanGaps > 0);
 }
 static void cpuCaptureMeasures() {
@@ -2098,7 +2102,6 @@ static void settingsBeforeWaiting() {
     }
     CHECK(written == 10);
 }
-static bool says(App& app, const char* word);
 // Пока прибор видит всё, на экране ничего не меняется: ни перед событием, ни после него. Цифры сменятся, когда станет тихо.
 static void quietWaitIsNotRedrawn() {
     static double at;
@@ -2113,7 +2116,7 @@ static void quietWaitIsNotRedrawn() {
     for (int n = 0; n < 3; ++n) {
         volts = n % 2 ? 2.8 : 3.3;                         // цифры каждый раз другие
         runFor(app, 2500);
-        CHECK(app.watchShown() == 100 && !says(app, "WATCHING"));
+        CHECK(app.watchShown() == 100 && !says(app, "\x08"));
         const uint32_t px = sim::fieldPixels, before = app.acquisition().stats().records;
         at = double(hal::now()) / hal::kCpuHz + 20e-6;
         double blind = 0, first = 0;                       // мс без поиска: за секунду и за первые 200 мс
@@ -4656,18 +4659,25 @@ static void aliasWarnsEarly() {
 }
 // Надписи поверх графика не накладываются друг на друга и не выходят за поле.
 static void textsDoNotOverlap() {
-    for (bool menu : {false, true}) for (bool cursors : {false, true}) for (int trace : {0, 4}) for (int kind : {0, 1, 2, 3, 4}) {   // 3, 4: быстрый сигнал пропал, а Normal ждёт слишком короткий импульс, 4 ещё и сообщение
+    for (bool menu : {false, true}) for (bool cursors : {false, true}) for (int trace : {0, 4}) for (int kind : {0, 1, 2, 3, 4, 5}) {
+        // 3, 4: быстрый сигнал пропал, а Normal ждёт слишком короткий импульс, 4 ещё и сообщение; 5: ждёт с пропусками, на экране глаз
         App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
         static double hz;
-        hz = kind == 1 || kind > 2 ? 1.0003e6 : 1e3;
+        const bool lost = kind == 3 || kind == 4;
+        hz = kind == 1 || lost ? 1.0003e6 : 1e3;
         sim::setSignal([](double t) { return std::fmod(t * hz, 1.0) < 0.5 ? 3.3 : 0.0; });
         levelTo(app, 1'600'000);
         for (const MenuItem m : {MenuItem::Period, MenuItem::Avg}) setItem(app, MenuPage::Measure, m, 1);
         if (trace) setItem(app, MenuPage::Display, MenuItem::Trace, trace);
-        toTimebase(app, kind == 1 || kind > 2 ? 14 : 11);
+        toTimebase(app, kind == 1 || lost ? 14 : kind == 5 ? 6 : 11);
         if (cursors) app.longPress(KeyOk);
         if (kind == 2) { sim::setSignal([](double) { return 0.0; }); app.press(KeyTrig); }
-        if (kind > 2) {
+        if (kind == 5) {
+            setItem(app, MenuPage::Root, MenuItem::Fast20, 1);
+            sim::setSignal([](double) { return 0.0; });
+            app.press(KeyTrig);
+        }
+        if (lost) {
             app.press(KeyTrig);
             runFor(app, 1500);
             sim::setSignal([](double) { return 0.0; });
@@ -4686,7 +4696,8 @@ static void textsDoNotOverlap() {
             CHECK(says(app, "6 values"));
         }
         const Scene& s = app.scene();
-        if (kind > 2) CHECK(says(app, "WIDTH"));
+        if (lost) CHECK(says(app, "WIDTH"));
+        if (kind == 5) CHECK(says(app, "\x08"));
         int rows = 0;
         for (int i = 0; i < s.texts; ++i) {
             const TextItem& a = s.text[i];

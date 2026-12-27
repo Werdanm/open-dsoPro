@@ -2150,7 +2150,8 @@ void App::layoutText() {
     // Карта яркости занимает большую часть памяти: отсюда и короткая запись.
     const char* const mode = mapOn_ ? tr("Persist", "Послесв"_ru) : !last_.length || last_.decim() <= 1 ? nullptr
                            : last_.store == Store::Peak ? "Peak" : "HD";
-    if (bad || (mode && !tight)) {
+    const bool head = bad || (mode && !tight);
+    if (head) {
         put(add(0, top, bad ? t.bad : t.muted, tight ? Font::Small : Font::Big), bad ? bad : mode);
         toRight();
     }
@@ -2173,9 +2174,9 @@ void App::layoutText() {
         items_[n - 1].x = int16_t(std::max(kFieldX + 2, kFieldX + (fieldEnd() - kFieldX - textW(s, Font::Medium)) / 2));
     }
     if (watchShown_ >= 0 && watchVisible(watchShown_)) {
-        char* const s = add(0, kFieldY + 43, t.bad, Font::Medium);
-        put(si(put(s, narrow ? tr("MISS! SEES ", "ПРОПУСКИ! ВИЖУ "_ru) : tr("CAN MISS! WATCHING ", "ПРОПУСКИ! ВИЖУ "_ru)), watchShown_, 0, ""), "%");
-        items_[n - 1].x = int16_t(std::max(kFieldX + 2, kFieldX + (fieldEnd() - kFieldX - textW(s, Font::Medium)) / 2));
+        const int above = frames + alias;                 // глаз и доля: первая свободная строка справа
+        put(si(put(add(0, top + (above || head ? above + 1 : 0) * kStep, t.bad, tight ? Font::Small : Font::Big), "\x08\x09 "), watchShown_, 0, ""), "%");
+        toRight();
     }
     // Событий нет, а импульсы идут: показываем их ширину, иначе не понять, что не так с условием.
     if (watchShown_ >= 0 && !toast_ && pulseNs_) {

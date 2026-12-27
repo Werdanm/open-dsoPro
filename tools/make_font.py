@@ -4,7 +4,7 @@
 import sys
 from PIL import Image, ImageDraw, ImageFont
 
-EXTRA = {5: "Δ", 6: "›", 7: "✓", 127: "µ"}      # 1..4 рисуем сами
+EXTRA = {5: "Δ", 6: "›", 7: "✓", 127: "µ"}      # 1..4, 8 и 9 рисуем сами
 RUS = 128                                        # дальше кириллица, тот же порядок в core/lang.hpp
 EXTRA |= {RUS + i: c for i, c in enumerate([chr(0x410 + i) for i in range(64)] + ['Ё', 'ё'])}
 COUNT = RUS + 66
@@ -26,12 +26,30 @@ def icon(code, w, h):
     return im.resize((w, h), Image.LANCZOS)
 
 
+def eye(code, w, h):
+    """Глаз шириной в две буквы: 8 левая половина, 9 правая."""
+    im = Image.new("L", (2 * w * S, h * S), 0)
+    d = ImageDraw.Draw(im)
+    cy, half, up, t = h * .48, w - 1, h * .29, 1.5          # центр, полуширина, полувысота, толщина линии
+    r = (half * half + up * up) / (2 * up)                  # веки: дуги двух окружностей через уголки глаза
+    lens = lambda x, y, rr: x * x + (abs(y) + r - up) ** 2 <= rr * rr
+    px = im.load()
+    for j in range(im.height):
+        for i in range(im.width):
+            x, y = (i + .5) / S - w, (j + .5) / S - cy
+            if lens(x, y, r) and not lens(x, y, r - t) or x * x + y * y <= (h * .13) ** 2:
+                px[i, j] = 255
+    return im.resize((2 * w, h), Image.LANCZOS).crop((0, 0, w, h) if code == 8 else (w, 0, 2 * w, h))
+
+
 def build(path, size, w, h, base):
     font = ImageFont.truetype(path, size)
     out = []
     for c in range(COUNT):
         if 1 <= c <= 4:
             im = icon(c, w, h)
+        elif c in (8, 9):
+            im = eye(c, w, h)
         else:
             im = Image.new("L", (w, h), 0)
             ch = EXTRA.get(c) or (chr(c) if 32 <= c < 127 else None)
