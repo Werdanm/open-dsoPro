@@ -223,8 +223,9 @@ static bool steady(const Record& r, const Measurement& m) {
 
 // Подъём засчитывается, если перед ним выборка попала в нижнюю четверть размаха. Синус там треть периода, поэтому при трёх
 // выборках на период часть подъёмов пропадает, и любой сигнал быстрее показывал бы одну и ту же частоту: треть частоты выборки.
+// А когда вершины видны через раз, выходит и меньше трети: предел такая частота проходит, поэтому считаем ещё и все спады.
 static bool tooFewToCount(const Measurement& m, uint32_t period) {
-    return m.periodic && m.freqMilliHz * 31 * period > hal::kCpuHz * 10'000ull;          // меньше 3,1 выборки
+    return m.periodic && (m.crowded || m.freqMilliHz * 31 * period > hal::kCpuHz * 10'000ull);         // меньше 3,1 выборки
 }
 
 // На медленной развёртке выборка редкая. Быстрый сигнал притворился бы медленным или постоянным, а при нескольких точках
@@ -333,6 +334,7 @@ void App::trueFrequency() {
     if (!peak && quick_.freqMilliHz * 4 * last_.period <= hal::kCpuHz * 1000ull) return;
     borrowed_ = true;
     meas_.periodic = quick_.periodic;
+    meas_.crowded = quick_.crowded;
     meas_.freqMilliHz = quick_.freqMilliHz;
     meas_.periodPs = quick_.periodPs;
     meas_.dutyPermille = quick_.dutyPermille;
@@ -521,6 +523,7 @@ void App::measureShown(uint64_t s, int64_t from, Acquisition* feed) {
     if (running_ || !meas_.periodic) {
         const Measurement all = measure(last_, 0, last_.length, feed);
         meas_.periodic = all.periodic;
+        meas_.crowded = all.crowded;
         meas_.freqMilliHz = all.freqMilliHz;
         meas_.periodPs = all.periodPs;
         meas_.dutyPermille = all.dutyPermille;

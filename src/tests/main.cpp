@@ -61,6 +61,7 @@ static void setAcquire(App& app, Acquire want) {
 static void toTimebase(App& app, int tb);
 static void runFor(App& app, double ms);
 static void levelTo(App& app, int64_t uv);
+static bool rateIs(App& app, double want, double tolerance = 0.01);
 static App& freshApp(const char* signal, bool cpu20 = false, uint32_t live = 0, uint32_t minPeriod = 12);
 // С окном кадры рисуются дольше, а доля наблюдения появляется, только когда оно исчезнет. Здесь это мешало бы.
 static App& withoutPopup(App& app) { const_cast<Settings&>(app.settings()).popup = false; return app; }
@@ -4453,6 +4454,26 @@ static void fastSquareIsNotRetaken() {
             CHECK(!late && !gaps && good >= 10);
         }
 }
+static void missedPeriodsAreNotCounted() {
+    // Вход скругляет фронты, и при двух-трёх выборках на период вершины видны не каждый раз: часть периодов не досчитывается.
+    // Счёт получается ниже предела, хотя сам сигнал выше: на приборе 6 МГц выглядели как 4,6.
+    static double hz;
+    for (int fast20 : {0, 1}) for (int tb : {0, 3, 5, 6}) for (double mhz : {2.0, 3.0, 4.0, 4.5, 5.1, 5.5, 6.0, 6.5, 7.0, 7.3}) {
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        sim::noiseCodes = 0.7;
+        hz = mhz * 0.99917e6;
+        sim::setSignal([](double t) { return 1.65 + 1.1 * std::sin(6.283185307 * hz * t); });
+        levelTo(app, 1'650'000);
+        if (fast20) setItem(app, MenuPage::Root, MenuItem::Fast20, 1);
+        toTimebase(app, tb);
+        runFor(app, 1500);
+        const Measurement& m = app.measurement();
+        const double per = 120e6 / hz / app.shown().period;
+        const bool right = m.periodic && rateIs(app, hz);
+        if (m.periodic ? !right : per > 3.2) std::printf("  20M %d tb %d %.1f MHz, %.2f samples: %s %.3f MHz\n", fast20, tb, mhz, per, m.periodic ? "shows" : "hidden", double(m.freqMilliHz) / 1e9);
+        CHECK(m.periodic ? right : per <= 3.2);
+    }
+}
 static void singleSurvivesBusyTail() {
     // Событие раньше полной предзаписи, а сразу за ним частые фронты: поиск замены отстаёт, но первое событие терять нельзя.
     static double period;
@@ -4719,7 +4740,7 @@ static void phosphorExplainsTheDepth() {
         }
     }
 }
-static bool rateIs(App& app, double want, double tolerance = 0.01) {
+static bool rateIs(App& app, double want, double tolerance) {
     const Measurement& m = app.measurement();
     const bool ok = m.periodic && std::fabs(double(m.freqMilliHz) / 1000 / want - 1) < tolerance;
     if (!ok) std::printf("    частота %.1f вместо %.1f Гц\n", m.periodic ? double(m.freqMilliHz) / 1000 : 0.0, want);
@@ -5361,7 +5382,7 @@ int main(int argc, char** argv) {
         {"narrowPulsesKeepTheirRate", narrowPulsesKeepTheirRate}, {"tapeForgetsTheOldSignal", tapeForgetsTheOldSignal}, {"fewPointsKeepTheRate", fewPointsKeepTheRate}, {"averageLeavesPeak", averageLeavesPeak}, {"idlePeakWarns", idlePeakWarns}, {"quickMeanTakesWholePeriods", quickMeanTakesWholePeriods}, {"hdAliasKeepsRms", hdAliasKeepsRms}, {"peakDutyIsMarked", peakDutyIsMarked},
         {"tapeKeepsTheEnvelope", tapeKeepsTheEnvelope}, {"autoShowsWhatItCannotTrigger", autoShowsWhatItCannotTrigger}, {"strongFilterLetsGo", strongFilterLetsGo},
         {"levelStaysAtTheEdge", levelStaysAtTheEdge}, {"holdoffKeepsTheOnlyEvent", holdoffKeepsTheOnlyEvent}, {"holdoffSurvivesBusySignal", holdoffSurvivesBusySignal},
-        {"busySignalNeverStopsNormal", busySignalNeverStopsNormal}, {"persistenceWatchesAllTheTime", persistenceWatchesAllTheTime}, {"fastSquareIsNotRetaken", fastSquareIsNotRetaken}, {"singleSurvivesBusyTail", singleSurvivesBusyTail}, {"watchedShareIsTrue", watchedShareIsTrue}, {"watchTextDoesNotBlink", watchTextDoesNotBlink}, {"secondPressDoesNotFreeze", secondPressDoesNotFreeze}, {"themeSparesTheCapture", themeSparesTheCapture}, {"holdoffIsNotSearched", holdoffIsNotSearched}, {"suddenEdgesSpareTheEvent", suddenEdgesSpareTheEvent},
+        {"busySignalNeverStopsNormal", busySignalNeverStopsNormal}, {"persistenceWatchesAllTheTime", persistenceWatchesAllTheTime}, {"fastSquareIsNotRetaken", fastSquareIsNotRetaken}, {"missedPeriodsAreNotCounted", missedPeriodsAreNotCounted}, {"singleSurvivesBusyTail", singleSurvivesBusyTail}, {"watchedShareIsTrue", watchedShareIsTrue}, {"watchTextDoesNotBlink", watchTextDoesNotBlink}, {"secondPressDoesNotFreeze", secondPressDoesNotFreeze}, {"themeSparesTheCapture", themeSparesTheCapture}, {"holdoffIsNotSearched", holdoffIsNotSearched}, {"suddenEdgesSpareTheEvent", suddenEdgesSpareTheEvent},
         {"aliasIsNotInvented", aliasIsNotInvented}, {"lastPulseFollows", lastPulseFollows},
         {"fastestTimebase", fastestTimebase}, {"afterglowIsSeparate", afterglowIsSeparate}, {"afterglowGradesTheEdges", afterglowGradesTheEdges},
         {"averagedDotsStayDots", averagedDotsStayDots}, {"messagesAreLarge", messagesAreLarge}, {"rareEventStaysInPlace", rareEventStaysInPlace},
