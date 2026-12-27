@@ -246,8 +246,9 @@ void App::lookFaster() {
         return;
     }
     const int swing = meas_.valid && !remeasure_ ? meas_.max - meas_.min : 0;
-    // 0,4 мс, 8 и 82 мс. Долгие только там, где экран длится от половины секунды и от двадцати.
-    constexpr uint32_t kLooks[] = {12, 240, 2400};
+    // 0,27 мс, 8 и 82 мс. Долгие только там, где экран длится от половины секунды и от двадцати.
+    // На 20 мс/дел помощь нужна уже с 8 кГц, и там первая длится 0,4 мс: иначе в неё не попало бы и трёх периодов.
+    const uint32_t kLooks[] = {tb_ < 15 ? hal::kFastDmaPeriod : 12u, 240, 2400};
     const int looks = tb_ >= 21 ? 3 : tb_ >= 16 ? 2 : 1;
     Look now = Look::Fine;
     Measurement found;
@@ -318,14 +319,15 @@ void App::trueFrequency() {
     const bool peak = last_.store == Store::Peak, hd = last_.store == Store::Hd;
     // Сигнал, кратный частоте выборки, всё время попадает в одно место волны. Такая ровная линия не значит, что его убрали,
     // если только лента уже не показала его полный размах: значит, кратен он не точно.
-    // Быстрая проверка знает частоту с точностью до выборки на 0,4 мс, это 1/4000, и ещё немного на разницу кварцев.
+    // Быстрая проверка знает частоту с точностью до выборки на 4 тысячи, это 1/4000, и ещё немного на разницу кварцев.
     const auto locked = [&] {
         const uint64_t rate = hal::kCpuHz * 1000ull / last_.period, over = quick_.freqMilliHz % rate;
         return std::min(over, rate - over) <= quick_.freqMilliHz / 2500;
     };
-    // На ленте сигнал с тех пор мог смениться. Peak сам видит, что волна стала медленной. Обычным выборкам частоту доверять нельзя,
+    // На ленте сигнал с тех пор мог смениться. Peak сам видит, что волна стала медленной. Вне ленты проверка была только что,
+    // и медленная волна в Peak это биения: на 5 МГц выходили сотни герц. Обычным выборкам частоту доверять нельзя,
     // наложение и даёт в них ложную, поэтому сравниваем размах. HD сглаживает быструю волну не меньше чем на треть.
-    const bool other = peak ? meas_.periodic || seen * 2 < was
+    const bool other = peak ? (tape() && meas_.periodic) || seen * 2 < was
                      : hd ? seen > was * 2 || (meas_.periodic && seen * 4 > was * 3) : seen > was * 2 || (seen * 2 < was && (swung_ || !locked()));
     swung_ |= tape() && seen * 2 >= was && last_.period == plan().period * plan().decim;   // прежняя запись не в счёт
     stale_ = tape() && other;

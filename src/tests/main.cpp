@@ -4559,14 +4559,15 @@ static void missedPeriodsAreCounted() {
     }
 }
 static void fastSignalIsNotKilohertz() {
-    // 2 мс/дел, запись редкая, частоту даёт быстрая проверка на 10 млн/с. У неё волны тоже терялись, сигнал казался рваным,
+    // 2 мс/дел, запись редкая, частоту даёт быстрая проверка на 15 млн/с. У неё волны тоже терялись, сигнал казался рваным,
     // и на экран попадали килогерцы наложения: синус 4 МГц выглядел как 3,3 кГц.
-    // Около 2,5 МГц не проверяем: это четверть частоты выборки, Peak видит там биения и верит им.
+    // А почти кратные частоте выборки дают в Peak ровные биения: 5 МГц плюс 60 миллионных выглядели как 300 Гц.
+    // Точно кратные сюда не входят: выборки стоят на месте, и частота честно пропадает через раз.
     static double hz;
     static int shape;
-    for (shape = 0; shape < 3; ++shape) for (double mhz : {1.9, 2.8, 3.0, 3.2, 3.6, 4.0, 4.4}) {
+    for (shape = 0; shape < 3; ++shape) for (double mhz : {1.9, 2.4, 2.50015, 2.6, 2.8, 3.2, 3.7501, 4.0, 4.4, 5.0001, 5.0003, 7.50045}) {
         App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
-        hz = mhz * 1.00137e6;
+        hz = mhz * 1e6;
         sim::setSignal([](double t) { return fastWave(shape, hz, t); });
         levelTo(app, 1'650'000);
         toTimebase(app, 12);
@@ -4575,7 +4576,7 @@ static void fastSignalIsNotKilohertz() {
         for (int k = 0; k < 5; ++k) {
             runFor(app, 300);
             const Measurement& m = app.measurement();
-            right &= m.periodic ? std::fabs(double(m.freqMilliHz) / 1000 / hz - 1) < 0.01 : mhz > 3.1;
+            right &= m.periodic ? std::fabs(double(m.freqMilliHz) / 1000 / hz - 1) < 0.01 : mhz > 4.8;
         }
         if (!right) std::printf("  shape %d, %.1f MHz: %.1f Hz\n", shape, mhz, app.measurement().periodic ? double(app.measurement().freqMilliHz) / 1000 : 0.0);
         CHECK(right);
@@ -4938,6 +4939,8 @@ static void textsDoNotOverlap() {
         }
         if (menu && kind != 4) app.press(KeyMenu);
         runFor(app, 3000);
+        // Ширина появляется, когда в запись попал импульс, это дело случая. Ждём её, иначе тест зависел бы от любого сдвига времени.
+        for (int k = 0; kind == 6 && k < 40 && !says(app, "\x03"); ++k) runFor(app, 100);
         if (kind == 4) {                                        // седьмой замер: прибор ответит сообщением
             setItem(app, MenuPage::Measure, MenuItem::Max, 1);
             if (menu) app.press(KeyMenu);
@@ -4981,13 +4984,13 @@ static void limitOfCountingIsAdmitted() {
         CHECK(app.timebase() == kFastest);
         CHECK(f < limit ? rateIs(app, f) : !app.measurement().periodic);
     }
-    for (double f : {2.9e6, 4.1e6}) {                          // то же у быстрой проверки перед медленной развёрткой: у неё 10 млн/с
+    for (double f : {2.9e6, 4.1e6, 5.3e6}) {                   // то же у быстрой проверки перед медленной развёрткой: у неё 15 млн/с
         App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
         hz = f;
         sim::setSignal([](double t) { return 1.5 * std::sin(6.283185307 * hz * t); });
         toTimebase(app, 14);
         runFor(app, 2000);
-        CHECK(f < 3.2e6 ? says(app, "ALIAS") && rateIs(app, f) : !app.measurement().periodic);   // выше ALIAS не обещан
+        CHECK(f < 4.8e6 ? says(app, "ALIAS") && rateIs(app, f) : !app.measurement().periodic);   // выше ALIAS не обещан
     }
 }
 // STOP, пока Single дописывает запись: пойманное событие остаётся на экране и в памяти.
