@@ -557,6 +557,7 @@ void App::rebuild() {
         if (avgShown_) average_.show(view_, set_.curve); else view_.build(last_, {s, trigX_, set_.curve});
         viewTb_ = tb_;
         viewTrigX_ = trigX_;
+        afterSilence_ &= running_;                        // после STOP откладывать незачем: measureLate снова пришла бы сюда, и так без конца
         lateText_ = afterSilence_ || !measureDue();       // цифры реже кадров
         // С картой яркости окно не спрятать, зато запись короткая: меряем сразу, а выводим в свой срок.
         if (lateText_ && (mapOn_ || afterSilence_) && mode_ == TrigMode::Normal) measureShown(s, from, nullptr);
@@ -633,6 +634,7 @@ void App::onRecord() {
     recLive_ = true;
     // Цифры меняют поле целиком, это 35 мс без поиска. Второе событие часто идёт сразу за первым, поэтому они подождут.
     // Но не в ровной серии: события раз в 270 мс попадали бы точно на отложенное рисование, и терялось бы каждое второе.
+    const bool waiting = afterSilence_ && lateText_;      // цифры прошлого события ещё не вывели
     afterSilence_ = fast_ && running_ && !stopping_ && auto_ == Auto::Off && mode_ == TrigMode::Normal && last_.triggered && !remeasure_ && !textDirty_ &&
                     meas_.valid && hal::now() - lastTrig_ > 1000 * kMs;
     if (last_.triggered) lastTrig_ = hal::now();
@@ -652,7 +654,16 @@ void App::onRecord() {
     else average_.clear();
     if (mapOn_ || average_.frames()) {                    // кадры копим чаще, чем рисуем
         const bool keep = stopping_ || (mode_ == TrigMode::Single && last_.triggered);
-        if (!keep && !dirty_ && !fieldDirty_ && !textDirty_ && !remeasure_ && hal::now() - lastFrame_ < kFrame) { restart(false); return; }
+        if (!keep && !dirty_ && !fieldDirty_ && !textDirty_ && !remeasure_ && hal::now() - lastFrame_ < kFrame) {
+            // На карте это событие уже есть, и выведем её вместе с отложенными цифрами: пусть они будут от него.
+            if (waiting && mapOn_ && last_.triggered) {
+                const uint64_t s = spp();
+                measureShown(s, last_.trigQ16 - int64_t(trigX_) * int64_t(s), nullptr);
+                afterSilence_ = true;
+            }
+            restart(false);
+            return;
+        }
         lastFrame_ = hal::now();
     }
     if (fresh) rebuild();
@@ -2155,9 +2166,10 @@ void App::layoutText() {
         put(add(0, top, bad ? t.bad : t.muted, tight ? Font::Small : Font::Big), bad ? bad : mode);
         toRight();
     }
-    // Под ALIAS уходит вторая строка. Если третью занимает ожидание, число кадров уступает ему место: предупреждение важнее.
+    // Справа друг под другом: вид записи, число кадров, ALIAS, глаз с долей, ширина импульса. Больше четырёх строк не помещается,
+    // поэтому рядом с ALIAS число кадров уступает место ожиданию: предупреждения важнее.
     const bool alias = running_ && verdict_ >= Look::Few && !stale_;
-    const bool frames = averaged() > 1 && !tight && !(alias && watchVisible(watchShown_));
+    const bool frames = averaged() > 1 && !tight && !(alias && (watchVisible(watchShown_) || pulseNs_));
     if (frames) {                       // сколько кадров уже накоплено
         char* e = si(put(add(0, top + kStep, t.muted), tr("Avg ", "Сред "_ru)), averaged(), 0, "");
         if (averaged() < kAverages[set_.average]) si(put(e, "/"), kAverages[set_.average], 0, "");
@@ -2173,16 +2185,15 @@ void App::layoutText() {
         si(put(s, narrow ? tr("MIN WIDTH ", "МИН. ШИРИНА "_ru) : tr("WIDTH TOO LOW! MIN ", "ШИРИНА МАЛА! МИН. "_ru)), minWidthNs_, -9, "s");
         items_[n - 1].x = int16_t(std::max(kFieldX + 2, kFieldX + (fieldEnd() - kFieldX - textW(s, Font::Medium)) / 2));
     }
+    int row = frames || alias ? 1 + frames + alias : head;    // первая свободная строка справа
     if (watchShown_ >= 0 && watchVisible(watchShown_)) {
-        const int above = frames + alias;                 // глаз и доля: первая свободная строка справа
-        put(si(put(add(0, top + (above || head ? above + 1 : 0) * kStep, t.bad, tight ? Font::Small : Font::Big), "\x08\x09 "), watchShown_, 0, ""), "%");
+        put(si(put(add(0, top + row++ * kStep, t.bad, tight ? Font::Small : Font::Big), "\x08\x09 "), watchShown_, 0, ""), "%");   // глаз и доля
         toRight();
     }
     // Событий нет, а импульсы идут: показываем их ширину, иначе не понять, что не так с условием.
     if (watchShown_ >= 0 && !toast_ && pulseNs_) {
-        char* const s = add(0, kFieldY + 64, t.trigger, Font::Medium);
-        si(put(s, narrow ? tr("PULSE ", "ИМПУЛЬС "_ru) : tr("LAST PULSE ", "ПОСЛ. ИМПУЛЬС "_ru)), pulseNs_, -9, "s");
-        items_[n - 1].x = int16_t(std::max(kFieldX + 2, kFieldX + (fieldEnd() - kFieldX - textW(s, Font::Medium)) / 2));
+        si(put(add(0, top + row * kStep, t.trigger, tight ? Font::Small : Font::Big), kTrigIcon[int(set_.type)]), pulseNs_, -9, "s");
+        toRight();
     }
     if (toast_) {
         for (int line = 0; line < (second ? 2 : 1); ++line) {

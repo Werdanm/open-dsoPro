@@ -1027,6 +1027,22 @@ static void slowSearchIsAdmitted() {
     std::snprintf(eye, sizeof eye, "\x08\x09 %d%%", app.watchShown());
     CHECK(says(app, eye));                                      // глаз и доля
     CHECK(app.acquisition().stats().scanGaps > 0);
+
+    // Доля упала посреди тихого ожидания: глаз появляется сам, без события и нажатия, и сам уходит.
+    App& quiet = withoutPopup(freshApp(nullptr, true, 8, 8));
+    sim::setSignal([](double) { return 0.0; });
+    levelTo(quiet, 1'600'000);
+    toTimebase(quiet, 6);
+    quiet.press(KeyTrig);
+    const auto drawn = [&] { return says(quiet, "\x08") && !quiet.drawing(); };
+    for (int n = 0; n < 2; ++n) {
+        runFor(quiet, 6000);
+        CHECK(quiet.watchShown() == 100 && !drawn());
+        sim::slower = 3;
+        runFor(quiet, 6000);
+        CHECK(quiet.watchShown() < 100 && drawn());
+        sim::slower = 1;
+    }
 }
 static void cpuCaptureMeasures() {
     App& app = freshApp("sine1m", true);
@@ -2148,6 +2164,71 @@ static void quietWaitIsNotRedrawn() {
         const uint32_t got = app.acquisition().stats().records - before;
         if (got != 10) std::printf("  every %.0f ms: %u of 10\n", ms, unsigned(got));
         CHECK(got >= 9);                                   // второе может прийтись на цифры первого
+    }
+}
+static void choose(App& app, int row);
+// Второе событие после тишины, потом STOP: отложенные цифры не должны крутить перерисовку по кругу, иначе меню и сохранение ждали бы вечно.
+static void stopAfterSilenceIsAlive() {
+    static double at;
+    for (int trace : {0, 1, 2, 3}) for (double wait : {15.0, 100.0, 3000.0}) {
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        at = 1e9;
+        sim::setSignal([](double t) { return t >= at && t < at + 20e-6 ? 3.3 : 0.0; });
+        if (trace) setItem(app, MenuPage::Display, MenuItem::Trace, trace);
+        levelTo(app, 1'600'000);
+        toTimebase(app, 6);
+        app.press(KeyTrig);
+        for (int n = 0; n < 2; ++n) {
+            runFor(app, 2500);
+            at = double(hal::now()) / hal::kCpuHz + 20e-6;
+        }
+        runFor(app, wait);
+        app.press(KeyRun);
+        runFor(app, 1000);
+        CHECK(!app.running() && app.measurement().valid);
+        CHECK(std::fabs(shownValue(app, "Vpp") - 3.3) < 0.25);
+        uint32_t px = sim::fieldPixels;
+        runFor(app, 500);
+        CHECK(!app.drawing() && sim::fieldPixels == px);       // всё нарисовано, и прибор успокоился
+        app.press(KeyMenu);
+        runFor(app, 300);
+        CHECK(!app.drawing() && sim::fieldPixels - px > 30'000);
+        app.press(KeyMenu);
+        runFor(app, 300);
+        px = sim::fieldPixels;
+        app.press(KeyLeft);                                    // растяжка; карту Persistence после STOP не растянуть
+        runFor(app, 500);
+        CHECK(!app.drawing() && (trace == 2 || sim::fieldPixels != px));
+        app.longPress(KeyProbe);
+        choose(app, 0);
+        for (int i = 0; i < 40 && files::nextNumber() == 1; ++i) runFor(app, 100);
+        CHECK(files::nextNumber() == 2);                       // файл записан
+    }
+}
+// Persistence чаще 60 мс не рисует, но накопленное событие будет на экране: цифры должны быть от последнего.
+static void persistenceMeasuresTheLast() {
+    static double at, gap, second;
+    for (double ms : {25.0, 35.0, 45.0, 55.0, 70.0}) {
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        gap = ms / 1000;
+        at = 1e9;
+        second = 2.0;
+        sim::setSignal([](double t) { return t >= at && t < at + 20e-6 ? 2.0 : t >= at + gap && t < at + gap + 20e-6 ? second : 0.0; });
+        setItem(app, MenuPage::Display, MenuItem::Trace, 2);
+        levelTo(app, 1'000'000);
+        toTimebase(app, 6);
+        app.press(KeyTrig);
+        for (int n = 0; n < 2; ++n) {
+            runFor(app, 2500);
+            second = n ? 3.2 : 2.0;
+            const uint32_t before = app.acquisition().stats().records;
+            at = double(hal::now()) / hal::kCpuHz + 20e-6;
+            runFor(app, 700);
+            if (!n) continue;
+            const double v = shownValue(app, "Vpp");
+            if (std::fabs(v - 3.2) >= 0.25) std::printf("  gap %.0f ms: Vpp %.2f\n", ms, v);
+            CHECK(app.acquisition().stats().records == before + 2 && std::fabs(v - 3.2) < 0.25);
+        }
     }
 }
 // Обычный кадр выводит малую часть поля.
@@ -4538,10 +4619,10 @@ static void lastPulseFollows() {
         app.press(KeyTrig);
         toTimebase(app, 2);
         runFor(app, 6000);
-        CHECK(app.watchShown() >= 0 && says(app, "LAST PULSE 300ns", "LAST PULSE 400ns"));
+        CHECK(app.watchShown() >= 0 && says(app, "\x04 300ns", "\x04 400ns"));
         width = 733e-9;
         runFor(app, 14'000);
-        CHECK(says(app, "LAST PULSE 700ns", "LAST PULSE 800ns"));
+        CHECK(says(app, "\x04 700ns", "\x04 800ns"));
     }
 }
 static void normalTapeKeepsSamples() {
@@ -4659,12 +4740,14 @@ static void aliasWarnsEarly() {
 }
 // Надписи поверх графика не накладываются друг на друга и не выходят за поле.
 static void textsDoNotOverlap() {
-    for (bool menu : {false, true}) for (bool cursors : {false, true}) for (int trace : {0, 4}) for (int kind : {0, 1, 2, 3, 4, 5}) {
-        // 3, 4: быстрый сигнал пропал, а Normal ждёт слишком короткий импульс, 4 ещё и сообщение; 5: ждёт с пропусками, на экране глаз
+    int widths = 0;
+    for (bool menu : {false, true}) for (bool cursors : {false, true}) for (int trace : {0, 4}) for (int kind : {0, 1, 2, 3, 4, 5, 6}) {
+        // 3, 4: быстрый сигнал пропал, а Normal ждёт слишком короткий импульс, 4 ещё и сообщение; 5: ждёт с пропусками, на экране глаз;
+        // 6: длинные импульсы кончились, остались частые короткие: глаз, ALIAS и ширина
         App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
         static double hz;
         const bool lost = kind == 3 || kind == 4;
-        hz = kind == 1 || lost ? 1.0003e6 : 1e3;
+        hz = kind == 1 || lost || kind == 6 ? 1.0003e6 : 1e3;
         sim::setSignal([](double t) { return std::fmod(t * hz, 1.0) < 0.5 ? 3.3 : 0.0; });
         levelTo(app, 1'600'000);
         for (const MenuItem m : {MenuItem::Period, MenuItem::Avg}) setItem(app, MenuPage::Measure, m, 1);
@@ -4676,6 +4759,19 @@ static void textsDoNotOverlap() {
             setItem(app, MenuPage::Root, MenuItem::Fast20, 1);
             sim::setSignal([](double) { return 0.0; });
             app.press(KeyTrig);
+        }
+        if (kind == 6) {
+            static double until;
+            until = 1e9;
+            sim::setSignal([](double t) { return (t < until && std::fmod(t, 2e-3) < 20e-6) || std::fmod(t * hz, 1.0) < 0.5 ? 3.3 : 0.0; });
+            app.press(KeyTrig);
+            Settings& set = const_cast<Settings&>(app.settings());
+            set.type = TrigType::PulseHigh;
+            set.cond = WidthCond::Longer;
+            set.width = 6;
+            setItem(app, MenuPage::Trigger, MenuItem::Holdoff, 1);
+            runFor(app, 2000);
+            until = 0;
         }
         if (lost) {
             app.press(KeyTrig);
@@ -4698,6 +4794,9 @@ static void textsDoNotOverlap() {
         const Scene& s = app.scene();
         if (lost) CHECK(says(app, "WIDTH"));
         if (kind == 5) CHECK(says(app, "\x08"));
+        if (kind == 6) CHECK(says(app, "\x08") && says(app, "ALIAS"));
+        widths += kind == 6 && says(app, "\x03");
+        for (int i = 0; i < s.texts; ++i) if (s.text[i].text[0] == 8) CHECK(s.text[i].y <= kFieldY + 43);   // ниже место ширины и сообщений
         int rows = 0;
         for (int i = 0; i < s.texts; ++i) {
             const TextItem& a = s.text[i];
@@ -4713,6 +4812,7 @@ static void textsDoNotOverlap() {
         }
         CHECK(rows >= 6);                                       // замеры внизу
     }
+    CHECK(widths);                                              // все строки справа хоть раз были вместе
 }
 // У предела счёта прибор показывает прочерк, а не треть частоты выборки. AUTO такие сигналы всё равно находит.
 static void limitOfCountingIsAdmitted() {
@@ -4922,7 +5022,7 @@ static void idleModeIsExplained() {
     toTimebase(wait, 2);
     runFor(wait, 4000);
     bool said = false;
-    for (int i = 0; i < wait.scene().texts; ++i) said |= std::strstr(wait.scene().text[i].text, "LAST PULSE 300ns") || std::strstr(wait.scene().text[i].text, "LAST PULSE 400ns");
+    for (int i = 0; i < wait.scene().texts; ++i) said |= std::strstr(wait.scene().text[i].text, "\x04 300ns") || std::strstr(wait.scene().text[i].text, "\x04 400ns");
     CHECK(wait.watchShown() >= 0 && said);
 }
 
@@ -5241,7 +5341,7 @@ int main(int argc, char** argv) {
         {"fastestTimebase", fastestTimebase}, {"afterglowIsSeparate", afterglowIsSeparate}, {"afterglowGradesTheEdges", afterglowGradesTheEdges},
         {"averagedDotsStayDots", averagedDotsStayDots}, {"messagesAreLarge", messagesAreLarge}, {"rareEventStaysInPlace", rareEventStaysInPlace},
         {"fadeTakesItsTime", fadeTakesItsTime}, {"unevenEventIsNotLost", unevenEventIsNotLost},
-        {"partialFrameIsWhole", partialFrameIsWhole}, {"closedMenuLeavesNothing", closedMenuLeavesNothing}, {"beamAloneIsCheap", beamAloneIsCheap}, {"quietWaitIsNotRedrawn", quietWaitIsNotRedrawn}, {"stillPartSeesEverything", stillPartSeesEverything}, {"settingsBeforeWaiting", settingsBeforeWaiting},
+        {"partialFrameIsWhole", partialFrameIsWhole}, {"closedMenuLeavesNothing", closedMenuLeavesNothing}, {"beamAloneIsCheap", beamAloneIsCheap}, {"quietWaitIsNotRedrawn", quietWaitIsNotRedrawn}, {"stopAfterSilenceIsAlive", stopAfterSilenceIsAlive}, {"persistenceMeasuresTheLast", persistenceMeasuresTheLast}, {"stillPartSeesEverything", stillPartSeesEverything}, {"settingsBeforeWaiting", settingsBeforeWaiting},
         {"randomKeysAreSafe", randomKeysAreSafe}};
     for (const T& t : tests) {
         if (argc > 1 && !std::strstr(argv[1], t.name)) continue;   // можно назвать нужные тесты

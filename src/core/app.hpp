@@ -309,7 +309,7 @@ private:
     enum class Look : uint8_t { Fine, Coarse, Few, Fake };   // точек на период: хватает, меньше 8, меньше 4 (уже ALIAS), меньше двух
     Look looked_ = Look::Fine, verdict_ = Look::Fine;   // последняя проверка и решение: меняем его после двух одинаковых
     uint32_t lookKey_ = ~0u;                // с какими настройками решали
-    int64_t pulseNs_ = 0;                   // LAST PULSE на экране, 0 = не показан
+    int64_t pulseNs_ = 0;                   // ширина последнего импульса на экране, 0 = не показана
 
     Auto auto_ = Auto::Off;
     int64_t autoPpUv_ = 0;
