@@ -4,8 +4,6 @@
 
 namespace dso {
 namespace {
-constexpr uint32_t kChunk = 512;
-constexpr uint32_t kPieceCost = 740;  // тактов на каждый кусок сверх просмотра, какой бы он ни был: посчитано по замерам на приборе
 constexpr uint32_t kGuard = 256;    // ближе к голове DMA не подпускаем
 
 // Точка Peak: младший байт минимум, старший максимум. Точка HD: среднее × 16.

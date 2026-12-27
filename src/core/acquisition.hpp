@@ -52,6 +52,9 @@ struct CaptureConfig {
 
 class Acquisition {
 public:
+    // Тактов на каждый кусок поиска сверх просмотра, какой бы он ни был: посчитано по замерам на приборе.
+    static constexpr uint32_t kPieceCost = 740, kChunk = 512;
+
     enum class State : uint8_t { Idle, Search, Tail, Done, Roll };
     struct Stats {
         uint32_t records = 0;
