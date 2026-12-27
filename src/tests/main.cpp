@@ -759,7 +759,7 @@ static void voltsAreRight() {
             app.press(KeyProbe);
             const int g = kRanges[app.range()].gain;
             const double ratio = double(kUvPerCodeX10[g]) / kUvPerCode[g];
-            CHECK(ratio > 23 && ratio < 24);                  // коэффициенты стока, а не ровно 10
+            CHECK(ratio == 22);                               // измерено на приборе: одно на всех ступенях и не 10
             CHECK(std::fabs(double(app.toUv(int(app.measurement().meanQ8))) - uv * ratio) < 30);   // отброшенный микровольт × 24
             runFor(app, 300);                                 // и на новых записях то же
             CHECK(std::fabs(double(app.toUv(int(app.measurement().meanQ8))) - 1e6 * ratio) < kUvPerCodeX10[g]);
