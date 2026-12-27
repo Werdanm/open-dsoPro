@@ -205,8 +205,10 @@ CaptureConfig App::captureConfig(const SamplePlan& plan) const {
 }
 
 // Ровно ли идут периоды. У шума и коротких пачек частота по первому и последнему фронту тоже есть, но она ничего не значит.
+// Меньше пяти выборок на период: гистерезис пропускал бы часть волн, как и в measure(), и ровный сигнал казался бы рваным.
 static bool steady(const Record& r, const Measurement& m) {
-    const int mid = (m.min + m.max) / 2, low = mid - (m.max - m.min) / 4;
+    const bool fast = m.freqMilliHz * 5 * r.period > hal::kCpuHz * 1000ull;
+    const int mid = (m.min + m.max) / 2, low = fast ? mid - 1 : mid - (m.max - m.min) / 4;
     bool armed = false;
     uint32_t first = 0, last = 0, least = ~0u, most = 0;
     for (uint32_t i = 0; i < r.length; ++i) {

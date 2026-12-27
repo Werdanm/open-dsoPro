@@ -4558,6 +4558,29 @@ static void missedPeriodsAreCounted() {
         }
     }
 }
+static void fastSignalIsNotKilohertz() {
+    // 2 мс/дел, запись редкая, частоту даёт быстрая проверка на 10 млн/с. У неё волны тоже терялись, сигнал казался рваным,
+    // и на экран попадали килогерцы наложения: синус 4 МГц выглядел как 3,3 кГц.
+    // Около 2,5 МГц не проверяем: это четверть частоты выборки, Peak видит там биения и верит им.
+    static double hz;
+    static int shape;
+    for (shape = 0; shape < 3; ++shape) for (double mhz : {1.9, 2.8, 3.0, 3.2, 3.6, 4.0, 4.4}) {
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        hz = mhz * 1.00137e6;
+        sim::setSignal([](double t) { return fastWave(shape, hz, t); });
+        levelTo(app, 1'650'000);
+        toTimebase(app, 12);
+        runFor(app, 1500);
+        bool right = true;
+        for (int k = 0; k < 5; ++k) {
+            runFor(app, 300);
+            const Measurement& m = app.measurement();
+            right &= m.periodic ? std::fabs(double(m.freqMilliHz) / 1000 / hz - 1) < 0.01 : mhz > 3.1;
+        }
+        if (!right) std::printf("  shape %d, %.1f MHz: %.1f Hz\n", shape, mhz, app.measurement().periodic ? double(app.measurement().freqMilliHz) / 1000 : 0.0);
+        CHECK(right);
+    }
+}
 static void singleSurvivesBusyTail() {
     // Событие раньше полной предзаписи, а сразу за ним частые фронты: поиск замены отстаёт, но первое событие терять нельзя.
     static double period;
@@ -5466,7 +5489,7 @@ int main(int argc, char** argv) {
         {"narrowPulsesKeepTheirRate", narrowPulsesKeepTheirRate}, {"tapeForgetsTheOldSignal", tapeForgetsTheOldSignal}, {"fewPointsKeepTheRate", fewPointsKeepTheRate}, {"averageLeavesPeak", averageLeavesPeak}, {"idlePeakWarns", idlePeakWarns}, {"quickMeanTakesWholePeriods", quickMeanTakesWholePeriods}, {"hdAliasKeepsRms", hdAliasKeepsRms}, {"peakDutyIsMarked", peakDutyIsMarked},
         {"tapeKeepsTheEnvelope", tapeKeepsTheEnvelope}, {"autoShowsWhatItCannotTrigger", autoShowsWhatItCannotTrigger}, {"strongFilterLetsGo", strongFilterLetsGo},
         {"levelStaysAtTheEdge", levelStaysAtTheEdge}, {"holdoffKeepsTheOnlyEvent", holdoffKeepsTheOnlyEvent}, {"holdoffSurvivesBusySignal", holdoffSurvivesBusySignal},
-        {"busySignalNeverStopsNormal", busySignalNeverStopsNormal}, {"persistenceWatchesAllTheTime", persistenceWatchesAllTheTime}, {"fastSquareIsNotRetaken", fastSquareIsNotRetaken}, {"missedPeriodsAreCounted", missedPeriodsAreCounted}, {"singleSurvivesBusyTail", singleSurvivesBusyTail}, {"watchedShareIsTrue", watchedShareIsTrue}, {"watchTextDoesNotBlink", watchTextDoesNotBlink}, {"secondPressDoesNotFreeze", secondPressDoesNotFreeze}, {"themeSparesTheCapture", themeSparesTheCapture}, {"holdoffIsNotSearched", holdoffIsNotSearched}, {"suddenEdgesSpareTheEvent", suddenEdgesSpareTheEvent},
+        {"busySignalNeverStopsNormal", busySignalNeverStopsNormal}, {"persistenceWatchesAllTheTime", persistenceWatchesAllTheTime}, {"fastSquareIsNotRetaken", fastSquareIsNotRetaken}, {"missedPeriodsAreCounted", missedPeriodsAreCounted}, {"fastSignalIsNotKilohertz", fastSignalIsNotKilohertz}, {"singleSurvivesBusyTail", singleSurvivesBusyTail}, {"watchedShareIsTrue", watchedShareIsTrue}, {"watchTextDoesNotBlink", watchTextDoesNotBlink}, {"secondPressDoesNotFreeze", secondPressDoesNotFreeze}, {"themeSparesTheCapture", themeSparesTheCapture}, {"holdoffIsNotSearched", holdoffIsNotSearched}, {"suddenEdgesSpareTheEvent", suddenEdgesSpareTheEvent},
         {"aliasIsNotInvented", aliasIsNotInvented}, {"lastPulseFollows", lastPulseFollows},
         {"fastestTimebase", fastestTimebase}, {"afterglowIsSeparate", afterglowIsSeparate}, {"afterglowGradesTheEdges", afterglowGradesTheEdges},
         {"averagedDotsStayDots", averagedDotsStayDots}, {"messagesAreLarge", messagesAreLarge}, {"rareEventStaysInPlace", rareEventStaysInPlace},
