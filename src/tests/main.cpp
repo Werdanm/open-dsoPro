@@ -4508,24 +4508,54 @@ static void fastSquareIsNotRetaken() {
             CHECK(!late && !gaps && good >= 10);
         }
 }
-static void missedPeriodsAreNotCounted() {
-    // Вход скругляет фронты, и при двух-трёх выборках на период вершины видны не каждый раз: часть периодов не досчитывается.
-    // Счёт получается ниже предела, хотя сам сигнал выше: на приборе 6 МГц выглядели как 4,6.
+// Одна волна размахом 2,8 В: синус, треугольник или меандр с фронтами 70 нс, какие даёт щуп X1.
+static double fastWave(int shape, double hz, double t) {
+    const double u = t * hz - std::floor(t * hz);
+    if (shape == 0) return 1.65 + 1.4 * std::sin(6.283185307 * u);
+    if (shape == 1) return 0.25 + 2.8 * (u < 0.5 ? 2 * u : 2 - 2 * u);
+    const double tau = 32e-9 * hz, a = std::exp(-0.5 / tau), low = a / (1 + a);
+    return 0.25 + 2.8 * (u < 0.5 ? 1 - (1 - low) * std::exp(-u / tau) : (1 - low) * std::exp(-(u - 0.5) / tau));
+}
+static void missedPeriodsAreCounted() {
+    // При трёх-четырёх выборках на период в нижнюю четверть размаха попадает не каждая волна. Подъёмы считались через раз:
+    // на приборе меандр 6 МГц выглядел как 4,6, а 4,5 как 4,4.
     static double hz;
-    for (int fast20 : {0, 1}) for (int tb : {0, 3, 5, 6}) for (double mhz : {2.0, 3.0, 4.0, 4.5, 5.1, 5.5, 6.0, 6.5, 7.0, 7.3}) {
+    static int shape;
+    for (int fast20 : {0, 1}) for (shape = 0; shape < 3; ++shape) {
         App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
-        sim::noiseCodes = 0.7;
-        hz = mhz * 0.99917e6;
-        sim::setSignal([](double t) { return 1.65 + 1.1 * std::sin(6.283185307 * hz * t); });
+        sim::noiseCodes = 1;
+        hz = 1e6;
+        sim::setSignal([](double t) { return fastWave(shape, hz, t); });
         levelTo(app, 1'650'000);
         if (fast20) setItem(app, MenuPage::Root, MenuItem::Fast20, 1);
+        for (int tb : {3, 5}) for (double mhz : {2.0, 3.3, 3.9, 4.3, 4.7, 5.2, 5.8, 6.3, 6.9, 7.3}) {
+            toTimebase(app, tb);
+            hz = mhz * 1.00137e6;
+            runFor(app, 700);
+            const Measurement& m = app.measurement();
+            const double per = 120e6 / hz / app.shown().period;
+            const bool right = m.periodic && rateIs(app, hz, 0.002) && std::abs(m.dutyPermille - 500) < 60;
+            if (m.periodic ? !right : per > 3.13) std::printf("  20M %d shape %d tb %d %.1f MHz, %.2f samples: %s %.3f MHz, duty %d\n", fast20, shape, tb, mhz, per, m.periodic ? "shows" : "hidden", double(m.freqMilliHz) / 1e9, m.dutyPermille);
+            CHECK(m.periodic ? right : per <= 3.13);
+        }
+    }
+    // После STOP на экране десяток выборок. Сдвиг картинки не должен прятать частоту.
+    for (int tb : {kFastest, 0}) for (double mhz : {4.42, 4.6, 4.75}) {
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        shape = 0;
+        hz = mhz * 1e6;
+        sim::setSignal([](double t) { return fastWave(shape, hz, t); });
+        levelTo(app, 1'650'000);
         toTimebase(app, tb);
-        runFor(app, 1500);
-        const Measurement& m = app.measurement();
-        const double per = 120e6 / hz / app.shown().period;
-        const bool right = m.periodic && rateIs(app, hz);
-        if (m.periodic ? !right : per > 3.2) std::printf("  20M %d tb %d %.1f MHz, %.2f samples: %s %.3f MHz\n", fast20, tb, mhz, per, m.periodic ? "shows" : "hidden", double(m.freqMilliHz) / 1e9);
-        CHECK(m.periodic ? right : per <= 3.2);
+        runFor(app, 600);
+        app.press(KeyRun);
+        settle(app);
+        app.press(KeyOk);
+        for (int k = 0; k < 24; ++k) {
+            app.press(KeyLeft);
+            settle(app);
+            CHECK(app.measurement().periodic && std::fabs(double(app.measurement().freqMilliHz) / 1000 / hz - 1) < 0.03);
+        }
     }
 }
 static void singleSurvivesBusyTail() {
@@ -5436,7 +5466,7 @@ int main(int argc, char** argv) {
         {"narrowPulsesKeepTheirRate", narrowPulsesKeepTheirRate}, {"tapeForgetsTheOldSignal", tapeForgetsTheOldSignal}, {"fewPointsKeepTheRate", fewPointsKeepTheRate}, {"averageLeavesPeak", averageLeavesPeak}, {"idlePeakWarns", idlePeakWarns}, {"quickMeanTakesWholePeriods", quickMeanTakesWholePeriods}, {"hdAliasKeepsRms", hdAliasKeepsRms}, {"peakDutyIsMarked", peakDutyIsMarked},
         {"tapeKeepsTheEnvelope", tapeKeepsTheEnvelope}, {"autoShowsWhatItCannotTrigger", autoShowsWhatItCannotTrigger}, {"strongFilterLetsGo", strongFilterLetsGo},
         {"levelStaysAtTheEdge", levelStaysAtTheEdge}, {"holdoffKeepsTheOnlyEvent", holdoffKeepsTheOnlyEvent}, {"holdoffSurvivesBusySignal", holdoffSurvivesBusySignal},
-        {"busySignalNeverStopsNormal", busySignalNeverStopsNormal}, {"persistenceWatchesAllTheTime", persistenceWatchesAllTheTime}, {"fastSquareIsNotRetaken", fastSquareIsNotRetaken}, {"missedPeriodsAreNotCounted", missedPeriodsAreNotCounted}, {"singleSurvivesBusyTail", singleSurvivesBusyTail}, {"watchedShareIsTrue", watchedShareIsTrue}, {"watchTextDoesNotBlink", watchTextDoesNotBlink}, {"secondPressDoesNotFreeze", secondPressDoesNotFreeze}, {"themeSparesTheCapture", themeSparesTheCapture}, {"holdoffIsNotSearched", holdoffIsNotSearched}, {"suddenEdgesSpareTheEvent", suddenEdgesSpareTheEvent},
+        {"busySignalNeverStopsNormal", busySignalNeverStopsNormal}, {"persistenceWatchesAllTheTime", persistenceWatchesAllTheTime}, {"fastSquareIsNotRetaken", fastSquareIsNotRetaken}, {"missedPeriodsAreCounted", missedPeriodsAreCounted}, {"singleSurvivesBusyTail", singleSurvivesBusyTail}, {"watchedShareIsTrue", watchedShareIsTrue}, {"watchTextDoesNotBlink", watchTextDoesNotBlink}, {"secondPressDoesNotFreeze", secondPressDoesNotFreeze}, {"themeSparesTheCapture", themeSparesTheCapture}, {"holdoffIsNotSearched", holdoffIsNotSearched}, {"suddenEdgesSpareTheEvent", suddenEdgesSpareTheEvent},
         {"aliasIsNotInvented", aliasIsNotInvented}, {"lastPulseFollows", lastPulseFollows},
         {"fastestTimebase", fastestTimebase}, {"afterglowIsSeparate", afterglowIsSeparate}, {"afterglowGradesTheEdges", afterglowGradesTheEdges},
         {"averagedDotsStayDots", averagedDotsStayDots}, {"messagesAreLarge", messagesAreLarge}, {"rareEventStaysInPlace", rareEventStaysInPlace},

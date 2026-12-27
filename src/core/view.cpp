@@ -160,9 +160,14 @@ Measurement measure(const Record& r, int64_t from, int64_t to, Acquisition* feed
     if (!frequency || hi - lo < 8 * 16 || r.lost) return m;
 
     // Частота: от первого до последнего подъёма через середину, с гистерезисом 1/4 размаха.
+    // Подъём засчитан, только если выборка попала в нижнюю четверть. Треугольник там четверть периода, поэтому при четырёх выборках
+    // на период и меньше часть подъёмов пропадает. Спад без гистерезиса не пропадёт, пока в каждую половину периода попадает выборка.
+    // Шум даёт лишние спады, только когда у середины несколько выборок подряд, поэтому спадам верим, где на период их меньше пяти.
     const int mid = (lo + hi) / 2, low = mid - (hi - lo) / 4;
     bool armed = false;
-    uint32_t edges = 0, falls = 0;                        // falls: все спады через середину, без гистерезиса
+    uint32_t edges = 0;
+    struct Plain { uint32_t falls = 0; int64_t highQ8 = 0; } plain, atFirst, atLast;   // без гистерезиса: спады и время выше середины
+    int64_t plainUpQ8 = 0;
     int64_t firstQ8 = 0, lastQ8 = 0, upQ8 = 0, downQ8 = 0, highQ8 = 0, highAtLast = 0;
     bool high = false;
     int prev = r.q4(i0);
@@ -182,11 +187,18 @@ Measurement measure(const Record& r, int64_t from, int64_t to, Acquisition* feed
         }
         const int c = r.q4(i);
         if (c <= low) armed = true;
-        if (prev >= mid && c < mid) { ++falls; downQ8 = (int64_t(i - 1) << 8) + ((prev - mid) << 8) / (prev - c); }
+        if (prev >= mid && c < mid) {
+            downQ8 = (int64_t(i - 1) << 8) + ((prev - mid) << 8) / (prev - c);
+            ++plain.falls;
+            plain.highQ8 += downQ8 - plainUpQ8;
+        } else if (prev < mid && c >= mid) {
+            plainUpQ8 = (int64_t(i - 1) << 8) + ((mid - prev) << 8) / (c - prev);
+        }
         if (armed && c >= mid) {
             armed = false;
             const int64_t t = (int64_t(i - 1) << 8) + (c > prev ? ((mid - prev) << 8) / (c - prev) : 0);
-            if (edges++ == 0) firstQ8 = t;
+            atLast = plain;
+            if (edges++ == 0) { firstQ8 = t; atFirst = plain; }
             lastQ8 = upQ8 = t;
             highAtLast = highQ8;
             high = true;
@@ -207,7 +219,11 @@ Measurement measure(const Record& r, int64_t from, int64_t to, Acquisition* feed
     if (edges >= 2 && lastQ8 > firstQ8 && wide * 4 < n) {
         const uint64_t span = uint64_t(lastQ8 - firstQ8);
         m.periodic = true;
-        m.crowded = falls * 31 > n * 10;
+        const uint32_t falls = atLast.falls - atFirst.falls;
+        if (falls > edges - 1 && uint64_t(falls) * 5 * 256 > span) {
+            edges = falls + 1;
+            highAtLast = atLast.highQ8 - atFirst.highQ8;
+        }
         const uint64_t cyc = span * r.period;             // Q8
         const uint64_t num = uint64_t(edges - 1) * hal::kCpuHz * 256;
         m.freqMilliHz = num / cyc * 1000 + num % cyc * 1000 / cyc;
