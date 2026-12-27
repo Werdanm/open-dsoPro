@@ -76,6 +76,8 @@ public:
     int averaged() const { return avgShown_ ? average_.frames() : 0; }   // кадров в кривой на экране
     const Reference& reference() const { return ref_; }
     int battery() const { return battery_; }
+    uint32_t drawStops() const { return drawStops_; }
+    uint32_t longestFrameMs() const { return longestMs_; }
     bool charging() const { return charging_; }
     int watchShown() const { return watchShown_; }
     static constexpr int kBlind = -2;       // вместо доли: импульсный триггер сработать не может
@@ -265,6 +267,8 @@ private:
     bool drawsLive_ = false;                // этот захват терпит рисование понемногу
     uint32_t drawLive_ = 0;
     uint64_t liveFrom_ = 0;                 // с какого времени рисуем, не прерывая поиск
+    uint64_t keyAt_ = 0, frameFrom_ = 0;     // последнее нажатие, начало этого кадра
+    uint32_t drawStops_ = 0, longestMs_ = 0;     // для отчёта: прерываний поиска ради экрана, самый долгий кадр после нажатия
     int drawX_ = 320;
     int end_ = 320;                         // до какого столбца рассчитан этот кадр
     Painted painted_;                       // где на экране луч
@@ -281,6 +285,7 @@ private:
     int battery_ = kNoBattery;              // проценты
     int batteryQ4_ = 0;                     // средний код АЦП × 16, 0 = ещё не меряли
     bool batteryOld_ = false;               // давно не меряли: число на экране серое
+    bool batteryAsk_ = false;               // зарядку отключили, замера ещё не было
     bool charging_ = false;
     uint8_t plugTicks_ = 0;                 // сколько опросов подряд разъём говорит другое
     Pop pop_ = Pop::None;                   // о чём окно; само значение берём при рисовании

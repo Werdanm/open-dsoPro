@@ -28,6 +28,9 @@ struct Settings {
     uint8_t persist = 4;                    // номер в kFadeMs
     Acquire acquire = Acquire::Auto;
     bool aliasCheck = true;                 // перед захватом смотреть, не быстрее ли сигнал, чем выборка
+    // В Normal и Single искать следующее событие, пока рисуется прошлое. Нужно ради двух событий подряд после тишины,
+    // а частые сигналы и редкие одиночные без этого рисуются быстрее, поэтому обычно выключено.
+    bool liveSearch = false;
     Grid grid = Grid::Full;
     Curve curve = Curve::Splines;
 };
@@ -51,7 +54,7 @@ enum class MenuItem : uint8_t {
     OpenMeasure, OpenTrigger, OpenDisplay, OpenSystem, OpenFiles, OpenSave,
     Freq, Period, Duty, Vpp, Rms, Avg, Max, Min, Rate,
     Acquire, Fast20, AliasCheck,
-    Mode, Type, Condition, Width, Noise, Holdoff, Pretrigger,
+    Mode, Type, Condition, Width, Noise, Holdoff, Pretrigger, LiveSearch,
     Curve, Trace, Persist, Theme, Grid, Reference, Popup,
     Language, Zero, Volts, Defaults, SelfTest, Version,
     AFile, NoFiles, OpenFile, DeleteFile,

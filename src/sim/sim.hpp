@@ -18,6 +18,7 @@ void setSignal(std::function<double(double)> f);
 
 void reset();                       // время, буфер, вход в исходное состояние
 void advance(uint64_t cycles);
+extern double slowerSearch;               // то же для поиска триггера, 0 = как slower
 extern double noiseCodes;           // шум, среднеквадратичный, в кодах АЦП
 extern double slower;                     // во сколько раз расчёты и рисование дольше обычных: на приборе часть цен выше, чем здесь
 extern double offsetCodes;          // сдвиг нуля входа, коды АЦП

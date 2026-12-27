@@ -62,6 +62,8 @@ static void toTimebase(App& app, int tb);
 static void runFor(App& app, double ms);
 static void levelTo(App& app, int64_t uv);
 static App& freshApp(const char* signal, bool cpu20 = false, uint32_t live = 0, uint32_t minPeriod = 12);
+// Рисование, не прерывая поиск: сначала выключено.
+static App& withLiveSearch(App& app) { const_cast<Settings&>(app.settings()).liveSearch = true; return app; }
 // С окном кадры рисуются дольше, а доля наблюдения появляется, только когда оно исчезнет. Здесь это мешало бы.
 static App& withoutPopup(App& app) { const_cast<Settings&>(app.settings()).popup = false; return app; }
 static void adcBits() {
@@ -1974,7 +1976,7 @@ static void partialFrameIsWhole() {
     uint32_t x = 777;
     auto rnd = [&] { x ^= x << 13; x ^= x >> 17; x ^= x << 5; return x; };
     for (const char* signal : {"sine", "square", "noisy"}) for (int trace = 0; trace < 4; ++trace) {
-        App& app = freshApp(signal, true, 8, 8);
+        App& app = withLiveSearch(freshApp(signal, true, 8, 8));
         if (trace) setItem(app, MenuPage::Display, MenuItem::Trace, trace);
         if (trace == 0) setItem(app, MenuPage::Display, MenuItem::Reference, 1);
         int frames = 0, parts = 0;
@@ -2012,7 +2014,7 @@ static void partialFrameIsWhole() {
 static void closedMenuLeavesNothing() {
     int middle = 0;
     for (int i = 0; i < 40; ++i) {
-        App& app = withoutPopup(freshApp("sine", true, 8, 8));
+        App& app = withoutPopup(withLiveSearch(freshApp("sine", true, 8, 8)));
         toTimebase(app, 6);
         app.press(KeyMenu);
         runFor(app, 300 + i * 0.37);
@@ -2030,7 +2032,7 @@ static void redrawDoesNotBlind() {
     for (int tb : {3, 7, 11}) for (uint32_t least : {8u, 12u}) {
         int missed = 0, during = 0;
         for (int d = 0; d < 30; ++d) {
-            App& app = freshApp("square", true, least, least);
+            App& app = withLiveSearch(freshApp("square", true, least, least));
             levelTo(app, 1'600'000);
             app.press(KeyTrig);
             at = 1e9;
@@ -2048,6 +2050,93 @@ static void redrawDoesNotBlind() {
         std::printf("  tb %d, period %u: %d of 30 while drawing, %d missed\n", tb, least, during, missed);
         CHECK(during > 3 && missed == 0);
     }
+}
+// Цены подобраны по прибору: на 15 млн/с кадр рисуется долго, и ради него нельзя прерывать поиск. Прерванный теряет второе событие.
+static void slowFrameKeepsSecondEvent() {
+    static double first, second;
+    int lost = 0;
+    uint32_t stops = 0;
+    double longest = 0;
+    for (int n = 0; n < 24; ++n) {
+        App& app = withoutPopup(withLiveSearch(freshApp("square", true, 8, 8)));
+        levelTo(app, 1'600'000);
+        toTimebase(app, 6);
+        app.press(KeyTrig);
+        first = second = 1e9;
+        sim::setSignal([](double t) { return (t >= first && t < first + 2e-6) || (t >= second && t < second + 2e-6) ? 3.3 : 0.0; });
+        sim::slower = 1.9;
+        sim::slowerSearch = 1.15;
+        runFor(app, 2000 + n * 3.3);
+        const uint32_t before = app.acquisition().stats().records, was = app.drawStops();
+        first = double(hal::now()) / hal::kCpuHz + 20e-6;
+        second = first + (90 + n * 4) / 1000.0;
+        const uint64_t from = hal::now();
+        while (app.acquisition().stats().records == before && hal::now() - from < 50ull * 120'000) app.tick();
+        while (app.drawing() && hal::now() - from < 60ull * 120'000) app.tick();
+        runFor(app, 700);
+        lost += app.acquisition().stats().records - before != 2;
+        stops += app.drawStops() - was;
+        longest = std::max(longest, double(app.longestFrameMs()));
+        CHECK(app.acquisition().stats().lateStops == 0);
+    }
+    std::printf("  lost %d of 24, search stopped %u times, longest frame %.0f ms\n", lost, stops, longest);
+    CHECK(lost == 0 && stops == 0);
+    CHECK(longest > 200);                                  // цены и правда такие, при которых кадр долгий
+}
+// Настройка меняет кадр на поиск: без него редкое событие видно сразу, но второе вскоре за ним пропадает. Переживает выключение.
+static void liveSearchCanBeOff() {
+    static double first;
+    for (bool on : {true, false}) {
+        App& app = withoutPopup(freshApp("square", true, 8, 8));
+        levelTo(app, 1'600'000);
+        toTimebase(app, 6);
+        app.press(KeyTrig);
+        first = 1e9;
+        sim::setSignal([](double t) { return (t >= first && t < first + 2e-6) || (t >= first + 0.025 && t < first + 0.025 + 2e-6) ? 3.3 : 0.0; });
+        runFor(app, 1500);
+        if (on) setItem(app, MenuPage::Trigger, MenuItem::LiveSearch, 1);   // захват уже идёт
+        CHECK(app.settings().liveSearch == on);
+        sim::slower = 1.9;
+        sim::slowerSearch = 1.15;
+        runFor(app, 2500);
+        const uint32_t before = app.acquisition().stats().records, stops = app.drawStops();
+        first = double(hal::now()) / hal::kCpuHz + 20e-6;
+        const uint64_t from = hal::now();
+        while (app.acquisition().stats().records == before && hal::now() - from < 50ull * 120'000) app.tick();
+        while (app.drawing() && hal::now() - from < 1000ull * 120'000) app.tick();
+        const double ms = double(hal::now() - from) / 120'000;
+        runFor(app, 300);
+        const uint32_t caught = app.acquisition().stats().records - before;
+        std::printf("  live search %d: caught %u of 2, shown in %.0f ms\n", on, caught, ms);
+        CHECK(caught == (on ? 2 : 1));
+        if (!on) CHECK(ms < 100 && app.drawStops() == stops);   // это обычный порядок, а не вынужденная остановка
+        sim::slower = 1;
+        sim::slowerSearch = 0;
+        runFor(app, 3000);
+        reboot(app);
+        CHECK(app.settings().liveSearch == on);
+    }
+}
+// Зарядку отключили, а событий нет: значок не должен остаться пустым до следующего.
+static void unpluggedIsMeasuredWhileWaiting() {
+    App& app = withLiveSearch(freshApp("dc", true, 8, 8));
+    sim::charging = true;
+    toTimebase(app, 6);
+    app.press(KeyTrig);
+    runFor(app, 4000);
+    CHECK(app.charging() && app.battery() == kNoBattery);
+    sim::charging = false;
+    const int reads = sim::batteryReads;
+    runFor(app, 4000);
+    CHECK(!app.charging() && app.battery() == batteryPercent(2322));
+    CHECK(sim::batteryReads == reads + 1 && sim::batteryBadReads == 0);
+    sim::charging = true;                                  // замер не удался: повторять его и терять события незачем
+    runFor(app, 4000);
+    sim::charging = false;
+    sim::batteryCode = 0;
+    runFor(app, 15'000);
+    CHECK(sim::batteryReads == reads + 2);
+    CHECK(app.acquisition().state() == Acquisition::State::Search);
 }
 // Отпечаток меняется от каждого поля, которое видно вне луча. Случайные нажатия меняют их вместе и пропуск одного скрыли бы.
 static void stillPartSeesEverything() {
@@ -2112,7 +2201,7 @@ static void stillPartSeesEverything() {
 static void shortTailDrawsAtOnce() {
     static double at;
     for (int glow : {0, 1}) {
-        App& app = withoutPopup(freshApp("square", true, 8, 8));
+        App& app = withoutPopup(withLiveSearch(freshApp("square", true, 8, 8)));
         levelTo(app, 1'600'000);
         if (!glow) const_cast<Settings&>(app.settings()).pretrigger = 7;
         setItem(app, MenuPage::Display, MenuItem::Trace, glow ? 2 : 0);
@@ -2133,7 +2222,7 @@ static void shortTailDrawsAtOnce() {
 static void stopKeepsShownFrame() {
     int kept = 0;
     for (int i = 0; i < 30; ++i) {
-        App& app = withoutPopup(freshApp("sine", true, 8, 8));
+        App& app = withoutPopup(withLiveSearch(freshApp("sine", true, 8, 8)));
         toTimebase(app, i % 2 ? 6 : 8);
         runFor(app, 700 + i * 1.37);
         const uint32_t before = app.acquisition().stats().records;
@@ -2148,15 +2237,15 @@ static void stopKeepsShownFrame() {
 static void settingsBeforeWaiting() {
     int written = 0;
     for (int i = 0; i < 10; ++i) {
-        App& app = withoutPopup(freshApp("dc", true, 8, 8));
+        App& app = withoutPopup(withLiveSearch(freshApp("dc", true, 8, 8)));
         setItem(app, MenuPage::Root, MenuItem::Fast20, 1);
         toTimebase(app, 6);
         runFor(app, 3000);
-        const uint32_t before = sim::setPrograms;
+        const int before = sim::setPrograms;
         app.press(KeyTrig);
         sim::advance(uint64_t(i % 2));
         for (int n = 0; n < 200000 && (app.drawing() || app.acquisition().state() != Acquisition::State::Search); ++n) app.tick();
-        written += int(sim::setPrograms) > before;
+        written += sim::setPrograms > before;
     }
     CHECK(written == 10);
 }
@@ -2164,7 +2253,7 @@ static void settingsBeforeWaiting() {
 static void busySearchStillDraws() {
     static double hz;
     for (double f : {0.0, 500e3, 2e6}) for (int right : {0, 1}) {
-        App& app = withoutPopup(freshApp("square", true, 8, 8));
+        App& app = withoutPopup(withLiveSearch(freshApp("square", true, 8, 8)));
         levelTo(app, 1'600'000);
         toTimebase(app, 6);
         if (right) {                                       // к правому краю
@@ -5033,7 +5122,7 @@ int main(int argc, char** argv) {
         {"fastestTimebase", fastestTimebase}, {"afterglowIsSeparate", afterglowIsSeparate}, {"afterglowGradesTheEdges", afterglowGradesTheEdges},
         {"averagedDotsStayDots", averagedDotsStayDots}, {"messagesAreLarge", messagesAreLarge}, {"rareEventStaysInPlace", rareEventStaysInPlace},
         {"fadeTakesItsTime", fadeTakesItsTime}, {"unevenEventIsNotLost", unevenEventIsNotLost},
-        {"partialFrameIsWhole", partialFrameIsWhole}, {"closedMenuLeavesNothing", closedMenuLeavesNothing}, {"redrawDoesNotBlind", redrawDoesNotBlind}, {"busySearchStillDraws", busySearchStillDraws}, {"stillPartSeesEverything", stillPartSeesEverything}, {"shortTailDrawsAtOnce", shortTailDrawsAtOnce}, {"stopKeepsShownFrame", stopKeepsShownFrame}, {"settingsBeforeWaiting", settingsBeforeWaiting}, {"beamAloneIsCheap", beamAloneIsCheap},
+        {"partialFrameIsWhole", partialFrameIsWhole}, {"closedMenuLeavesNothing", closedMenuLeavesNothing}, {"redrawDoesNotBlind", redrawDoesNotBlind}, {"busySearchStillDraws", busySearchStillDraws}, {"slowFrameKeepsSecondEvent", slowFrameKeepsSecondEvent}, {"liveSearchCanBeOff", liveSearchCanBeOff}, {"unpluggedIsMeasuredWhileWaiting", unpluggedIsMeasuredWhileWaiting}, {"stillPartSeesEverything", stillPartSeesEverything}, {"shortTailDrawsAtOnce", shortTailDrawsAtOnce}, {"stopKeepsShownFrame", stopKeepsShownFrame}, {"settingsBeforeWaiting", settingsBeforeWaiting}, {"beamAloneIsCheap", beamAloneIsCheap},
         {"randomKeysAreSafe", randomKeysAreSafe}};
     for (const T& t : tests) {
         if (argc > 1 && !std::strstr(argv[1], t.name)) continue;   // можно назвать нужные тесты
