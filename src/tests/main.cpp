@@ -2859,6 +2859,33 @@ static void settingsDoNotBreakWaiting() {
     runFor(app, 2500);
     CHECK(app.running() && app.watchShown() == 100);
 }
+static void persistenceWatchesAllTheTime() {
+    // Кольцо с картой яркости короткое. Мелкими кусками поиск за 15 млн/с не успевает, и прибор видел 58% времени.
+    static double at, width;
+    for (int busy : {0, 1}) for (int tb : {2, 5, 7}) {
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        at = 1e9;
+        width = double(timebaseNs(tb)) * 1e-9;
+        static double until;
+        until = busy ? 1e9 : 0;                            // сначала частые фронты: после них поиск должен снова ускориться
+        sim::setSignal([](double t) { return t < until ? (std::fmod(t * 1e6, 1.0) < 0.5 ? 3.0 : 0.0) : t >= at && t < at + width ? 3.0 : 0.0; });
+        setItem(app, MenuPage::Display, MenuItem::Trace, 2);
+        toTimebase(app, tb);
+        levelTo(app, 1'500'000);
+        app.press(KeyTrig);
+        runFor(app, 500);
+        until = 0;
+        runFor(app, 6000);
+        const uint32_t before = app.acquisition().stats().records, gaps = app.acquisition().stats().scanGaps;
+        if (app.watchShown() != 100) std::printf("  busy %d tb %d: watching %d%%\n", busy, tb, app.watchShown());
+        CHECK(app.watchShown() == 100);
+        for (int i = 0; i < 10; ++i) {
+            at = double(hal::now()) / hal::kCpuHz + 5e-3;
+            runFor(app, 700 + i * 13);
+        }
+        CHECK(app.acquisition().stats().records == before + 10 && app.acquisition().stats().scanGaps == gaps);
+    }
+}
 static void damagedRecordsAreRefused() {
     // Файл цел, но внутри чепуха: любое поле заголовка может быть любым.
     App& app = freshApp("sine", true, 12);
@@ -4981,7 +5008,7 @@ int main(int argc, char** argv) {
         {"narrowPulsesKeepTheirRate", narrowPulsesKeepTheirRate}, {"tapeForgetsTheOldSignal", tapeForgetsTheOldSignal}, {"fewPointsKeepTheRate", fewPointsKeepTheRate}, {"averageLeavesPeak", averageLeavesPeak}, {"idlePeakWarns", idlePeakWarns}, {"quickMeanTakesWholePeriods", quickMeanTakesWholePeriods}, {"hdAliasKeepsRms", hdAliasKeepsRms}, {"peakDutyIsMarked", peakDutyIsMarked},
         {"tapeKeepsTheEnvelope", tapeKeepsTheEnvelope}, {"autoShowsWhatItCannotTrigger", autoShowsWhatItCannotTrigger}, {"strongFilterLetsGo", strongFilterLetsGo},
         {"levelStaysAtTheEdge", levelStaysAtTheEdge}, {"holdoffKeepsTheOnlyEvent", holdoffKeepsTheOnlyEvent}, {"holdoffSurvivesBusySignal", holdoffSurvivesBusySignal},
-        {"busySignalNeverStopsNormal", busySignalNeverStopsNormal}, {"singleSurvivesBusyTail", singleSurvivesBusyTail}, {"watchedShareIsTrue", watchedShareIsTrue}, {"watchTextDoesNotBlink", watchTextDoesNotBlink}, {"secondPressDoesNotFreeze", secondPressDoesNotFreeze}, {"themeSparesTheCapture", themeSparesTheCapture}, {"holdoffIsNotSearched", holdoffIsNotSearched}, {"suddenEdgesSpareTheEvent", suddenEdgesSpareTheEvent},
+        {"busySignalNeverStopsNormal", busySignalNeverStopsNormal}, {"persistenceWatchesAllTheTime", persistenceWatchesAllTheTime}, {"singleSurvivesBusyTail", singleSurvivesBusyTail}, {"watchedShareIsTrue", watchedShareIsTrue}, {"watchTextDoesNotBlink", watchTextDoesNotBlink}, {"secondPressDoesNotFreeze", secondPressDoesNotFreeze}, {"themeSparesTheCapture", themeSparesTheCapture}, {"holdoffIsNotSearched", holdoffIsNotSearched}, {"suddenEdgesSpareTheEvent", suddenEdgesSpareTheEvent},
         {"aliasIsNotInvented", aliasIsNotInvented}, {"lastPulseFollows", lastPulseFollows},
         {"fastestTimebase", fastestTimebase}, {"afterglowIsSeparate", afterglowIsSeparate}, {"afterglowGradesTheEdges", afterglowGradesTheEdges},
         {"averagedDotsStayDots", averagedDotsStayDots}, {"messagesAreLarge", messagesAreLarge}, {"rareEventStaysInPlace", rareEventStaysInPlace},
