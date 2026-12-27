@@ -192,7 +192,7 @@ int main(int argc, char** argv) {
     if (!sim::select(signal)) { std::fprintf(stderr, "unknown signal: %s\n", signal.c_str()); return 2; }
     for (size_t i = 0; i < sim::signals().size(); ++i) if (sim::signals()[i].name == signal) current = int(i);
     if (!gen.empty() && debugger::generate(gen.c_str()).rfind("0 ok", 0) != 0) { std::fprintf(stderr, "bad generator command: %s\n", gen.c_str()); return 2; }
-    app.begin(kMinPeriod, kScanCost, kDrawSafe, true, kMinPeriod, kMinPeriod);
+    app.begin(kMinPeriod, kScanCost, kDrawSafe, true, kMinPeriod);
     if (port) return remoteMode(port, shot);
     return shot.empty() ? window() : headless(keys, shot);
 }

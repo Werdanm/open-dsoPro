@@ -80,11 +80,9 @@ bool programFile(uint32_t at, const uint8_t* data, uint32_t n);   // в пред
 // Учёт времени расчётов. На плате время идёт само, симулятор прибавляет такты.
 #ifdef __arm__
 inline void spent(uint32_t) {}
-inline void searched(uint32_t) {}
 inline void idle() {}                     // ждём ПК
 #else
 void spent(uint32_t cycles);
-void searched(uint32_t cycles);           // поиск триггера и упаковка: их цена меняется отдельно от рисования
 void idle();
 #endif
 

@@ -15,13 +15,6 @@ constexpr int kAutoSlow = 15, kAutoLast = 16;   // AUTO: где меряем р�
 constexpr int kRollFrom = 17;               // с 100 мс/дел в Auto показываем ленту
 // Послесвечение и среднее: копим захваты, экран обновляем реже. Полный кадр рисуется больше 30 мс, и всё это время захват стоит.
 constexpr uint64_t kFrame = 60 * kMs;
-// Рисование, не прерывая быстрый поиск: самый дорогой столбец поля, с окном поверх, вместе с остальным циклом.
-constexpr uint32_t kLiveStep = 22'000;
-// Спокойный поиск отпускает рисовать каждые 0,3 мс, занятый частыми фронтами раз в пару миллисекунд, и экран застывал бы на секунду.
-// Каждый кусок возвращает часть срока, поэтому истекает он только при медленном темпе, и тогда поиск прерываем.
-// Прерванный поиск теряет события, а полный кадр на 15 млн/с рисуется около полусекунды: срока должно хватать на него целиком.
-// Но сразу после кнопки человек ждёт ответа на неё, и меню важнее.
-constexpr uint64_t kLivePatience = 600 * kMs, kKeyPatience = 40 * kMs, kKeyFresh = 500 * kMs, kLiveCredit = kMs * 6 / 5;
 constexpr uint64_t kBatteryEvery = 10'000 * kMs;
 constexpr uint64_t kBatteryForget = 30'000 * kMs;   // после такого перерыва прошлый замер в среднее не берём
 constexpr uint64_t kBatteryOld = 300'000 * kMs;     // а после такого число уже не похоже на правду
@@ -45,12 +38,11 @@ char* fileName(char* out, const FileInfo& f) {
 
 // ---------------------------------------------------------------- захват
 
-void App::begin(uint32_t minPeriod, uint32_t scanCost, uint32_t drawSafe, bool cpu20, uint32_t livePeriod, uint32_t drawLive) {
+void App::begin(uint32_t minPeriod, uint32_t scanCost, uint32_t drawSafe, bool cpu20, uint32_t livePeriod) {
     cpu20_ = cpu20;
     livePeriod_ = livePeriod;
     minPeriod_ = minPeriod;
     drawSafe_ = drawSafe;
-    drawLive_ = drawLive;
     packFrom_ = 48;                         // пятая часть времени остаётся на экран и кнопки
     while (scanCost * 5 / 4 >= packFrom_) packFrom_ += 12;
     acq_.setScanCost(scanCost);
@@ -437,9 +429,6 @@ void App::restart(bool shown) {
     acq_.start(c);
     showPlan(plan, c);
     fast_ = plan.period < drawSafe_;
-    // В Auto ждать редкое событие незачем, а с остановкой STOP оставляет тот самый кадр, что на экране.
-    drawsLive_ = set_.liveSearch && mode_ != TrigMode::Auto && drawLive_ && plan.period >= drawLive_ && acq_.everSpares(kLiveStep);
-    liveFrom_ = hal::now();
     pending_ = startAfterDraw_ = false;
     recLive_ = false;                       // DMA уже пишет поверх прошлой записи
 }
@@ -637,7 +626,7 @@ void App::onRecord() {
     // Снимку для ПК тоже нужна целая запись. Без этой остановки он мог не дождаться своего мига никогда:
     // если кадр всякий раз дорисовывается во время добора, просвета между захватами нет.
     // Медленный захват ради снимка не бросаем: он идёт и во время передачи.
-    else if ((fast_ && !(drawsLive_ && settingsWritten(hal::now()))) || scene_.dwell || (shotAt_ && !slowSampling())) startAfterDraw_ = true;
+    else if (fast_ || scene_.dwell || (shotAt_ && !slowSampling())) startAfterDraw_ = true;
     else restart();
 }
 
@@ -828,8 +817,6 @@ void App::setMode(TrigMode m) {
 void App::press(Key k, bool repeat) {
     if (repeat && !isPad(k)) return;
     touched_ = true;
-    keyAt_ = hal::now();
-    longestMs_ = 0;
     closePopup();
     if (picture_) { closePicture(); return; }
     if (menu_.page == MenuPage::Save && !isPad(k) && k != KeyOk && k != KeyMenu) { menu_.go(MenuPage::Closed); fieldDirty_ = true; }
@@ -884,8 +871,6 @@ void App::press(Key k, bool repeat) {
 
 void App::longPress(Key k) {
     touched_ = true;
-    keyAt_ = hal::now();
-    longestMs_ = 0;
     closePopup();
     if (picture_) { closePicture(); return; }
     if (menu_.open() && k == KeyOk) { press(k); return; }
@@ -1142,7 +1127,6 @@ void App::menuAction(MenuItem item, int dir) {
             return;
         }
         case I::AliasCheck: set_.aliasCheck = !set_.aliasCheck; settingChanged(false); return;
-        case I::LiveSearch: set_.liveSearch = !set_.liveSearch; settingChanged(false); return;
         case I::Zero:
             if (dir) return;
             calForce_ = calibrationForeign();
@@ -1239,7 +1223,6 @@ void App::menuValue(MenuItem item, char* out) const {
             else put(out, set_.afterglow ? tr("Persistence", "Послесвечение"_ru) : set_.phosphor ? tr("Phosphor", "Люминофор"_ru) : tr("Normal", "Обычный"_ru));
             break;
         case I::AliasCheck: put(out, set_.aliasCheck ? tr("On", "Вкл"_ru) : off); break;
-        case I::LiveSearch: put(out, set_.liveSearch ? tr("On", "Вкл"_ru) : off); break;
         case I::Popup: put(out, set_.popup ? tr("On", "Вкл"_ru) : off); break;
         case I::Reference: put(out, ref_.on ? tr("On", "Вкл"_ru) : off); break;
         case I::Persist: if (kFadeMs[set_.persist]) si(out, kFadeMs[set_.persist], -3, "s"); else put(out, tr("Never", "Нет"_ru)); break;
@@ -1330,7 +1313,7 @@ void App::toast(const char* s) {
 }
 
 // Пока ждём событие в Normal и Single, показываем, какую долю времени прибор видит вход.
-// Перерисовка может прервать быстрый поиск, поэтому обновляем редко.
+// Перерисовка сама останавливает быстрый захват, поэтому обновляем редко.
 void App::updateState(uint64_t t) {
     uint16_t color;
     if (const char* l = stateLabel(color); l != label_) { label_ = l; dirty_ |= PState; }
@@ -1661,31 +1644,18 @@ void App::tick() {
         }
     }
 
-    if (store_.takeFailure()) toast(tr("Settings NOT SAVED", "Настройки НЕ ЗАПИСАНЫ"_ru));
-    // При быстрой выборке рисуем между захватами, а если шины памяти хватает и DMA, и экрану, то и во время поиска, понемногу.
+    // При быстрой выборке шина памяти нужна DMA целиком: рисуем только между захватами.
     const auto st = acq_.state();
     const bool busy = running_ && !startAfterDraw_ && fast_ &&
                       (st == Acquisition::State::Search || st == Acquisition::State::Tail);
     if (busy) {
-        const bool work = drawing() || store_.due();
-        if (!work) liveFrom_ = hal::now();
-        // Берём не t: захват могли запустить уже в этом проходе.
-        const uint64_t patience = hal::now() - keyAt_ < kKeyFresh ? kKeyPatience : kLivePatience;
-        if (drawsLive_ && auto_ == Auto::Off && !batteryAsk_ && hal::now() - liveFrom_ < patience) {
-            if ((work || store_.working()) && acq_.canSpare(kLiveStep)) {
-                if (!drawing()) store_.step();             // события можно ждать часами, а настройки должны записаться
-                else if (drawStep(); onlyBeam_ && !dirty_ && drawX_ < fieldEnd() && acq_.canSpare(kLiveStep)) drawStep();
-                liveFrom_ = std::min(liveFrom_ + kLiveCredit, hal::now());
-            }
-            return;
-        }
-        if (st == Acquisition::State::Tail || auto_ != Auto::Off || !(work || batteryAsk_)) return;
-        if (drawsLive_ && !batteryAsk_) ++drawStops_;
+        if (st == Acquisition::State::Tail || auto_ != Auto::Off || !(dirty_ || fieldDirty_ || store_.due())) return;
         acq_.stop();
         if (hal::now() - lastBattery_ > kBatteryEvery) measureBattery();   // до рисования, чтобы не прерываться второй раз
         startAfterDraw_ = true;
     }
     store_.step();
+    if (store_.takeFailure()) toast(tr("Settings NOT SAVED", "Настройки НЕ ЗАПИСАНЫ"_ru));
     if (!drawStep() && startAfterDraw_ && running_ && settingsWritten(t)) restart();
 }
 
@@ -1769,8 +1739,6 @@ void App::report(remote::Text& t) const {
     t.add("scan_gaps", s.scanGaps);
     t.add("late_stops", s.lateStops);
     t.add("lost_records", s.lostRecords);
-    t.add("draw_stops", drawStops_);                      // сколько раз поиск прерван, чтобы дорисовать экран
-    t.add("draw_ms", longestMs_);                         // самый долгий кадр после последнего нажатия
     t.add("rec_points", last_.length);
     t.add("rec_period", last_.period);
     t.add("rec_store", int(last_.store));
@@ -1839,21 +1807,18 @@ void App::startDrawing() {
     still_ = stillPart(s, end_);
     onlyBeam_ = still_ == shownStill_;
     if (!onlyBeam_) shownStill_ = 0;
-    frameFrom_ = t;
     drawX_ = 0;
     fieldDirty_ = false;
 }
 
-void App::drawColumns(int most) {
+void App::drawColumns() {
     // Посреди кадра меню закрыли, и поле стало шире: справа на экране ещё меню, строк луча там мало.
     if (fieldEnd() != end_) { end_ = fieldEnd(); onlyBeam_ = false; wipeField(); }
-    const int to = std::min(drawX_ + most, fieldEnd());
+    const int to = std::min(drawX_ + 8, fieldEnd());
     // Снимок в файл собирается полосами в памяти: там нужны целые столбцы, а на экране ничего не меняется.
     drawField(scene_, drawX_, to, hal::tap ? nullptr : &painted_, onlyBeam_ && !hal::tap);
     drawX_ = to;
-    if (drawX_ < fieldEnd() || hal::tap) return;
-    shownStill_ = still_;
-    longestMs_ = std::max(longestMs_, uint32_t((hal::now() - frameFrom_) / kMs));
+    if (drawX_ >= fieldEnd() && !hal::tap) shownStill_ = still_;
 }
 
 // Один небольшой кусок экрана за вызов, чтобы поиск триггера не отставал.
@@ -1875,7 +1840,7 @@ bool App::drawNext() {
         if (!fieldDirty_) return false;
         startDrawing();
     }
-    drawColumns(drawFeed && fast_ ? 1 : 8);
+    drawColumns();
     return true;
 }
 
@@ -1968,7 +1933,6 @@ void App::drawMemory() {
             if (x == trig) for (int r = 3; r <= 13; ++r) c[r] = t.trigger;
         }
         hal::blit(kMemX + i, 0, 1, kTopH, c);
-        if (i % 4 == 3) feedWhileDrawing();
     }
 }
 
@@ -1976,7 +1940,6 @@ void App::drawMemory() {
 void App::measureBattery() {
     const bool forget = hal::now() - lastBattery_ > kBatteryForget;
     lastBattery_ = hal::now();
-    batteryAsk_ = false;
     const int code = hal::batteryCode() * 16;
     batteryQ4_ = batteryQ4_ && code && !forget ? batteryQ4_ + (code - batteryQ4_) / 4 : code;
     // При зарядке напряжение завышено, и процент был бы неправдой.
@@ -2000,7 +1963,6 @@ void App::pollCharger(uint64_t t) {
     battery_ = kNoBattery;                                // до нового замера значок пустой
     batteryOld_ = false;
     lastBattery_ = t - kBatteryEvery;
-    batteryAsk_ = !charging_;                             // события можно ждать часами: ради нового замера поиск один раз прервём
     dirty_ |= PBattery;
 }
 
@@ -2028,7 +1990,6 @@ void App::drawBattery() {
             for (int r = 6; r < 11; ++r) c[r] = color;
         }
         hal::blit(284 + i, 0, 1, kTopH, c);
-        if (i % 4 == 3) feedWhileDrawing();
     }
 }
 

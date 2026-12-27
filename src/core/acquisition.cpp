@@ -150,7 +150,7 @@ uint32_t Acquisition::benchmarkSearch(uint32_t period) {
     const uint64_t t0 = hal::now();
     for (int i = 0; i < 4; ++i) {
         scanner_.scan(hal::ring + ringSize_ / 2, kChunk, 0, 0, ignored);
-        hal::searched(kChunk * scanCost_ / 2);
+        hal::spent(kChunk * scanCost_ / 2);
     }
     const uint64_t t = hal::now() - t0;
     stop();
@@ -218,7 +218,7 @@ bool Acquisition::scanRange(uint64_t from, uint64_t to) {
     while (from < to) {
         const uint32_t at = uint32_t(from) & (ringSize_ - 1);
         const uint32_t n = uint32_t(std::min<uint64_t>(to - from, ringSize_ - at));
-        hal::searched(n * scanCost_ / 2);
+        hal::spent(n * scanCost_ / 2);
         if (scanner_.scan(hal::ring + at, n, from, minTrig_, trigAt_)) { hit(); return true; }
         from += n;
     }
@@ -447,7 +447,7 @@ bool Acquisition::finishNow() {
 
 // Складывает кусок выборок в хранилище.
 void Acquisition::append(const uint16_t* p, uint32_t n) {
-    hal::searched(n * (scanCost_ - scanCost_ / 2));
+    hal::spent(n * (scanCost_ - scanCost_ / 2));
     const uint32_t cap = storeCapacity(cfg_.store);
     uint32_t head = head_;
     if (cfg_.store == Store::Packed) {
@@ -517,18 +517,6 @@ void Acquisition::append(const uint16_t* p, uint32_t n) {
         if (++head == cap) head = 0;
     }
     head_ = head;
-}
-
-bool Acquisition::canSpare(uint32_t cycles) const {
-    if (!cfg_.live || cfg_.store != Store::Raw || blind_) return false;
-    if (state_ != State::Search && state_ != State::Tail) return false;
-    const uint64_t w = hal::samplerWritten(), away = cycles / cfg_.period + 1;
-    // Событие может лежать сразу за просмотренным местом. Просмотр догоняет DMA почти столько же, сколько мы отсутствовали.
-    if (state_ == State::Search) return w + 2 * away + kChunk <= pos_ + deepPost_;
-    if (spare_ && cfg_.mode == TrigMode::Single) return w + 2 * away <= tailEnd();
-    // Запасное событие ждёт замены: поиск ещё идёт, а начало окна уже могут затереть.
-    if (spare_) return w + 2 * away + kChunk <= std::min(spareEnd(), pos_ + deepPost_);
-    return w + away <= tailEnd();                          // конец известен, а после него есть ещё kStopSlack
 }
 
 void Acquisition::pollStream() {

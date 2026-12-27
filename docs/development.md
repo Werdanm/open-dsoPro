@@ -57,7 +57,7 @@ Generator commands are described in `tools/generator/src/command.hpp`, signals a
 ## bench.py
 
 - `python tools/bench.py --sim [check]` runs the checks in the simulator, about seven seconds.
-- On the device a short set runs by default, about three and a half minutes: only what depends on the hardware.
+- On the device a short set runs by default, up to three minutes: only what depends on the hardware.
   Check drawing and calculations in the simulator, don't add them to the device set.
 - On the device it resets the settings.
 

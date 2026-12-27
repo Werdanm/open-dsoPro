@@ -25,7 +25,7 @@ US, MS = 1000, 1000_000
 # Место раздела в Menu и строки в разделе, src/core/menu.cpp
 TRIGGER, DISPLAY, SYSTEM = 1, 2, 3
 ACQUIRE, FAST20 = 6, 7                                               # эти настройки стоят прямо в Menu
-TYPE, CONDITION, WIDTH, NOISE, HOLDOFF, PRETRIGGER, LIVE = 1, 2, 3, 4, 5, 6, 7
+TYPE, CONDITION, WIDTH, NOISE, HOLDOFF, PRETRIGGER = 1, 2, 3, 4, 5, 6
 TRACE, PERSIST, REFERENCE = 1, 2, 3
 
 
@@ -416,7 +416,7 @@ def kept(b):
     for tb, width in ((10 * US, 5000), (50 * US, 50_000), (MS, 500_000)) if b.full else ((10 * US, 5000), (MS, 500_000)):
         b.signal('off')
         b.scope.timebase(tb)
-        b.scope.wait(500)                                           # импульс иногда придёт в миг стирания окна: это поиску мешать не должно
+        b.scope.wait(1300)                                          # через секунду стирается окно со значением: 35 мс прибор слеп
         before = b.info()['records']
         b.signal(f'pulses {width} 100000 1 0 0')
         b.scope.wait(700)
@@ -594,48 +594,9 @@ def busy(b):
     b.check(i['late_stops'] == before['late_stops'], f'поздних остановок {i["late_stops"] - before["late_stops"]}')
 
 
-def deadtime(b):
-    """Мёртвое время в Normal с Live search: событие вскоре после прошлого не пропадает, пока прибор рисует. Зависит от настоящей
-    скорости рисования и поиска: симулятор считает их дешевле и потерь не показывал."""
-    b.signal('square 1000 500')
-    b.level()
-    b.keys('trig')                                                   # Normal
-    b.menu(TRIGGER, (LIVE, 'right'))                                 # сначала выключен
-    b.signal('off')
-    b.scope.timebase(20 * US)                                        # 15 млн/с: поиску достаётся больше всего работы
-    b.scope.wait(600)
-    before = b.info()
-    # Пары после тишины: тогда рисуется весь экран, это самый долгий кадр. В длинной серии потеря одна, на первом импульсе.
-    lost, gaps = [], range(110, 170, 3 if b.full else 6)
-    for ms in gaps:
-        b.scope.wait(1500)
-        was = b.info()['records']
-        b.signal(f'pulses 2000 {ms * 1000} 2 0 0')
-        b.scope.wait(100 + ms + 150)
-        if b.info()['records'] - was != 2:
-            lost.append(ms)
-    b.check(len(lost) <= 1, f'второй импульс через {gaps[0]}...{gaps[-1]} мс потерян {len(lost)} раз из {len(gaps)}' +
-            (f' ({", ".join(map(str, lost))} мс)' if lost else ''))
-    # Кадр одиночного события никто не торопит: второго импульса нет, и рисовать приходится только между просмотрами.
-    b.signal('pulses 2000 100000 1 0 0')
-    b.scope.wait(1200)
-    i = b.info()
-    b.check(i['draw_ms'] < 1000, f'самый долгий кадр {i["draw_ms"]} мс')
-    b.check(i['draw_stops'] - before['draw_stops'] <= 1, f'поиск прерван ради экрана {i["draw_stops"] - before["draw_stops"]} раз')
-    for ms, need in (40, 57), (10, 24):
-        was = b.info()['records']
-        b.signal(f'pulses 2000 {ms * 1000} 60 0 0')
-        b.scope.wait(100 + 60 * ms + 200)
-        got = b.info()['records'] - was
-        b.check(got >= need, f'каждые {ms} мс: {got} из 60 (нужно {need})')
-    i = b.info()
-    torn = sum(i[k] - before[k] for k in ('scan_gaps', 'late_stops', 'lost_records'))
-    b.check(torn == 0, f'сбоев захвата {torn}')
-
-
 # На приборе только то, чего нет в симуляторе: скорость процессора, остановка DMA, шум, вход. Рисование и расчёты там те же самые.
 # Остальное на приборе запускается по имени.
-DEVICE = [link, trigger, edges, holdoff, busy, pretrigger, kept, deadtime, tape, peak, autoset, slope]
+DEVICE = [link, trigger, edges, holdoff, busy, pretrigger, kept, tape, peak, autoset, slope]
 CHECKS = [*DEVICE, phosphor, average, reference]
 
 

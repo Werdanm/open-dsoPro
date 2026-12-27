@@ -35,7 +35,7 @@ public:
     void flush();                           // не ждать двух секунд
     bool working() const { return state_ != State::Idle || (pending_ && !disabled_); }
     bool due() const;                       // пора занять флеш
-    void step();                            // один короткий шаг; звать, когда DMA может поделиться шиной
+    void step();                            // один короткий шаг; звать, когда шина не нужна DMA
 
 private:
     enum class State : uint8_t { Idle, Erasing, Writing };

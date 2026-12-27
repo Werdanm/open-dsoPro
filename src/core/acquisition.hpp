@@ -71,10 +71,6 @@ public:
     State poll();
     bool finishNow();             // событие уже есть, но запись не дописана: закончить сейчас. false: события нет
     State state() const { return state_; }
-    // Захват без пауз в большом кольце: можно ли отвлечься на столько тактов и не опоздать с остановкой DMA.
-    bool canSpare(uint32_t cycles) const;
-    // То же при спокойном поиске, по одним настройкам. false: хвост после триггера так короток, что отвлечься не выйдет никогда.
-    bool everSpares(uint32_t cycles) const { return cfg_.live && 2 * (cycles / cfg_.period + 1) + 640 <= deepPost_; }
     const Record& record() const { return rec_; }
     // Точек в полной записи. Известно до запуска: экран показывает их, не прерывая уже начатый поиск.
     static uint32_t depth(const CaptureConfig& c);

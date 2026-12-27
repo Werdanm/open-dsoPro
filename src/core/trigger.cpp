@@ -83,7 +83,7 @@ void Scanner::reset() {
 }
 
 bool Scanner::onEdge(bool rising, uint64_t at, uint64_t minIndex) {
-    hal::searched(kEdgeCost);
+    hal::spent(kEdgeCost);
     ++edges_;
     const bool pair = haveEdge_ && lastRising_ != rising;
     // Начала импульса не видели, но он и без него длиннее: для «длиннее» этого достаточно.

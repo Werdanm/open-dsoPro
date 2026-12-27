@@ -30,9 +30,8 @@ enum class Focus : uint8_t { Scale, Position, Level, Cursor };
 class App {
 public:
     // minPeriod: самая быстрая выборка, которую DMA проходит без потерь (измеряется при старте).
-    // drawSafe: с этого периода DMA не теряет отсчёты, даже пока рисуется экран, и процессор успевает и искать, и рисовать помногу.
-    // drawLive: с этого DMA тоже ничего не теряет, но рисовать можно только понемногу, между просмотрами. 0 = нельзя.
-    void begin(uint32_t minPeriod, uint32_t scanCost, uint32_t drawSafe, bool cpu20 = false, uint32_t livePeriod = 0, uint32_t drawLive = 0);
+    // drawSafe: с этого периода DMA не теряет отсчёты, даже пока рисуется экран.
+    void begin(uint32_t minPeriod, uint32_t scanCost, uint32_t drawSafe, bool cpu20 = false, uint32_t livePeriod = 0);
     void tick();
     void press(Key k, bool repeat = false);
     void longPress(Key k);
@@ -76,8 +75,6 @@ public:
     int averaged() const { return avgShown_ ? average_.frames() : 0; }   // кадров в кривой на экране
     const Reference& reference() const { return ref_; }
     int battery() const { return battery_; }
-    uint32_t drawStops() const { return drawStops_; }
-    uint32_t longestFrameMs() const { return longestMs_; }
     bool charging() const { return charging_; }
     int watchShown() const { return watchShown_; }
     static constexpr int kBlind = -2;       // вместо доли: импульсный триггер сработать не может
@@ -159,7 +156,7 @@ private:
     void startDrawing();
     bool drawStep();
     bool drawNext();
-    void drawColumns(int most = 8);
+    void drawColumns();
     void drawMemory();
     void drawBattery();
     void measureBattery();
@@ -264,11 +261,6 @@ private:
     bool pending_ = false;                  // настройки сменились, перезапустить захват
     bool fast_ = false;                     // при рисовании DMA может терять отсчёты
     bool startAfterDraw_ = false;
-    bool drawsLive_ = false;                // этот захват терпит рисование понемногу
-    uint32_t drawLive_ = 0;
-    uint64_t liveFrom_ = 0;                 // с какого времени рисуем, не прерывая поиск
-    uint64_t keyAt_ = 0, frameFrom_ = 0;     // последнее нажатие, начало этого кадра
-    uint32_t drawStops_ = 0, longestMs_ = 0;     // для отчёта: прерываний поиска ради экрана, самый долгий кадр после нажатия
     int drawX_ = 320;
     int end_ = 320;                         // до какого столбца рассчитан этот кадр
     Painted painted_;                       // где на экране луч
@@ -285,7 +277,6 @@ private:
     int battery_ = kNoBattery;              // проценты
     int batteryQ4_ = 0;                     // средний код АЦП × 16, 0 = ещё не меряли
     bool batteryOld_ = false;               // давно не меряли: число на экране серое
-    bool batteryAsk_ = false;               // зарядку отключили, замера ещё не было
     bool charging_ = false;
     uint8_t plugTicks_ = 0;                 // сколько опросов подряд разъём говорит другое
     Pop pop_ = Pop::None;                   // о чём окно; само значение берём при рисовании
