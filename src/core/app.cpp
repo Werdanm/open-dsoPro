@@ -527,9 +527,11 @@ bool App::measureDue() const {
 // Измерения окна экрана: запись last_, вид spp точек на столбец, from это его левый край.
 void App::measureShown(uint64_t s, int64_t from, Acquisition* feed) {
     meas_ = measure(last_, from >> 16, (from + int64_t(kWaveW * s)) >> 16, feed, !running_);
-    // По всей записи частота точнее. После STOP важнее то, что выбрали на экране.
-    if (running_ || !meas_.periodic) {
-        const Measurement all = measure(last_, 0, last_.length, feed);
+    // По всей записи частота точнее. После STOP важнее то, что выбрали на экране. Но у предела счёта на экране 100 нс/дел всего
+    // десятка два выборок, и один неточный фронт сдвигает частоту на проценты. Предел проверяем по всей записи: частота окна
+    // могла оказаться занижена и выглядеть допустимой.
+    const Measurement all = measure(last_, 0, last_.length, feed);
+    if (running_ || !meas_.periodic || tooFewToCount(all, last_.period)) {
         meas_.periodic = all.periodic;
         meas_.freqMilliHz = all.freqMilliHz;
         meas_.periodPs = all.periodPs;
@@ -761,7 +763,8 @@ void App::autosetStep() {
             tb_ = swings && full ? kRollFrom + 1 : 11;
             auto_ = Auto::Off;
         }
-        if (auto_ == Auto::Off) dirty_ |= PBars;
+        // Последний кадр AUTO измерен без этой проверки, а его цифры остаются на экране, особенно если сразу нажать STOP.
+        if (auto_ == Auto::Off) { dirty_ |= PBars; hideDoubtful(); }
     }
     restart();
 }

@@ -35,7 +35,7 @@ std::string generate(const char* line) {
     static double from = 0;                               // нулевой импульс, его самого нет
     static std::vector<double> at;                        // Random: когда каждый импульс, секунды
     const double t = double(hal::now()) / hal::kCpuHz;
-    if (!std::strcmp(line, "id")) return "0 ok dsogen 5";
+    if (!std::strcmp(line, "id")) return "0 ok dsogen 6";
     if (!std::strcmp(line, "freq")) return "0 ok " + (c.kind == gen::Kind::Square ? std::to_string(c.hz) + " " + std::to_string(c.duty) : "0 0");
     if (!std::strcmp(line, "sent") && c.kind == gen::Kind::Random) {
         const auto n = std::upper_bound(at.begin(), at.end(), t) - at.begin();

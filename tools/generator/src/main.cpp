@@ -1,6 +1,6 @@
 // Генератор на ESP32: слушает команды по USB (115200) и выдаёт сигнал на GPIO25.
 // Ответ всегда одна строка: «ok ...» или «err ...». Кроме команд из command.hpp есть
-//   id     кто это и какой набор команд: «ok dsogen 5»
+//   id     кто это и какой набор команд: «ok dsogen 6»
 //   freq   частота и заполнение меандра, какими они вышли на самом деле: «ok 7004104 500», у других сигналов «ok 0 0»
 //   sent   сколько импульсов выдано и идёт ли выдача: «ok 60 0»
 //
@@ -115,7 +115,7 @@ bool startTrain(const gen::Command& c) {
 }
 
 void run(const char* line) {
-    if (!strcmp(line, "id")) { Serial.println("ok dsogen 5"); return; }
+    if (!strcmp(line, "id")) { Serial.println("ok dsogen 6"); return; }
     if (!strcmp(line, "sent")) { Serial.printf("ok %lu %d\n", (unsigned long)sent.load(), int(busy.load())); return; }
     if (!strcmp(line, "freq")) {
         const bool square = now.kind == gen::Kind::Square;
@@ -159,6 +159,9 @@ void commandTask(void*) {
 
 void setup() {
     Serial.begin(115200);
+    // Сам драйвер берёт для частот до 500 кГц такт 1 МГц, и дробный делитель двигает фронты на целую микросекунду.
+    // На это же полагается gen::squareBits: делим всегда 80 МГц.
+    ledcSetClockSource(LEDC_USE_APB_CLK);
     pinMode(kPin, OUTPUT);
     digitalWrite(kPin, LOW);
     // Команды разбирает ядро 0: ядро 1 при частых импульсах целиком занято ими.

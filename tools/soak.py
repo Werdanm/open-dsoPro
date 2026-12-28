@@ -12,7 +12,7 @@
 Ошибка в самом скрипте портит один случай. После третьей этап до конца запуска пропускается.
 Связь с отладчиком пропала: ждёт её и продолжает. Прибор завис: записывает место, перезапускает его и продолжает.
 СБРАСЫВАЕТ НАСТРОЙКИ прибора. Сохраняет на нём по файлу за круг и удаляет его: чужие файлы не трогает, а если они есть, этап пропускает.
-Нужна четвёртая версия генератора: pio run -d tools/generator -t upload --upload-port COM7
+Нужна шестая версия генератора: pio run -d tools/generator -t upload --upload-port COM7
 """
 import argparse, collections, contextlib, io, json, math, os, random, re, statistics, subprocess, sys, time, traceback
 
@@ -634,8 +634,8 @@ class Runner:
         else:
             if not self.gen:
                 self.gen = bench.SerialGenerator(self.a.gen)
-                if self.gen.version < 4:
-                    raise Error(f'нужна четвёртая версия генератора: pio run -d tools/generator -t upload --upload-port {self.a.gen}')
+                if self.gen.version < 6:
+                    raise Error(f'нужна шестая версия генератора: pio run -d tools/generator -t upload --upload-port {self.a.gen}')
             self.ocd = dso.OpenOcd(6666, True, self.a.speed, False, self.a.esp32)
         self.b = Soak(self.ocd, self.gen, self.a.out, self.a.sim)
 

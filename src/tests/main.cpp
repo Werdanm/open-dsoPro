@@ -5132,12 +5132,53 @@ static void crystalIsShown() {
         }
         app.press(KeyRun);                                     // после STOP то же по снятой записи
         settle(app);
-        CHECK(app.measurement().periodic && app.measurement().doubtful == doubt && !std::strcmp(row(app, "Duty").text, "--"));
+        CHECK(rateIs(app, f, 0.002) && app.measurement().doubtful == doubt && !std::strcmp(row(app, "Duty").text, "--"));
         app.press(KeyRun);
         hz = 1e6;                                              // пометка не прилипает к нормальному сигналу
         runFor(app, 700);
         CHECK(rateIs(app, 1e6) && !app.measurement().doubtful && !app.measurement().noDuty && !std::strcmp(row(app, "Freq").text, "1.00MHz") && row(app, "Freq").color == theme->text);
     }
+}
+// На 100 нс/дел в окне два десятка выборок. После STOP частота бралась по ним и ошибалась на проценты, хотя по записи она верна.
+static void stopKeepsTheFastRate() {
+    static double mhz;
+    for (bool fast20 : {false, true}) for (double f : {5.2, 5.9, 6.7, 7.0, 7.3728, 7.9}) {
+        if ((f > 6.04) != fast20) continue;
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        sim::noiseCodes = 1;
+        mhz = f;
+        sim::setSignal([](double t) { return dividedSquare(mhz, t); });
+        levelTo(app, 1'650'000);
+        if (fast20) setItem(app, MenuPage::Root, MenuItem::Fast20, 1);
+        toTimebase(app, kFastest);
+        const double real = 80e6 / (std::floor(40.0 / f * 256 + 0.5) / 256) / 2;
+        for (int k = 0; k < 12; ++k) {
+            runFor(app, 300 + k * 7);
+            app.press(KeyRun);
+            settle(app);
+            CHECK(!app.running() && rateIs(app, real, 0.002) && app.measurement().noDuty);
+            app.press(KeyRun);
+        }
+    }
+}
+// Последний кадр AUTO остаётся на экране, если сразу нажать STOP. Пометки на нём те же, что и всегда.
+static void autosetMarksTheLimit() {
+    App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+    sim::setSignal([](double t) { return 1.65 + 1.4 * std::sin(6.283185307 * 8.5e6 * t); });
+    app.press(KeyAuto);
+    int ms = 0;
+    const auto setting = [&app] {
+        static remote::Text t;
+        t = {};
+        app.report(t);
+        return std::string(t.data(), t.size()).find("state=SET") != std::string::npos;
+    };
+    CHECK(setting());
+    while (setting() && ++ms < 5000) runFor(app, 1);
+    app.press(KeyRun);
+    runFor(app, 600);
+    CHECK(!app.running() && rateIs(app, 8.5e6) && app.measurement().doubtful && app.measurement().noDuty);
+    CHECK(says(app, "8.50MHz?"));
 }
 static void limitOfCountingIsAdmitted() {
     static double hz;
@@ -5620,7 +5661,7 @@ int main(int argc, char** argv) {
         {"pretriggerIsExact", pretriggerIsExact}, {"triggerStaysInMemory", triggerStaysInMemory}, {"autoHoldoffStillTriggers", autoHoldoffStillTriggers},
         {"autoNeverFreezes", autoNeverFreezes}, {"rareEventKeepsItsRecord", rareEventKeepsItsRecord}, {"normalOddsAreKept", normalOddsAreKept},
         {"earlyEventFillsTheScreen", earlyEventFillsTheScreen}, {"earlyEventIsKept", earlyEventIsKept},
-        {"singleFillsTheRecord", singleFillsTheRecord}, {"singleKeepsTheFirstEdge", singleKeepsTheFirstEdge}, {"depthSurvivesTheMode", depthSurvivesTheMode}, {"phosphorExplainsTheDepth", phosphorExplainsTheDepth}, {"aliasWarnsEarly", aliasWarnsEarly}, {"clipKeepsAcquireName", clipKeepsAcquireName}, {"textsDoNotOverlap", textsDoNotOverlap}, {"limitOfCountingIsAdmitted", limitOfCountingIsAdmitted}, {"crystalIsShown", crystalIsShown}, {"stopKeepsTheCaughtEvent", stopKeepsTheCaughtEvent}, {"phosphorFadesSmoothly", phosphorFadesSmoothly}, {"noRareEventMissed", noRareEventMissed},
+        {"singleFillsTheRecord", singleFillsTheRecord}, {"singleKeepsTheFirstEdge", singleKeepsTheFirstEdge}, {"depthSurvivesTheMode", depthSurvivesTheMode}, {"phosphorExplainsTheDepth", phosphorExplainsTheDepth}, {"aliasWarnsEarly", aliasWarnsEarly}, {"clipKeepsAcquireName", clipKeepsAcquireName}, {"textsDoNotOverlap", textsDoNotOverlap}, {"limitOfCountingIsAdmitted", limitOfCountingIsAdmitted}, {"crystalIsShown", crystalIsShown}, {"stopKeepsTheFastRate", stopKeepsTheFastRate}, {"autosetMarksTheLimit", autosetMarksTheLimit}, {"stopKeepsTheCaughtEvent", stopKeepsTheCaughtEvent}, {"phosphorFadesSmoothly", phosphorFadesSmoothly}, {"noRareEventMissed", noRareEventMissed},
         {"gapsAreReported", gapsAreReported}, {"lostSamplesAreReported", lostSamplesAreReported},
         {"modes", modes}, {"holdoff", holdoff}, {"triggerPointIsStable", triggerPointIsStable},
         {"timebases", timebases}, {"numbers", numbers}, {"frequency", frequency},

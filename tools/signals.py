@@ -348,7 +348,7 @@ def main():
     gen = None
     try:
         gen = SerialGenerator(a.gen or find_port())
-        if gen.version < 5:
+        if gen.version < 6:
             raise Error('в генераторе старая прошивка: pio run -d tools/generator -t upload --upload-port ПОРТ')
         try:
             play(gen, a.number - 1)

@@ -53,7 +53,7 @@ class SerialGenerator:
             self.s.reset_input_buffer()
             self.s.write(b'\nid\n')
             if (m := re.fullmatch(rb'ok dsogen (\d+)', self.s.readline().strip())):
-                self.version = int(m[1])                             # с 2: команды wave и train, с 3: меандр до 7 МГц, с 5: до 10 и freq
+                self.version = int(m[1])                             # с 2: команды wave и train, с 3: меандр до 7 МГц, с 5: до 10 и freq, с 6: ровные фронты ниже 500 кГц
                 break
         else:
             raise Error(f'{port}: генератор не отвечает. Прошит ли он: pio run -d tools/generator -t upload --upload-port {port}')
