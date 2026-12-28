@@ -1287,9 +1287,9 @@ static void rmsAndMean() {
 static void atMostSixMeasures() {
     App& app = freshApp("sine");
     app.press(KeyMenu); app.press(KeyOk);
-    for (int i = 0; i < kMeasureCount; ++i) {
+    for (int i = 0; i < app.menu().count(); ++i) {
         const MenuItem it = app.menu().item(app.menu().row);
-        if (!(app.settings().measures >> (int(it) - int(MenuItem::Freq)) & 1)) app.press(KeyOk);
+        if (it != MenuItem::Area && !(app.settings().measures >> (int(it) - int(MenuItem::Freq)) & 1)) app.press(KeyOk);
         app.press(KeyDown);
     }
     CHECK(__builtin_popcount(app.settings().measures) == kMeasureShown);
@@ -4900,6 +4900,94 @@ static void normalTapeKeepsSamples() {
     CHECK(tape.settings().acquire == Acquire::Normal);
 
 }
+// Area: Record. Выброс раз в 300 мкс на экране 1 мкс почти никогда не виден, а в записи около 1 мс он есть всегда.
+// Уровень, гистерезис и автонастройка при этом по-прежнему живут по экрану.
+static void areaMeasuresTheRecord() {
+    for (int lang : {0, 1}) {
+        const char* const mark = lang ? "Запись"_ru : "Record";
+        const char* const vpp = "Vpp";
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        const_cast<Settings&>(app.settings()).russian = gRussian = lang;
+        sim::setSignal([](double t) { return std::fmod(t, 301e-6) < 0.3e-6 ? 3.0 : 1.5 + 0.4 * std::sin(6.283185307 * 1e6 * t); });
+        levelTo(app, 1'500'000);
+        toTimebase(app, kFastest);
+        // Кадр, где выброс попал на экран, для сравнения не годится.
+        const auto calm = [&] {
+            for (int k = 0; k < 40; ++k) {
+                runFor(app, 300);
+                if (app.toUv(app.measurement().max * 256) < 2'200'000) return true;
+            }
+            return false;
+        };
+        CHECK(calm() && std::fabs(shownValue(app, vpp) - 0.8) < 0.15 && !says(app, mark));
+        setItem(app, MenuPage::Measure, MenuItem::Area, 1);
+        CHECK(app.settings().whole && calm());
+        CHECK(std::fabs(shownValue(app, vpp) - 1.9) < 0.2 && says(app, mark));
+        app.press(KeyRun);                                 // после STOP выбор действует сразу, на ту же запись
+        settle(app);
+        runFor(app, 300);
+        CHECK(!app.running() && std::fabs(shownValue(app, vpp) - 1.9) < 0.2 && says(app, mark));
+        setItem(app, MenuPage::Measure, MenuItem::Area, 1);
+        runFor(app, 300);
+        CHECK(!app.settings().whole && !says(app, mark));
+        setItem(app, MenuPage::Measure, MenuItem::Area, 1);
+        app.press(KeyRun);
+        setItem(app, MenuPage::Display, MenuItem::Trace, 3);   // среднее есть только для экрана
+        runFor(app, 1500);
+        CHECK(app.settings().average && !says(app, mark) && shownValue(app, vpp) < 1.2);
+        runFor(app, 2500);
+        reboot(app);
+        CHECK(app.settings().whole);
+        gRussian = false;
+    }
+}
+// Цифры второго события подряд меряются с опозданием, по спрятанному окну: записи уже нет, и пометки о ней тоже.
+static void areaAdmitsTheLostRecord() {
+    static double at;
+    App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+    at = 1e9;
+    sim::setSignal([](double t) { return (t >= at && t < at + 5e-6) || (t >= at + 0.1 && t < at + 0.1 + 5e-6) ? 2.0 : t >= at + 0.1 + 150e-6 && t < at + 0.1 + 155e-6 ? 3.0 : 0.0; });
+    setItem(app, MenuPage::Measure, MenuItem::Area, 1);
+    levelTo(app, 1'000'000);
+    toTimebase(app, 5);
+    app.press(KeyTrig);
+    runFor(app, 1500);
+    at = double(hal::now()) / hal::kCpuHz + 1e-3;
+    runFor(app, 60);
+    runFor(app, 1000);
+    CHECK(app.measurement().valid && std::fabs(shownValue(app, "Vpp") - 2) < 0.2 && !says(app, "Record"));
+}
+// Десятый пункт не входит в экран: список прокручивается, в заголовке номер. Недорисованных строк не остаётся.
+static void longMenuScrolls() {
+    App& app = withoutPopup(freshApp("sine", true, 8, 8));
+    app.press(KeyMenu); app.press(KeyOk);
+    const int n = app.menu().count();
+    CHECK(app.menu().page == MenuPage::Measure && n == Menu::kRows);
+    app.press(KeyRun);
+    settle(app);
+    // Прокрутка на строку: в каждой строке теперь то, что было в следующей.
+    static uint16_t was[sim::kW * sim::kH];
+    for (int i = 0; i < n - 2; ++i) app.press(KeyDown);
+    settle(app);
+    CHECK(app.menu().top() == 0);
+    std::copy(std::begin(sim::screen), std::end(sim::screen), was);
+    app.press(KeyDown);
+    settle(app);
+    CHECK(app.menu().top() == 1);
+    bool same = true;
+    for (int y = kPlotY + 20; y < kPlotY + 8 * 20; ++y) for (int x = 161; x < 320; ++x) same &= sim::screen[y * sim::kW + x] == was[(y + 20) * sim::kW + x];
+    CHECK(same);
+    app.press(KeyDown);                                    // по кругу на первый пункт
+    for (Key k : {KeyDown, KeyUp}) for (int i = 0; i < n + 2; ++i) {
+        app.press(k);
+        settle(app);
+        const Menu& m = app.menu();
+        CHECK(m.line() >= 1 && m.line() < Menu::kRows && m.item(m.line() - 1 + m.top()) == m.item(m.row));
+        app.press(KeyOk);                                  // переключение перерисовывает именно свою строку
+        settle(app);
+        CHECK(wholeFrame(app));
+    }
+}
 static void aliasCheckIsSeparate() {
     // Проверка работает при любом Acquire, на Peak сам переходит только Auto, а выключатель убирает и её, и паузу.
     int records[2] = {};
@@ -5697,7 +5785,7 @@ int main(int argc, char** argv) {
         {"curveStyles", curveStyles}, {"dotsFillThePhosphor", dotsFillThePhosphor}, {"curveIsOnlyDrawing", curveIsOnlyDrawing}, {"curveKeepsThePhosphor", curveKeepsThePhosphor},
         {"strongFilterFollowsTheNoise", strongFilterFollowsTheNoise}, {"lowTipEndsThePulse", lowTipEndsThePulse}, {"holdoffFindsTheStart", holdoffFindsTheStart},
         {"autosetFindsSlowSignals", autosetFindsSlowSignals}, {"fastSignalIsNotFaked", fastSignalIsNotFaked}, {"rollSurvivesTheShift", rollSurvivesTheShift},
-        {"idleModeIsExplained", idleModeIsExplained}, {"normalTapeKeepsSamples", normalTapeKeepsSamples}, {"aliasCheckIsSeparate", aliasCheckIsSeparate},
+        {"idleModeIsExplained", idleModeIsExplained}, {"normalTapeKeepsSamples", normalTapeKeepsSamples}, {"aliasCheckIsSeparate", aliasCheckIsSeparate}, {"areaMeasuresTheRecord", areaMeasuresTheRecord}, {"areaAdmitsTheLostRecord", areaAdmitsTheLostRecord}, {"longMenuScrolls", longMenuScrolls},
         {"narrowPulsesKeepTheirRate", narrowPulsesKeepTheirRate}, {"tapeForgetsTheOldSignal", tapeForgetsTheOldSignal}, {"fewPointsKeepTheRate", fewPointsKeepTheRate}, {"averageLeavesPeak", averageLeavesPeak}, {"idlePeakWarns", idlePeakWarns}, {"quickMeanTakesWholePeriods", quickMeanTakesWholePeriods}, {"hdAliasKeepsRms", hdAliasKeepsRms}, {"peakDutyIsMarked", peakDutyIsMarked},
         {"tapeKeepsTheEnvelope", tapeKeepsTheEnvelope}, {"autoShowsWhatItCannotTrigger", autoShowsWhatItCannotTrigger}, {"strongFilterLetsGo", strongFilterLetsGo},
         {"levelStaysAtTheEdge", levelStaysAtTheEdge}, {"holdoffKeepsTheOnlyEvent", holdoffKeepsTheOnlyEvent}, {"holdoffSurvivesBusySignal", holdoffSurvivesBusySignal},

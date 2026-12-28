@@ -27,6 +27,7 @@ struct Settings {
     uint8_t average = 0;                    // номер в kAverages; вместе с люминофором не бывает
     uint8_t persist = 4;                    // номер в kFadeMs
     Acquire acquire = Acquire::Auto;
+    bool whole = false;                     // Vpp, Rms, Avg, Max и Min по всей записи, а не по экрану
     bool aliasCheck = true;                 // перед захватом смотреть, не быстрее ли сигнал, чем выборка
     Grid grid = Grid::Full;
     Curve curve = Curve::Splines;
@@ -49,7 +50,7 @@ enum class MenuPage : uint8_t { Closed, Root, Measure, Trigger, Display, System,
 enum class MenuItem : uint8_t {
     None,
     OpenMeasure, OpenTrigger, OpenDisplay, OpenSystem, OpenFiles, OpenSave,
-    Freq, Period, Duty, Vpp, Rms, Avg, Max, Min, Rate,
+    Freq, Period, Duty, Vpp, Rms, Avg, Max, Min, Rate, Area,
     Acquire, Fast20, AliasCheck,
     Mode, Type, Condition, Width, Noise, Holdoff, Pretrigger,
     Curve, Trace, Persist, Theme, Grid, Reference, Popup,
@@ -59,7 +60,7 @@ enum class MenuItem : uint8_t {
 };
 
 struct Menu {
-    static constexpr int kRows = 10;        // заголовок и до девяти пунктов
+    static constexpr int kRows = 10;        // заголовок и до девяти пунктов на экране; длинный список прокручивается
     MenuPage page = MenuPage::Closed;
     int row = 0;
     int files = 0;                          // строк в списке файлов; их содержимое знает App
@@ -69,6 +70,8 @@ struct Menu {
     MenuItem item(int i) const;
     const char* title() const;
     static const char* label(MenuItem i);
+    int top() const { return row < kRows - 1 ? 0 : row - (kRows - 2); }   // пункт в первой строке под заголовком
+    int line() const { return row - top() + 1; }                          // строка экрана с курсором, 0 = заголовок
     void go(MenuPage p, int at = 0) { page = p; row = at; }
     void move(int d) { row = (row + d + count()) % count(); }
 };

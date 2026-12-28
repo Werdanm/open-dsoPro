@@ -111,7 +111,7 @@ private:
     void afterglowHint();
     bool tape() const;                      // на этой развёртке сигнал идёт лентой
     bool measureDue() const;
-    void measureShown(uint64_t s, int64_t from, Acquisition* feed);
+    void measureShown(uint64_t s, int64_t from, Acquisition* feed, bool part = false);   // part: от записи осталось только окно
     void measureLate();
     void autosetStep();
     bool autosetRange();
@@ -212,7 +212,11 @@ private:
     Measurement keptQuick_;                 // quick_ того же времени: пока ждём, на входе может появиться другой сигнал
     bool keptSaved_ = false;                // оно уже есть в файле
     uint32_t keptUs_ = 0;                   // сколько заняло последнее копирование
-    Measurement meas_;
+    Measurement meas_;                      // по экрану: по ней живут уровень, гистерезис и автонастройка
+    Measurement whole_;                     // размах и среднее той же записи целиком, для показа с Area: Record
+    bool wholeOk_ = false;                  // whole_ относится к тому же захвату, что и meas_
+    bool wholeShown() const { return set_.whole && wholeOk_ && meas_.valid; }
+    const Measurement& levels() const { return wholeShown() ? whole_ : meas_; }
     Record last_;
     Settings set_;
     Menu menu_;

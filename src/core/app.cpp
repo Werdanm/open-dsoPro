@@ -350,9 +350,12 @@ void App::trueFrequency() {
     if (last_.store == Store::Peak && std::abs(seen - was) * 8 <= was) {
         meas_.meanQ8 = quick_.meanQ8;
         meas_.meanSqQ8 = quick_.meanSqQ8;
+        whole_.meanQ8 = quick_.meanQ8;
+        whole_.meanSqQ8 = quick_.meanSqQ8;
     }
     if (hd) {                                             // в записи от быстрой волны осталась линия, её размах ничего не значит
         meas_ = quick_;
+        wholeOk_ = false;
     }
 }
 
@@ -516,7 +519,7 @@ void App::measured() {
     redrawVolts();                                        // там среднее
 }
 void App::redrawVolts() {
-    if (menu_.item(menu_.row) == MenuItem::Volts) dirty_ |= PMenu0 << (menu_.row + 1);
+    if (menu_.item(menu_.row) == MenuItem::Volts) dirty_ |= PMenu0 << menu_.line();
 }
 
 // Картинка и измерения из записи, пока она цела в буфере.
@@ -525,18 +528,20 @@ bool App::measureDue() const {
 }
 
 // Измерения окна экрана: запись last_, вид spp точек на столбец, from это его левый край.
-void App::measureShown(uint64_t s, int64_t from, Acquisition* feed) {
+void App::measureShown(uint64_t s, int64_t from, Acquisition* feed, bool part) {
     meas_ = measure(last_, from >> 16, (from + int64_t(kWaveW * s)) >> 16, feed, !running_);
     // По всей записи частота точнее. После STOP важнее то, что выбрали на экране. Но у предела счёта на экране 100 нс/дел всего
     // десятка два выборок, и один неточный фронт сдвигает частоту на проценты. Предел проверяем по всей записи: частота окна
     // могла оказаться занижена и выглядеть допустимой.
     const Measurement all = measure(last_, 0, last_.length, feed);
-    if (running_ || !meas_.periodic || tooFewToCount(all, last_.period)) {
+    if (running_ || set_.whole || !meas_.periodic || tooFewToCount(all, last_.period)) {
         meas_.periodic = all.periodic;
         meas_.freqMilliHz = all.freqMilliHz;
         meas_.periodPs = all.periodPs;
         meas_.dutyPermille = all.dutyPermille;
     }
+    whole_ = all;
+    wholeOk_ = all.valid && !avgShown_ && !part;          // среднее по кадрам копится только для экрана
     trueFrequency();
     hideDoubtful();
     if (avgShown_) average_.measure(meas_, view_);
@@ -553,7 +558,7 @@ void App::measureLate() {
     last_ = kept_.peek();
     quick_ = keptQuick_;
     const uint64_t s = (windowCycles(viewTb_) << 16) / kWaveW / last_.period;
-    measureShown(s, last_.trigQ16 - int64_t(viewTrigX_) * int64_t(s), startAfterDraw_ ? nullptr : &acq_);
+    measureShown(s, last_.trigQ16 - int64_t(viewTrigX_) * int64_t(s), startAfterDraw_ ? nullptr : &acq_, true);
     last_ = rec;
     quick_ = quick;
     measured();
@@ -652,6 +657,7 @@ void App::onRecord() {
     if (last_.triggered) lastTrig_ = hal::now();
     if (auto_ == Auto::Zero) {
         meas_ = measure(last_, 0, last_.length);
+        wholeOk_ = false;
         recLive_ = false;                                 // это не сигнал: спрятанному событию такая запись не замена
         zeroStep();
         lateText_ = true;                                 // кривая на экране не от подстройки, цифры вернём ей
@@ -1099,13 +1105,14 @@ void App::pollKeys() {
 
 void App::menuKey(Key k) {
     const MenuPage was = menu_.page;
-    const int row = menu_.row;
+    const int row = menu_.row, line = menu_.line(), top = menu_.top();
     sure_ = confirm_;
     confirm_ = MenuItem::None;                            // любая другая кнопка отменяет вопрос
     if (was == MenuPage::Files) { fileKeys(k); return; }
     if (k == KeyUp || k == KeyDown) {
         menu_.move(k == KeyUp ? -1 : 1);
-        dirty_ |= PMenu0 << (row + 1) | PMenu0 << (menu_.row + 1);
+        // Прокрутился весь список или только курсор. В заголовке длинного списка стоит номер пункта.
+        dirty_ |= menu_.top() != top ? uint32_t(PMenuAll) : uint32_t(PMenu0 << line | PMenu0 << menu_.line() | uint32_t(menu_.count() >= Menu::kRows) * PMenu0);
         return;
     }
     if (k == KeyMenu) {
@@ -1116,7 +1123,7 @@ void App::menuKey(Key k) {
     } else {
         menuAction(menu_.item(row), k == KeyOk ? 0 : k == KeyRight ? 1 : -1);
     }
-    dirty_ |= menu_.page == was ? PMenu0 << (row + 1) : menu_.open() ? uint32_t(PMenuAll) : 0u;
+    dirty_ |= menu_.page == was ? PMenu0 << line : menu_.open() ? uint32_t(PMenuAll) : 0u;
     fieldDirty_ = true;
 }
 
@@ -1188,6 +1195,11 @@ void App::menuAction(MenuItem item, int dir) {
             acquireHint();
             return;
         }
+        case I::Area:                                     // меряем всегда и то и другое, меняется только показ
+            set_.whole = !set_.whole;
+            if (!running_ && recLive_) rebuild();         // а частота после STOP берётся из той же области
+            textDirty_ = true;
+            return;
         case I::AliasCheck: set_.aliasCheck = !set_.aliasCheck; settingChanged(false); return;
         case I::Zero:
             if (dir) return;
@@ -1284,6 +1296,7 @@ void App::menuValue(MenuItem item, char* out) const {
             if (set_.average) si(put(out, tr("Average ", "Среднее "_ru)), kAverages[set_.average], 0, "");
             else put(out, set_.afterglow ? tr("Persistence", "Послесвечение"_ru) : set_.phosphor ? tr("Phosphor", "Люминофор"_ru) : tr("Normal", "Обычный"_ru));
             break;
+        case I::Area: put(out, set_.whole ? tr("Record", "Запись"_ru) : tr("Screen", "Экран"_ru)); break;
         case I::AliasCheck: put(out, set_.aliasCheck ? tr("On", "Вкл"_ru) : off); break;
         case I::Popup: put(out, set_.popup ? tr("On", "Вкл"_ru) : off); break;
         case I::Reference: put(out, ref_.on ? tr("On", "Вкл"_ru) : off); break;
@@ -1699,7 +1712,7 @@ void App::tick() {
             avgShown_ = false;
             viewTb_ = tb_;
             viewTrigX_ = kWaveW;
-            if (measureDue()) { meas_ = measure(last_, 0, last_.length, &acq_); trueFrequency(); hideDoubtful(); remeasure_ = false; measured(); }
+            if (measureDue()) { whole_ = meas_ = measure(last_, 0, last_.length, &acq_); wholeOk_ = meas_.valid; trueFrequency(); hideDoubtful(); remeasure_ = false; measured(); }
             startDrawing();
         } else if (stopping_ && t > stopAt_) {
             stop();
@@ -1826,8 +1839,8 @@ void App::report(remote::Text& t) const {
     t.add("valid", meas_.valid);
     t.add("freq_mhz", meas_.periodic ? int64_t(meas_.freqMilliHz) : 0);   // миллигерцы
     t.add("duty_permille", meas_.dutyPermille);
-    t.add("min_uv", toUv(meas_.minQ4 * 16));
-    t.add("max_uv", toUv(meas_.maxQ4 * 16));
+    t.add("min_uv", toUv(levels().minQ4 * 16));
+    t.add("max_uv", toUv(levels().maxQ4 * 16));
     t.add("keep_us", keptUs_);                            // копирование прошлого окна в Normal. Последним: ответ почти полон
 }
 
@@ -2071,12 +2084,13 @@ void App::drawMenuRow(int row) {
         char b[24], *e = put(b, menu_.title()), r[16];
         r[0] = 0;
         if (menu_.page == MenuPage::Files) si(r, int64_t(freeKb_) * 1000, 0, "B");
+        if (menu_.count() >= Menu::kRows) si(put(si(r, menu_.row + 1, 0, ""), "/"), menu_.count(), 0, "");   // есть пункты за краем
         if (menu_.page == MenuPage::File) fileName(put(e, " "), file_);
         drawPlaque(p, b, r, t.plaqueText);
         return;
     }
-    const MenuItem item = menu_.item(row - 1);
-    const bool active = item != MenuItem::None && menu_.row == row - 1;
+    const MenuItem item = menu_.item(row - 1 + menu_.top());
+    const bool active = item != MenuItem::None && menu_.line() == row;
     char v[24];
     menuValue(item, v);
     char name[24];
@@ -2143,19 +2157,20 @@ void App::layoutText() {
         // И ширина импульса там известна только до точки: импульс 1 мкс в точке 8 мкс выглядит шире.
         if (measStore_ == Store::Peak && !borrowed_ && 1 << i == MDuty) v = put(v, "~");
         const int g = recGround_;
+        const Measurement& m = levels();
         switch (1 << i) {
             case MFreq: v = si(v, int64_t(1'000'000'000'000'000'000ull / meas_.periodPs), -6, "Hz", true); break;
             case MPeriod: v = si(v, int64_t(meas_.periodPs), -12, "s", true); break;
             case MDuty: si(v, meas_.dutyPermille, -1, "%", true); break;
-            case MVpp: si(v, int64_t(meas_.maxQ4 - meas_.minQ4) * recUv_ / 16, -6, "V", true); break;
+            case MVpp: si(v, int64_t(m.maxQ4 - m.minQ4) * recUv_ / 16, -6, "V", true); break;
             case MRms: {
-                const int64_t sq = int64_t(meas_.meanSqQ8) - 2 * int64_t(g) * meas_.meanQ8 + int64_t(g) * g * 256;
+                const int64_t sq = int64_t(m.meanSqQ8) - 2 * int64_t(g) * m.meanQ8 + int64_t(g) * g * 256;
                 si(v, int64_t(isqrt(uint64_t(std::max<int64_t>(sq, 0)) << 8)) * recUv_ / 256, -6, "V", true);
                 break;
             }
-            case MAvg: si(v, toUv(int(meas_.meanQ8)), -6, "V", true); break;
-            case MMax: si(v, toUv(meas_.maxQ4 * 16), -6, "V", true); break;
-            case MMin: si(v, toUv(meas_.minQ4 * 16), -6, "V", true); break;
+            case MAvg: si(v, toUv(int(m.meanQ8)), -6, "V", true); break;
+            case MMax: si(v, toUv(m.maxQ4 * 16), -6, "V", true); break;
+            case MMin: si(v, toUv(m.minQ4 * 16), -6, "V", true); break;
             case MRate: si(v, hal::kCpuHz / last_.basePeriod, 0, "Sa/s"); break;
         }
         if (doubtful) put(v, "?");
@@ -2172,7 +2187,7 @@ void App::layoutText() {
         if (ps && !narrow) si(put(add(kFieldX + 6 + 10 * kW, top, t.cursor), "1/\x05t "), 1'000'000'000'000'000'000 / ps, -6, "Hz", true);
     }
     const char* const bad = last_.lost ? tr("DATA LOST", "ПОТЕРИ"_ru)
-                          : meas_.valid && (meas_.min == 0 || meas_.max == 255) ? tr("CLIP", "ЗАШКАЛ"_ru) : nullptr;
+                          : meas_.valid && (levels().min == 0 || levels().max == 255) ? tr("CLIP", "ЗАШКАЛ"_ru) : nullptr;
     // Карта яркости занимает большую часть памяти: отсюда и короткая запись.
     const char* const mode = mapOn_ ? tr("Persist", "Послесв"_ru) : !last_.length || last_.decim() <= 1 ? nullptr
                            : last_.store == Store::Peak ? "Peak" : "HD";
@@ -2197,9 +2212,12 @@ void App::layoutText() {
         place();
     }
     const bool frames = averaged() > 1 && !(narrow && alias);   // рядом с меню вместе не входят
-    if (!tight && (mode || frames)) {                     // вид записи и сколько кадров уже накоплено
+    // Числа по всей записи с кривой на экране могут не сойтись, поэтому об этом написано. С frames вместе не бывает.
+    const bool whole = wholeShown() && !frames && !(narrow && alias);
+    if (!tight && (mode || frames || whole)) {            // вид записи и сколько кадров уже накоплено
         char* e = add(0, y1, t.muted, sf);
         if (mode) e = put(e, mode);
+        if (whole) put(mode ? put(e, " ") : e, tr("Record", "Запись"_ru));
         if (frames) {
             if (mode) e = put(e, " ");
             e = si(put(e, tr("Avg ", "Сред "_ru)), averaged(), 0, "");
