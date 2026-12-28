@@ -486,14 +486,22 @@ def serve(s, port):
     listener.settimeout(60)
     client, _ = listener.accept()
     client.setblocking(False)
-    data, halted = b'', False
+    data, halted, used = b'', False, False
     while True:
         b = s.b
         try:
-            part = client.recv(65536)
-            if not part:
+            try:
+                part = client.recv(65536)
+            except ConnectionResetError:
+                part = b''
+            if not part and used:
                 return
-            data += part
+            if not part:                                             # scope.py бросает попытку через секунду, а порт мог открыться
+                client.close()                                       # как раз в этот миг: ждём следующую, а не выходим
+                client, _ = listener.accept()
+                client.setblocking(False)
+                continue
+            data, used = data + part, True
         except BlockingIOError:
             pass
         while b'\x1a' in data:

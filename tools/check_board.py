@@ -32,6 +32,16 @@ def session(d, port, emulate, *actions):
     return d, port, emulate, actions
 
 
+def told(e):
+    """Что сказал сам эмулятор: scope.py видит только, что связь пропала, а причина бывает здесь."""
+    try:
+        code = f'вышел сам, код {e.wait(2)}'
+    except subprocess.TimeoutExpired:
+        code = 'ещё работал'
+        stop([e])
+    return f'\nЭмулятор {code}, его вывод:\n{e.communicate()[0]}'
+
+
 def finish(s):
     """scope.py ждёт прибор 10 секунд, а эмулятор с --upset сначала включается: пробуем, пока не откроет порт."""
     d, port, emulate, actions = s
@@ -42,8 +52,8 @@ def finish(s):
             r = start(SCOPE, '--port', str(port), *actions, cwd=d)
             out = r.communicate(timeout=LIMIT)[0]
             if 'никто не отвечает' not in out or e.poll() is not None:
-                return r.returncode, out
-        return 1, 'эмулятор не открыл порт'
+                return r.returncode, out + (told(e) if r.returncode else '')
+        return 1, 'эмулятор не открыл порт' + told(e)
     finally:
         stop([e])
 
