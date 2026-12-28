@@ -249,20 +249,47 @@ static void popupColumn(uint16_t* plot, const Popup& p, int x, const Theme& t) {
     stretchedColumn(plot, 0, kPlotH, x, centered(p.value, Popup::kValue), kTop + 4 + 2 * Popup::kCaption, Popup::kValue, p.color, p.value);
 }
 
-uint32_t stillPart(const Scene& s, int end) {
+void Box::add(const Box& b) {
+    if (b.x0 == b.x1) return;
+    if (x0 == x1) { *this = b; return; }
+    x0 = std::min(x0, b.x0);
+    x1 = std::max(x1, b.x1);
+    y0 = std::min(y0, b.y0);
+    y1 = std::max(y1, b.y1);
+}
+
+struct Print {
     uint32_t h = 2166136261u;
-    const auto add = [&h](uint32_t v) { h = (h ^ v) * 16777619u; h ^= h >> 15; };
-    const auto word = [&](const char* t) { do add(uint8_t(*t)); while (*t++); };
-    for (const int v : {end, int(s.grid), s.groundY, s.seenTop, s.seenBottom, s.levelY, s.trigX, int(s.levelActive) | int(s.positionActive) << 1 | int(s.cursors) << 2,
-                        s.cursorActive, s.texts}) add(uint32_t(v));
-    add(uint32_t(reinterpret_cast<uintptr_t>(s.theme)));
-    if (s.cursors) for (int i = 0; i < 2; ++i) { add(uint32_t(s.cursorX[i])); add(uint32_t(s.cursorY[i])); }
-    for (int i = 0; i < s.texts; ++i) {
-        const TextItem& t = s.text[i];
+    void add(uint32_t v) { h = (h ^ v) * 16777619u; h ^= h >> 15; }
+    void word(const char* t) { do add(uint8_t(*t)); while (*t++); }
+    void text(const TextItem& t) {
         add(uint32_t(t.x) << 16 | uint16_t(t.y));
         add(uint32_t(t.font) << 16 | t.color);
         word(t.text);
     }
+};
+
+uint32_t cornerPart(const Scene& s, Box& place) {
+    Print p;
+    place = {};
+    for (int i = s.texts - s.corners; i < s.texts; ++i) {
+        const TextItem& t = s.text[i];
+        p.text(t);
+        const int y = t.y - kFieldY;                       // фон приглушён на столбец шире букв с каждой стороны
+        place.add({int16_t(t.x - 1), int16_t(t.x + textW(t.text, t.font) + 1), uint8_t(y), uint8_t(y + fontH(t.font))});
+    }
+    return p.h ? p.h : 1;
+}
+
+uint32_t stillPart(const Scene& s, int end) {
+    Print p;
+    const auto add = [&p](uint32_t v) { p.add(v); };
+    const auto word = [&p](const char* t) { p.word(t); };
+    for (const int v : {end, int(s.grid), s.groundY, s.seenTop, s.seenBottom, s.levelY, s.trigX, int(s.levelActive) | int(s.positionActive) << 1 | int(s.cursors) << 2,
+                        s.cursorActive, s.texts - s.corners}) add(uint32_t(v));
+    add(uint32_t(reinterpret_cast<uintptr_t>(s.theme)));
+    if (s.cursors) for (int i = 0; i < 2; ++i) { add(uint32_t(s.cursorX[i])); add(uint32_t(s.cursorY[i])); }
+    for (int i = 0; i < s.texts - s.corners; ++i) p.text(s.text[i]);
     add(s.popup != nullptr);
     if (s.popup) {
         for (const int v : {s.popup->x, s.popup->w, int(s.popup->color)}) add(uint32_t(v));
@@ -275,7 +302,7 @@ uint32_t stillPart(const Scene& s, int end) {
         for (const Column c : s.ref->col) add(uint32_t(c.lo) << 16 | c.hi);
         hal::spent(kWaveW * 10);
     }
-    return h ? h : 1;
+    return p.h ? p.h : 1;
 }
 
 void drawField(const Scene& s, int from, int to, Painted* was, bool only) {
@@ -315,6 +342,7 @@ void drawField(const Scene& s, int from, int to, Painted* was, bool only) {
             was->top[x] = uint8_t(beam.empty() ? 1 : beam.top);
             was->bottom[x] = uint8_t(beam.empty() ? 0 : beam.bottom);
             if (only) {
+                if (sx >= s.patch.x0 && sx < s.patch.x1) both.add({s.patch.y0, s.patch.y1 - 1});
                 if (both.empty()) continue;
                 r0 = both.top;
                 r1 = both.bottom;

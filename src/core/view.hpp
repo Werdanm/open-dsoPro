@@ -47,6 +47,11 @@ constexpr int kPlotY = kFieldY - 1, kPlotH = kWaveH + 2;     // вместе с 
 enum class Grid : uint8_t { Full, Axes, Off };
 
 struct Reference;
+struct Box {                                // столбцы экрана [x0, x1) и строки поля [y0, y1); x0 == x1 = пусто
+    int16_t x0 = 0, x1 = 0;
+    uint8_t y0 = 0, y1 = 0;
+    void add(const Box& b);
+};
 struct Scene : Vertical {
     const Theme* theme = &kDark;
     const View* view = nullptr;
@@ -66,6 +71,8 @@ struct Scene : Vertical {
     int cursorX[2]{}, cursorY[2]{}, cursorActive = 0;
     const TextItem* text = nullptr;
     int texts = 0;
+    int corners = 0;                        // столько последних из них меняются отдельно от остального: им полный кадр не нужен
+    Box patch;                              // при only вывести ещё и эти строки
     const Popup* popup = nullptr;
 };
 // Где на экране сейчас луч. От кадра к кадру меняется только он, поэтому обычно хватает вывести строки, где он был и где стал:
@@ -76,7 +83,9 @@ struct Painted {
 // Отпечаток всего, кроме луча: сетка, метки, надписи, курсоры, опорная кривая. Другой отпечаток = нужен полный кадр.
 // Новое поле в Scene, которое меняет картинку вне луча, надо добавить и сюда. Проверяет тест partialFrameIsWhole. Нулём не бывает.
 uint32_t stillPart(const Scene& s, int end);
-// Столбцы экрана [from, to), 0..319. only: вывести лишь строки луча, прежние (из was) и новые; остальное на экране уже верно.
+// То же о последних надписях, corners, и место, которое они занимают.
+uint32_t cornerPart(const Scene& s, Box& place);
+// Столбцы экрана [from, to), 0..319. only: вывести лишь patch и строки луча, прежние (из was) и новые; остальное на экране уже верно.
 // was = nullptr: рисуем не на экран, запоминать нечего.
 void drawField(const Scene& s, int from, int to, Painted* was = nullptr, bool only = false);
 

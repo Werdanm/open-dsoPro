@@ -23,6 +23,7 @@ struct Settings {
     bool light = false, phosphor = false, russian = false;
     bool afterglow = false;                 // люминофор копит яркость за много захватов; без phosphor не бывает
     bool popup = true;                      // окно с новым значением после нажатия
+    bool info = true;                       // справа вверху не только предупреждения, но и обычные сведения
     bool fast20 = false;                    // 20 млн выборок вместо 15 во всех режимах; Normal и Single при этом пропускают события
     uint8_t average = 0;                    // номер в kAverages; вместе с люминофором не бывает
     uint8_t persist = 4;                    // номер в kFadeMs
@@ -53,7 +54,7 @@ enum class MenuItem : uint8_t {
     Freq, Period, Duty, Vpp, Rms, Avg, Max, Min, Rate, Area,
     Acquire, Fast20, AliasCheck,
     Mode, Type, Condition, Width, Noise, Holdoff, Pretrigger,
-    Curve, Trace, Persist, Theme, Grid, Reference, Popup,
+    Curve, Trace, Persist, Theme, Grid, Reference, Popup, Info,
     Language, Zero, Volts, Defaults, SelfTest, Version,
     AFile, NoFiles, OpenFile, DeleteFile,
     SavePng, SaveRaw, SaveBoth, Cancel

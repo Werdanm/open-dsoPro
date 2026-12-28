@@ -26,7 +26,7 @@ void encode(const Saved& s, uint8_t* d) {
         oldFade(t.persist), uint8_t(t.acquire), uint8_t(t.grid), flags, uint8_t(s.tb), uint8_t(s.range), uint8_t(s.mode),
         uint8_t(s.groundPx), uint8_t(s.trigX), uint8_t(s.trigX >> 8),
         uint8_t(s.levelUv), uint8_t(s.levelUv >> 8), uint8_t(s.levelUv >> 16), uint8_t(s.levelUv >> 24),
-        t.average, t.pretrigger, uint8_t(int(!t.popup) | int(!t.aliasCheck) << 1 | int(t.phosphor && !t.afterglow) << 2 | int(t.whole) << 3),
+        t.average, t.pretrigger, uint8_t(int(!t.popup) | int(!t.aliasCheck) << 1 | int(t.phosphor && !t.afterglow) << 2 | int(t.whole) << 3 | int(!t.info) << 4),
         uint8_t(t.persist + 1)};                         // в записях прежних версий здесь нули
     static_assert(sizeof body <= kCrcAt - 4);
     std::memcpy(d + 4, body, sizeof body);
@@ -60,10 +60,11 @@ bool decode(const uint8_t* d, Saved& out) {
     t.average = p[21];
     if (p[22] > 9) return false;
     if (p[22]) t.pretrigger = p[22];                      // 0: прежняя версия, остаётся обычное значение
-    if (p[23] > 15) return false;
+    if (p[23] > 31) return false;
     t.popup = !(p[23] & 1);                               // наоборот: в прежних записях нуль, а окно и проверка по умолчанию есть
     t.aliasCheck = !(p[23] & 2);
     t.whole = p[23] & 8;
+    t.info = !(p[23] & 16);
     t.afterglow = t.phosphor && !(p[23] & 4);             // раньше люминофор на быстрых развёртках копил всегда
     t.curve = Curve(p[10] >> 5 & 3);
     t.russian = p[10] & 128;

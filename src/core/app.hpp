@@ -176,6 +176,7 @@ private:
     void showPlan(const SamplePlan& plan, const CaptureConfig& c);
     void showCapture(uint32_t adcPeriod, uint32_t period, uint32_t points);
     void layoutText();
+    void layoutCorner();
     const char* stateLabel(uint16_t& color) const;
 
     uint64_t spp() const { return last_.period ? (windowCycles(tb_) << 16) / kWaveW / last_.period : 65536; }
@@ -271,6 +272,10 @@ private:
     int end_ = 320;                         // до какого столбца рассчитан этот кадр
     Painted painted_;                       // где на экране луч
     uint32_t still_ = 0, shownStill_ = 0;   // отпечаток остального: у этого кадра и на экране, 0 = поле затёрто или не дорисовано
+    Box shownBox_;                          // место надписей угла на экране
+    uint32_t shownCorner_ = 0;              // и их отпечаток, 0 = не дорисованы
+    bool cornerDirty_ = false;
+    int16_t cornerY_ = 0;                   // первая свободная строка справа вверху
     bool onlyBeam_ = false;                 // в этом кадре выводим только строки луча
     void wipeField() { still_ = shownStill_ = 0; }   // что-то нарисовано поверх поля
     bool fieldDirty_ = false, textDirty_ = true;
@@ -295,8 +300,8 @@ private:
     const char* toast_ = nullptr;
     char toastLine_[40] = {};                // первая строка сообщения, если строк две
     int watchShown_ = -1;                   // доля времени наблюдения, -1 = не ждём, или kBlind
-    // Пока прибор видит всё, хватает плашки WAIT: надпись стоила бы полной перерисовки поля до и после каждого события.
-    static constexpr bool watchVisible(int share) { return share != -1 && share != 100; }
+    // Когда прибор видит всё, глаз серый и стоит в обычных сведениях: без них его нет.
+    bool watchVisible(int share) const { return share >= 0 && (share != 100 || set_.info); }
     uint32_t minWidthNs_ = 0;               // условие «короче» невыполнимо, нужна ширина не меньше этой; 0 = всё в порядке
     uint64_t watchAt_ = 0;
     uint32_t capPeriod_ = 0;                // подпись внизу: тактов на выборку АЦП

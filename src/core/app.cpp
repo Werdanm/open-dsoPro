@@ -1163,6 +1163,7 @@ void App::menuAction(MenuItem item, int dir) {
         case I::Language: set_.russian = gRussian = !set_.russian; redrawAll(); return;
         case I::Grid: set_.grid = step(set_.grid, d, 3); return;
         case I::Popup: set_.popup = !set_.popup; return;
+        case I::Info: set_.info = !set_.info; textDirty_ = true; return;
         case I::Curve:                                    // это только рисование: захват, лента и ожидание идут дальше
             set_.curve = step(set_.curve, d, 3);
             if (recLive_) rebuild();                      // карту люминофора обновит accumulate()
@@ -1299,6 +1300,7 @@ void App::menuValue(MenuItem item, char* out) const {
         case I::Area: put(out, set_.whole ? tr("Record", "Запись"_ru) : tr("Screen", "Экран"_ru)); break;
         case I::AliasCheck: put(out, set_.aliasCheck ? tr("On", "Вкл"_ru) : off); break;
         case I::Popup: put(out, set_.popup ? tr("On", "Вкл"_ru) : off); break;
+        case I::Info: put(out, set_.info ? tr("On", "Вкл"_ru) : off); break;
         case I::Reference: put(out, ref_.on ? tr("On", "Вкл"_ru) : off); break;
         case I::Persist: if (kFadeMs[set_.persist]) si(out, kFadeMs[set_.persist], -3, "s"); else put(out, tr("Never", "Нет"_ru)); break;
         case I::Acquire: put(out, set_.acquire == Acquire::Auto ? tr("Auto", "Авто"_ru) : set_.acquire == Acquire::Normal ? tr("Normal", "Обычная"_ru) : set_.acquire == Acquire::Peak ? "Peak" : "HD"); break;
@@ -1421,7 +1423,8 @@ void App::updateWatch(uint64_t t) {
     const bool same = pulse == pulseNs_ && (now == watchShown_ || (now >= 0 && watchShown_ >= 0 && watchShown_ != 100 &&
                                              (t - watchAt_ < 2000 * kMs || (now != 100 && std::abs(now - watchShown_) < 3))));
     if (same) return;
-    if (watchVisible(now) || watchVisible(watchShown_) || pulse != pulseNs_) textDirty_ = fieldDirty_ = true;
+    if (now == kBlind || watchShown_ == kBlind) textDirty_ = fieldDirty_ = true;
+    else if (watchVisible(now) || watchVisible(watchShown_)) cornerDirty_ = fieldDirty_ = true;   // остальные надписи и поле не трогаем
     pulseNs_ = pulse;
     watchShown_ = now;
     watchAt_ = t;
@@ -1849,6 +1852,7 @@ void App::startDrawing() {
     // Цифры обновляем четыре раза в секунду, иначе последний знак не прочитать.
     const uint64_t t = hal::now();
     if (textDirty_ || (!afterSilence_ && t - lastRead_ > 250 * kMs)) { lastRead_ = t; textDirty_ = false; layoutText(); }
+    else if (cornerDirty_) layoutCorner();
     layoutPopup();
     Scene& s = scene_;
     s.theme = &theme();
@@ -1887,6 +1891,14 @@ void App::startDrawing() {
     still_ = stillPart(s, end_);
     onlyBeam_ = still_ == shownStill_;
     if (!onlyBeam_) shownStill_ = 0;
+    // Надписи угла появляются в ожидании и пропадают с событием. Ради них выводим только их место, прежнее и новое.
+    Box place;
+    s.patch = {};
+    if (cornerPart(s, place) != shownCorner_) {
+        shownCorner_ = 0;
+        shownBox_.add(place);
+        s.patch = shownBox_;
+    }
     drawX_ = 0;
     fieldDirty_ = false;
 }
@@ -1898,7 +1910,10 @@ void App::drawColumns() {
     // Снимок в файл собирается полосами в памяти: там нужны целые столбцы, а на экране ничего не меняется.
     drawField(scene_, drawX_, to, hal::tap ? nullptr : &painted_, onlyBeam_ && !hal::tap);
     drawX_ = to;
-    if (drawX_ >= fieldEnd() && !hal::tap) shownStill_ = still_;
+    if (drawX_ >= fieldEnd() && !hal::tap) {
+        shownStill_ = still_;
+        shownCorner_ = cornerPart(scene_, shownBox_);
+    }
 }
 
 // Один небольшой кусок экрана за вызов, чтобы поиск триггера не отставал.
@@ -1954,16 +1969,16 @@ void App::drawPart(uint32_t part) {
             break;
         case PBattery: drawBattery(); break;
         case PMode:
-            solid(0, 60, modeName(mode_), false);
+            solid(0, 62, modeName(mode_), false);
             break;
-        case PProbe: solid(62, 31, x10_ ? "X10" : "X1", false); break;
-        case PCoupling: solid(95, 22, ac_ ? "AC" : "DC", false); break;
+        case PProbe: solid(64, 35, x10_ ? "X10" : "X1", false); break;
+        case PCoupling: solid(101, 26, ac_ ? "AC" : "DC", false); break;
         case PTrigger: {
             // У импульсного триггера важнее ширина из условия, уровень виден линией на графике.
             char* const e = put(b, kTrigIcon[int(set_.type)]);
             if (set_.type < TrigType::PulseHigh) si(e, levelUv_, -6, "V");
             else si(put(e, set_.cond == WidthCond::Shorter ? "<" : ">"), kWidths[set_.width], -9, "s");
-            constexpr int kX = 119, kW = 80, kPointsX = kX + kW + 2, kRateX = 235;
+            constexpr int kX = 129, kW = 80, kPointsX = kX + kW + 2, kRateX = 249;
             const bool on = focus_ == Focus::Level;
             const uint16_t fill = on ? t.focus : t.plaque;
             drawPlaque({.x = kX, .y = kBottomY, .w = kW, .h = kBottomH, .outside = t.bar, .fill = fill, .color = on ? t.focusText : t.plaqueText,
@@ -1977,7 +1992,7 @@ void App::drawPart(uint32_t part) {
             drawPlaque({.x = kPointsX, .y = kBottomY, .w = kPointsW, .h = kBottomH, .outside = t.bar, .fill = t.plaque, .color = t.plaqueText,
                         .border = t.plaque, .font = fontFor(textW(b, Font::Small) / fontW(Font::Small), kPointsW - 4)}, b);
             b[0] = 0;
-            if (capPeriod_) si(b, hal::kCpuHz / capPeriod_, 0, "Sa/s");
+            if (capPeriod_) si(b, hal::kCpuHz / capPeriod_, 0, "Sa");   // без /s: места мало
             solid(kRateX, 320 - kRateX, b, false);
             break;
         }
@@ -2191,10 +2206,10 @@ void App::layoutText() {
     const char* const bad = last_.lost ? tr("DATA LOST", "ПОТЕРИ"_ru)
                           : meas_.valid && (levels().min == 0 || levels().max == 255) ? tr("CLIP", "ЗАШКАЛ"_ru) : nullptr;
     // Карта яркости занимает большую часть памяти: отсюда и короткая запись.
-    const char* const mode = mapOn_ ? tr("Persist", "Послесв"_ru) : !last_.length || last_.decim() <= 1 ? nullptr
+    const char* const mode = !set_.info ? nullptr : mapOn_ ? tr("Persist", "Послесв"_ru) : !last_.length || last_.decim() <= 1 ? nullptr
                            : last_.store == Store::Peak ? "Peak" : "HD";
-    // Справа три строки по смыслу: что не так с записью; что это за запись и можно ли ей верить; чего ждёт триггер.
-    // Вторая поднимается на место первой, если та свободна и слева нет 1/Δt курсоров.
+    // Справа строки по смыслу: что не так с записью; что это за запись и можно ли ей верить; чего ждёт триггер (layoutCorner).
+    // Каждая поднимается на свободное место, если слева нет 1/Δt курсоров.
     const bool alias = running_ && verdict_ >= Look::Few && !stale_;
     const Font sf = tight ? Font::Small : Font::Big;
     int at = right;                                       // правый край следующей надписи, строка набирается справа налево
@@ -2213,7 +2228,7 @@ void App::layoutText() {
         put(add(0, y1, t.bad, sf), "ALIAS");
         place();
     }
-    const bool frames = averaged() > 1 && !(narrow && alias);   // рядом с меню вместе не входят
+    const bool frames = set_.info && averaged() > 1 && !(narrow && alias);   // рядом с меню вместе не входят
     if (!tight && (mode || frames)) {                     // вид записи и сколько кадров уже накоплено
         char* e = add(0, y1, t.muted, sf);
         if (mode) e = put(e, mode);
@@ -2229,18 +2244,7 @@ void App::layoutText() {
         si(put(s, narrow ? tr("MIN WIDTH ", "МИН. ШИРИНА "_ru) : tr("WIDTH TOO LOW! MIN ", "ШИРИНА МАЛА! МИН. "_ru)), minWidthNs_, -9, "s");
         items_[n - 1].x = int16_t(std::max(kFieldX + 2, kFieldX + (fieldEnd() - kFieldX - textW(s, Font::Medium)) / 2));
     }
-    // С WIDTH TOO LOW третья строка не встречается: там обещать долю нечего.
-    const int y2 = top + 2 * kStep;
-    at = right;
-    // Событий нет, а импульсы идут: показываем их ширину, иначе не понять, что не так с условием.
-    if (watchShown_ >= 0 && !toast_ && pulseNs_) {
-        si(put(add(0, y2, t.trigger, sf), kTrigIcon[int(set_.type)]), pulseNs_, -9, "s");
-        place();
-    }
-    if (watchShown_ >= 0 && watchVisible(watchShown_)) {
-        put(si(put(add(0, y2, t.bad, sf), "\x08\x09 "), watchShown_, 0, ""), "%");   // глаз и доля
-        place();
-    }
+    cornerY_ = int16_t(tight ? top + 2 * kStep : y1 + (alias || mode || frames ? kStep : 0));   // рядом с меню две строки заняты курсорами
     if (toast_) {
         for (int line = 0; line < (second ? 2 : 1); ++line) {
             const char* const s = line ? second : second ? toastLine_ : toast_;   // без копии в pool_: сообщение длиннее обычной надписи
@@ -2250,6 +2254,51 @@ void App::layoutText() {
     }
     scene_.text = items_;
     scene_.texts = n;
+    scene_.corners = 0;
+    layoutCorner();
+}
+
+// Чего ждёт триггер: только пока он ждёт. Стоят последними, и меняются без остальных надписей.
+void App::layoutCorner() {
+    cornerDirty_ = false;
+    const Theme& t = theme();
+    const bool narrow = menu_.open();
+    const Font f = narrow && cursors_ ? Font::Small : Font::Big;
+    const int right = narrow ? kMenuX - 5 : 306;
+    int n = scene_.texts - scene_.corners, at = right;
+    const int first = n;
+    auto add = [&](int y, uint16_t color) -> char* {
+        if (n == kTexts) --n;
+        items_[n] = {0, int16_t(y), f, color, pool_[n]};
+        pool_[n][0] = 0;
+        return pool_[n++];
+    };
+    auto place = [&] {
+        at -= textW(items_[n - 1].text, f);
+        items_[n - 1].x = int16_t(at);
+        at -= fontW(f);
+    };
+    // Вместе с WIDTH TOO LOW не встречается: там обещать нечего.
+    if (watchVisible(watchShown_)) {
+        const bool all = watchShown_ == 100;
+        // Импульс не короче выборки хотя бы одной да достанется. Округляем вверх: обещание должно быть честным.
+        if (set_.info && capPeriod_) {
+            si(put(add(cornerY_, t.muted), all ? "\x08\x09 " : ""), (int64_t(capPeriod_) * 1000 + hal::kCyclesPerUs - 1) / hal::kCyclesPerUs, -9, "s");
+            place();
+        }
+        if (!all) {
+            put(si(put(add(cornerY_, t.bad), "\x08\x09 "), watchShown_, 0, ""), "%");   // глаз и доля
+            place();
+        }
+    }
+    // Событий нет, а импульсы идут: показываем их ширину, иначе не понять, что не так с условием.
+    if (set_.info && watchShown_ >= 0 && !toast_ && pulseNs_ && n < kTexts) {   // глаз вытеснять нельзя
+        at = right;
+        si(put(add(cornerY_ + fontH(Font::Big) + 1, t.trigger), kTrigIcon[int(set_.type)]), pulseNs_, -9, "s");
+        place();
+    }
+    scene_.texts = n;
+    scene_.corners = n - std::min(first, n);
 }
 
 }  // namespace dso
