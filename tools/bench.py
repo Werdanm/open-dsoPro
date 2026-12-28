@@ -200,8 +200,10 @@ class Screen:
         """Сколько света в столбце x (с соседями: фронт может лечь на границу), худшая из строк rows."""
         return min(max(self.trace(i, y) for i in range(x - 2, x + 3)) for y in rows)
 
-    def floor(self, x):
-        return max(self.trace(x, y) for y in range(MIDDLE_Y - 6, MIDDLE_Y + 7))
+    def floor(self, columns):
+        """Яркость линии нуля, средняя по столбцам. Уровень каждого пикселя послесвечения набирается случайно и гуляет на ступень-другую,
+        сколько кадров ни копи, поэтому по одному столбцу судить нельзя."""
+        return statistics.mean(max(self.trace(x, y) for y in range(MIDDLE_Y - 6, MIDDLE_Y + 7)) for x in columns)
 
 
 def compare(a, b):
@@ -263,15 +265,16 @@ def phosphor(b):
     b.check(seen > 20, f'редкий: {seen}')
     b.check(empty == 0, f'между ними {"пусто" if not empty else f"мусор яркостью {empty}"}')
     # Сами спады одинаково бледные, поэтому яркость сравниваем на линии нуля: между спадами там только редкий импульс.
-    main, seen = s.floor(usual + 15), s.floor(rare + 30)
-    b.check(20 < seen < main * 0.8, f'на линии нуля редкий {seen}, все вместе {main}')
+    after = range(rare + 14, rare + 34)
+    main, seen = s.floor(range(usual + 8, usual + 24)), s.floor(after)
+    b.check(20 < seen < main * 0.8, f'на линии нуля редкий {seen:.0f}, все вместе {main:.0f}')
     b.signal('pulses 4000 200 0 0 0')
     b.menu(DISPLAY, (PERSIST, 'right'))                              # по кругу на 0,5 с
     b.scope.wait(4000)
     s = b.screen('faded')
     left = s.ink(rare, rows)
-    left = max(left, s.floor(rare + 30))
-    b.check(left == 0, 'после пропажи погас' if not left else f'после пропажи НЕ погас: {left}')
+    left = max(left, s.floor(after))
+    b.check(left == 0, 'после пропажи погас' if not left else f'после пропажи НЕ погас: {left:.1f}')
     b.check(s.ink(usual, rows) > 20, 'обычный остался' if s.ink(usual, rows) > 20 else 'обычный тоже пропал')
 
 
