@@ -7,6 +7,7 @@
 namespace dso {
 namespace {
 constexpr uint16_t kNone = 0xFFFF;                        // столько не бывает: 255 × 256 = 65280
+constexpr int kStale = 255;                               // захватов без единой выборки в столбце, после которых точка стирается
 
 // Новое значение в среднее из frames кадров, с округлением.
 void blendIn(uint16_t& mean, int v, int frames) {
@@ -19,14 +20,37 @@ void blendIn(uint16_t& mean, int v, int frames) {
 // Сигнал на входе сменился. Без этого прежний исчезал бы долго: в Dots столбец обновляется раз в 15...20 захватов, и точки
 // ползли бы к новому сигналу секундами. Сравниваем с обычным расхождением, а не с порогом: на данных UART захваты не похожи
 // друг на друга всегда, и начинать из-за этого заново незачем. По той же причине мало нескольких захватов: на импульсах разной ширины
-// и на шумном синусе непохожих бывает и восемь подряд. Числа подобраны по записи 280 тысяч захватов восьми видов сигнала.
+// и на шумном синусе непохожих бывает и восемь подряд. Порог и число 12 подобраны по записи 280 тысяч
+// захватов, ещё когда непохожие считались подряд.
+// Непохожий идёт в обычное расхождение вполовину: иначе порог рос бы вслед за новым сигналом, а совсем без него ложно
+// срабатывали бы импульсы, среди которых каждый третий или десятый другой ширины. А похожий снимает один балл, а не весь счёт:
+// где на период две выборки, как на 7 МГц, новый сигнал местами совпадает со старым, и двенадцати подряд можно не дождаться.
 bool Average::changed(uint32_t moved, uint32_t compared) {
     if (!compared) return false;
     const int off = int(moved / compared);
-    odd_ = judged_ >= 16 && off > 2 * usual_ + 2 * 256 ? odd_ + 1 : 0;
+    if (judged_ >= 16 && off > 2 * usual_ + 2 * 256) {
+        usual_ += (off - usual_) / (judged_ * 2);
+        return ++odd_ >= 12;
+    }
+    odd_ = std::max(odd_ - 1, 0);
     judged_ = std::min(judged_ + 1, 64);
     usual_ += (off - usual_) / judged_;
-    return odd_ >= 12;
+    return false;
+}
+
+// Смена, которую changed() не видит: на 7 МГц захваты и так далеки от среднего, и после перехода на 5 МГц расхождение растёт меньше чем
+// вдвое. Зато у прежнего сигнала, как бы он ни шумел, соседние выборки столбца не ближе друг к другу, чем к среднему, а новый сигнал
+// повторяет сам себя вдали от старого среднего. Копим разность с запасом в полтора раза и 3 кода; один захват добавляет не больше 8 кодов.
+// Пачки разных импульсов по очереди выглядят так же, поэтому после каждого сброса порог удваивается, а через 1000 захватов снижается.
+bool Average::leftBehind(uint32_t moved, uint32_t near, uint32_t compared) {
+    if (!compared) return false;
+    apart_ = std::max(apart_ + std::min(int(moved / compared) - int(near / compared) * 3 / 2 - 3 * 256, 8 * 256), 0);
+    calm_ = doubt_ ? calm_ + 1 : 0;
+    if (calm_ >= 1000) { --doubt_; calm_ = 0; }
+    if (apart_ < (128 * 256) << doubt_) return false;
+    doubt_ = std::min(doubt_ + 1, 3);
+    calm_ = 0;
+    return true;
 }
 
 void Average::add(const Record& r, const Horizontal& h, int most) {
@@ -41,21 +65,38 @@ void Average::add(const Record& r, const Horizontal& h, int most) {
     uint16_t* const p = point();
     if (dots) {
         // Каждый захват попадает между прежними выборками, поэтому столбцы заполняются постепенно, и счёт у каждого свой.
-        // Границы столбцов здесь не нужны, в их памяти он и лежит.
+        // Границы столбцов здесь не нужны, в их памяти он и лежит, а рядом последняя выборка столбца (старший байт)
+        // и счёт захватов, которые в него не попали (младший): на 7 МГц
+        // выборки ложатся не во все столбцы, и если смену сигнала не заметили, прежние точки там остались бы навсегда.
         uint16_t* const count = edges();
-        uint32_t moved = 0, compared = 0;
+        // Сравниваем только с устоявшимися столбцами. На 7 МГц часть столбцов пуста, новый сигнал их заполняет, и там
+        // он сравнивался бы сам с собой. Захват, который попал в основном в такие, ни о чём не говорит.
+        uint32_t moved = 0, near = 0, compared = 0, hits = 0;
+        int top = 0;
+        for (int x = 0; x < kWaveW && frames_ > 1; ++x) if (count[2 * x] != kNone) top = std::max<int>(top, count[2 * x]);
         for (int x = 0; x < kWaveW; ++x) {
-            if (frames_ == 1) { p[2 * x] = kNone; count[2 * x] = count[2 * x + 1] = kNone; }
+            if (frames_ == 1) { p[2 * x] = count[2 * x] = kNone; count[2 * x + 1] = 0; }
             const int64_t a = r.trigQ16 + int64_t(x - h.trigX) * int64_t(h.sppQ16), i = (a + 0xFFFF) >> 16;
             if (i >= 0 && i <= last && i << 16 < a + int64_t(h.sppQ16)) {
                 const int seen = count[2 * x] == kNone ? 1 : std::min(count[2 * x] + 1, most), v = r.q4(uint32_t(i)) * 16;
-                if (seen > 1) { moved += uint32_t(std::abs(v - p[2 * x])); ++compared; }
+                ++hits;
+                if (seen > 1 && seen * 4 >= top) {
+                    moved += uint32_t(std::abs(v - p[2 * x]));
+                    near += uint32_t(std::abs(v - (count[2 * x + 1] & 0xFF00)));
+                    ++compared;
+                }
                 blendIn(p[2 * x], v, seen);
                 count[2 * x] = uint16_t(seen);
+                count[2 * x + 1] = uint16_t(v & 0xFF00);
+            } else if (p[2 * x] != kNone && (++count[2 * x + 1] & 0xFF) == kStale) {
+                p[2 * x] = count[2 * x] = kNone;
+                count[2 * x + 1] = 0;
             }
             p[2 * x + 1] = p[2 * x];
         }
-        if (changed(moved, compared)) { clear(); add(r, h, most); }
+        if (compared * 2 < hits) return;
+        const bool odd = changed(moved, compared), left = leftBehind(moved, near, compared);
+        if (odd || left) { clear(); add(r, h, most); }
         return;
     }
     uint32_t moved = 0, compared = 0;

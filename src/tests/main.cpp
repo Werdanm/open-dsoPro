@@ -3947,6 +3947,106 @@ static void averageFollowsTheSignal() {
         CHECK(steady);
     }
 }
+static double fastWave(int shape, double hz, double t);
+static void averageLeavesSevenMegahertz() {
+    // На 7 МГц две выборки на период: захваты и так сильно расходятся, а часть столбцов пуста. В Dots смену частоты прибор
+    // там не замечал, и старые точки ползли к новому сигналу секундами. Совсем без промахов нельзя: сигналы местами совпадают.
+    static double hz;
+    int cases = 0, slow = 0;
+    for (int tb : {kFastest, 0}) for (double to : {1.00037e6, 3.00111e6, 5.00185e6}) for (int phase = 0; phase < 4; ++phase) {
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        sim::noiseCodes = 1;
+        hz = 1.00037e6;
+        sim::setSignal([](double t) { return fastWave(2, hz, t); });
+        levelTo(app, 1'650'000);
+        setItem(app, MenuPage::Display, MenuItem::Curve, 2);
+        setItem(app, MenuPage::Display, MenuItem::Trace, 5);
+        toTimebase(app, tb);
+        hz = 7.00259e6;
+        runFor(app, 1200 + phase * 373);
+        CHECK(app.averaged() == 64);
+        hz = to;
+        bool again = false;
+        for (int k = 0; k < 40 && !again; ++k) { runFor(app, 10); again = app.averaged() < 64; }
+        ++cases;
+        slow += !again;
+    }
+    if (slow > 3) std::printf("  slow %d of %d\n", slow, cases);
+    CHECK(slow <= 3);
+}
+static double dividedSquare(double mhz, double t) {
+    // Меандр как с генератора на ESP32: 80 МГц через делитель с 8 дробными битами, два счёта на период. Фронты стоят на сетке
+    // 12,5 нс, поэтому на 7 МГц они дрожат, а на 5 МГц нет. Дальше RC 56 нс. Частоты и форма сняты с прибора.
+    const double div = std::floor(40.0 / mhz * 256 + 0.5) / 256, tick = t * 80e6;
+    double k = std::floor(tick / div) + 1;
+    while (std::floor(k * div) > tick) --k;
+    static double lastDiv, lastK, v;                      // напряжение на последнем фронте: соседние выборки часто попадают на тот же
+    const auto level = [](double n) { return std::fmod(n, 2) ? 0.0 : 3.38; };
+    const auto settle = [](double from, double to, double ticks) { return to + (from - to) * std::exp(-ticks / 80e6 / 56e-9); };
+    if (div != lastDiv || k != lastK) {
+        const bool near = div == lastDiv && k > lastK && k - lastK < 6;
+        if (!near) v = 1.7;
+        for (double n = near ? lastK : k - 6; n < k; ++n) v = settle(v, level(n), std::floor((n + 1) * div) - std::floor(n * div));
+        lastDiv = div;
+        lastK = k;
+    }
+    return settle(v, level(k), tick - std::floor(k * div));
+}
+static void averageLeavesTheRealSeven() {
+    // Из-за дрожания захваты 7 МГц и сами далеки от среднего, и переход на 5 МГц увеличивает расхождение меньше чем вдвое.
+    // На приборе его не замечали 25 раз из 28, и точки ползли к новому сигналу до десяти секунд.
+    static double mhz;
+    int cases = 0, slow = 0;
+    for (int tb : {kFastest, 0}) for (int most : {4, 5}) for (int phase = 0; phase < 4; ++phase) {
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        sim::noiseCodes = 1;
+        mhz = 1;
+        sim::setSignal([](double t) { return dividedSquare(mhz, t); });
+        levelTo(app, 1'650'000);
+        setItem(app, MenuPage::Display, MenuItem::Curve, 2);
+        setItem(app, MenuPage::Display, MenuItem::Trace, most);
+        toTimebase(app, tb);
+        mhz = 7;
+        runFor(app, 500 + phase * 137);
+        const int full = app.averaged();
+        bool steady = true;
+        for (int k = 0; k < 200; ++k) { runFor(app, 1); steady &= app.averaged() == full; }
+        CHECK(steady && full == (most == 4 ? 16 : 64));
+        mhz = 5;
+        bool again = false;
+        for (int k = 0; k < 400 && !again; ++k) { runFor(app, 1); again = app.averaged() < full; }
+        ++cases;
+        slow += !again;
+    }
+    if (slow > 1) std::printf("  slow %d of %d\n", slow, cases);
+    CHECK(slow <= 1);
+}
+static void averageForgetsOldDots() {
+    // Обратный переход: на 7 МГц выборки ложатся не во все столбцы. Если смену не заметили, точки прежнего сигнала в остальных
+    // никто не обновлял, и они оставались навсегда. С шумом среднее меняется от каждой выборки, а нетронутое стоит до бита.
+    static double hz;
+    for (double from : {1.00037e6, 3.00111e6, 5.00185e6}) for (int most : {4, 5}) for (int wait : {400, 1700}) {
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        sim::noiseCodes = 1;
+        hz = from;
+        sim::setSignal([](double t) { return fastWave(2, hz, t); });
+        levelTo(app, 1'650'000);
+        setItem(app, MenuPage::Display, MenuItem::Curve, 2);
+        setItem(app, MenuPage::Display, MenuItem::Trace, most);
+        toTimebase(app, kFastest);
+        runFor(app, wait);
+        const uint16_t* const mean = hal::ring + (hal::kArenaBytes - Average::kBytes) / 2;
+        std::array<uint16_t, kWaveW> was;
+        for (int x = 0; x < kWaveW; ++x) was[size_t(x)] = mean[2 * x];
+        CHECK(std::count(was.begin(), was.end(), 0xFFFF) < kWaveW / 2);
+        hz = 7.00259e6;
+        runFor(app, 1500);
+        int old = 0;
+        for (int x = 0; x < kWaveW; ++x) old += was[size_t(x)] != 0xFFFF && mean[2 * x] == was[size_t(x)];
+        if (old > 10) std::printf("  from %.0f most %d wait %d: old %d\n", from, most, wait, old);
+        CHECK(old <= 10);
+    }
+}
 static void averageStartsOnTheEdge() {
     // Шумный синус после смены настройки: размах ещё не измерен, гистерезис мал, и первый захват мог сработать на спаде.
     App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
@@ -5506,7 +5606,7 @@ int main(int argc, char** argv) {
         {"savedOverTheList", savedOverTheList}, {"settingsDoNotBreakWaiting", settingsDoNotBreakWaiting},
         {"fileList", fileList}, {"unsavedRecordIsAsked", unsavedRecordIsAsked}, {"damagedRecordsAreRefused", damagedRecordsAreRefused},
         {"russianText", russianText}, {"menuRowsFit", menuRowsFit}, {"popupShowsTheValue", popupShowsTheValue}, {"popupFits", popupFits}, {"popupKeepsSearching", popupKeepsSearching}, {"firstEventDrawsOnce", firstEventDrawsOnce}, {"russianKeysAreSafe", russianKeysAreSafe},
-        {"screenAverage", screenAverage}, {"averageCutsNoise", averageCutsNoise}, {"averageKeepsFastSignals", averageKeepsFastSignals}, {"averageKeepsItsPlace", averageKeepsItsPlace}, {"averageSkipsStrayFrames", averageSkipsStrayFrames}, {"averageFollowsTheSignal", averageFollowsTheSignal}, {"averageStartsOnTheEdge", averageStartsOnTheEdge},
+        {"screenAverage", screenAverage}, {"averageCutsNoise", averageCutsNoise}, {"averageKeepsFastSignals", averageKeepsFastSignals}, {"averageKeepsItsPlace", averageKeepsItsPlace}, {"averageSkipsStrayFrames", averageSkipsStrayFrames}, {"averageFollowsTheSignal", averageFollowsTheSignal}, {"averageStartsOnTheEdge", averageStartsOnTheEdge}, {"averageLeavesSevenMegahertz", averageLeavesSevenMegahertz}, {"averageLeavesTheRealSeven", averageLeavesTheRealSeven}, {"averageForgetsOldDots", averageForgetsOldDots},
         {"referenceStaysPut", referenceStaysPut}, {"referenceIsOnlyDrawing", referenceIsOnlyDrawing},
         {"blindPartIsShaded", blindPartIsShaded},
         {"batteryScale", batteryScale}, {"batteryOnScreen", batteryOnScreen}, {"batteryIsNeverStale", batteryIsNeverStale}, {"batterySparesAuto", batterySparesAuto}, {"batterySparesNormal", batterySparesNormal}, {"batterySparesSingle", batterySparesSingle}, {"batterySparesWaiting", batterySparesWaiting},
