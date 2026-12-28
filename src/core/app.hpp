@@ -104,7 +104,7 @@ private:
     SamplePlan plan() const;
     SamplePlan plan(int tb) const;          // то же на другой развёртке
     void lookFaster();                      // нет ли на входе сигнала быстрее, чем выборка этой развёртки
-    void hideDoubtful();                    // у предела счёта частота сомнительна: прочерк или знак вопроса
+    void hideDoubtful();                    // у предела счёта частота сомнительна, а заполнение неверно
     void trueFrequency();                   // и тогда частоту берём оттуда
     void acquireHint();
     void dropHint();

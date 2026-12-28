@@ -30,7 +30,8 @@ struct Measurement {
     uint32_t meanQ8 = 0;
     uint64_t meanSqQ8 = 0;                  // среднее квадратов кодов
     bool periodic = false;
-    bool doubtful = false;                  // частота посчитана у предела: показываем со знаком вопроса, заполнению не верим
+    bool noDuty = false;                    // выборок на период хватает на частоту, но не на заполнение
+    bool doubtful = false;                  // не хватает и на частоту: показываем её со знаком вопроса
     uint64_t freqMilliHz = 0;
     uint64_t periodPs = 0;                  // для показа: на медленной ленте целых миллигерц мало
     uint16_t dutyPermille = 0;

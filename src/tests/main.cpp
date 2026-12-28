@@ -5096,9 +5096,10 @@ static void textsDoNotOverlap() {
     CHECK(widths);                                              // все строки справа хоть раз были вместе
 }
 // У предела счёта прибор показывает прочерк, а не треть частоты выборки. AUTO такие сигналы всё равно находит.
-// Кварц 8 МГц: на 20 млн/с это 2,5 выборки на период. Частота и период красные со знаком вопроса, заполнению верить нельзя.
+// Кварц 8 МГц: на 20 млн/с это 2,5 выборки на период. Частота ещё верна, а заполнение уже нет. Выше 8,2 МГц частота и период
+// красные со знаком вопроса.
 // Выборки стоят в пяти местах волны, поэтому сигнал точно кратный и с уходом, как у настоящих кварцев.
-static void crystalIsShownWithDoubt() {
+static void crystalIsShown() {
     static double hz, amp;
     const auto row = [](App& app, const char* name) -> const TextItem& {
         const Scene& s = app.scene();
@@ -5106,7 +5107,8 @@ static void crystalIsShownWithDoubt() {
         CHECK(false);
         return s.text[0];
     };
-    for (Theme const* theme : {&kDark, &kLight}) for (double a : {1.4, 0.4}) for (double f : {8e6, 8.00016e6, 7.9992e6}) {
+    for (Theme const* theme : {&kDark, &kLight}) for (double a : {1.4, 0.4}) for (double f : {8e6, 8.00016e6, 7.9992e6, 8.5e6}) {
+        const bool doubt = f > 8.2e6;
         App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
         hz = f;
         amp = a;
@@ -5120,18 +5122,18 @@ static void crystalIsShownWithDoubt() {
         setItem(app, MenuPage::Root, MenuItem::Fast20, 1);
         for (int k = 0; k < 5; ++k) {
             runFor(app, 310);
-            CHECK(rateIs(app, f, 0.002) && app.measurement().doubtful);
-            CHECK(!std::strcmp(row(app, "Freq").text, "8.00MHz?") && row(app, "Freq").color == theme->bad);
-            CHECK(!std::strcmp(row(app, "Per").text, "125ns?") && row(app, "Per").color == theme->bad);
+            CHECK(rateIs(app, f, 0.002) && app.measurement().doubtful == doubt);
+            CHECK(!std::strcmp(row(app, "Freq").text, doubt ? "8.50MHz?" : "8.00MHz") && row(app, "Freq").color == (doubt ? theme->bad : theme->text));
+            CHECK(!std::strcmp(row(app, "Per").text, doubt ? "118ns?" : "125ns") && row(app, "Per").color == (doubt ? theme->bad : theme->text));
             CHECK(!std::strcmp(row(app, "Duty").text, "--") && row(app, "Vpp").color == theme->text);
         }
         app.press(KeyRun);                                     // после STOP то же по снятой записи
         settle(app);
-        CHECK(app.measurement().doubtful && std::strchr(row(app, "Freq").text, '?'));
+        CHECK(app.measurement().periodic && app.measurement().doubtful == doubt && !std::strcmp(row(app, "Duty").text, "--"));
         app.press(KeyRun);
         hz = 1e6;                                              // пометка не прилипает к нормальному сигналу
         runFor(app, 700);
-        CHECK(rateIs(app, 1e6) && !app.measurement().doubtful && !std::strcmp(row(app, "Freq").text, "1.00MHz") && row(app, "Freq").color == theme->text);
+        CHECK(rateIs(app, 1e6) && !app.measurement().doubtful && !app.measurement().noDuty && !std::strcmp(row(app, "Freq").text, "1.00MHz") && row(app, "Freq").color == theme->text);
     }
 }
 static void limitOfCountingIsAdmitted() {
@@ -5146,7 +5148,7 @@ static void limitOfCountingIsAdmitted() {
         const double limit = (fast20 ? 20e6 : 15e6) / 3.1;
         CHECK(app.timebase() == kFastest);
         CHECK(f < limit || fast20 ? rateIs(app, f) : !app.measurement().periodic);
-        CHECK(app.measurement().doubtful == (fast20 && f > limit));
+        CHECK(app.measurement().doubtful == (fast20 && f > 8.2e6));
     }
     for (double f : {2.9e6, 4.1e6, 5.3e6}) {                   // то же у быстрой проверки перед медленной развёрткой: у неё 15 млн/с
         App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
@@ -5616,7 +5618,7 @@ int main(int argc, char** argv) {
         {"pretriggerIsExact", pretriggerIsExact}, {"triggerStaysInMemory", triggerStaysInMemory}, {"autoHoldoffStillTriggers", autoHoldoffStillTriggers},
         {"autoNeverFreezes", autoNeverFreezes}, {"rareEventKeepsItsRecord", rareEventKeepsItsRecord}, {"normalOddsAreKept", normalOddsAreKept},
         {"earlyEventFillsTheScreen", earlyEventFillsTheScreen}, {"earlyEventIsKept", earlyEventIsKept},
-        {"singleFillsTheRecord", singleFillsTheRecord}, {"singleKeepsTheFirstEdge", singleKeepsTheFirstEdge}, {"depthSurvivesTheMode", depthSurvivesTheMode}, {"phosphorExplainsTheDepth", phosphorExplainsTheDepth}, {"aliasWarnsEarly", aliasWarnsEarly}, {"clipKeepsAcquireName", clipKeepsAcquireName}, {"textsDoNotOverlap", textsDoNotOverlap}, {"limitOfCountingIsAdmitted", limitOfCountingIsAdmitted}, {"crystalIsShownWithDoubt", crystalIsShownWithDoubt}, {"stopKeepsTheCaughtEvent", stopKeepsTheCaughtEvent}, {"phosphorFadesSmoothly", phosphorFadesSmoothly}, {"noRareEventMissed", noRareEventMissed},
+        {"singleFillsTheRecord", singleFillsTheRecord}, {"singleKeepsTheFirstEdge", singleKeepsTheFirstEdge}, {"depthSurvivesTheMode", depthSurvivesTheMode}, {"phosphorExplainsTheDepth", phosphorExplainsTheDepth}, {"aliasWarnsEarly", aliasWarnsEarly}, {"clipKeepsAcquireName", clipKeepsAcquireName}, {"textsDoNotOverlap", textsDoNotOverlap}, {"limitOfCountingIsAdmitted", limitOfCountingIsAdmitted}, {"crystalIsShown", crystalIsShown}, {"stopKeepsTheCaughtEvent", stopKeepsTheCaughtEvent}, {"phosphorFadesSmoothly", phosphorFadesSmoothly}, {"noRareEventMissed", noRareEventMissed},
         {"gapsAreReported", gapsAreReported}, {"lostSamplesAreReported", lostSamplesAreReported},
         {"modes", modes}, {"holdoff", holdoff}, {"triggerPointIsStable", triggerPointIsStable},
         {"timebases", timebases}, {"numbers", numbers}, {"frequency", frequency},

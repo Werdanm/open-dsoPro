@@ -306,10 +306,13 @@ void App::lookFaster() {
 
 // Автонастройке хватает и такой частоты: ей надо знать лишь то, что периодов на экране достаточно.
 // На 20 млн/с быстрее уже не снять, а ровную волну вроде кварца 8 МГц (2,5 выборки на период) счёт ещё берёт верно.
-// Поэтому там частота остаётся, но с пометкой: слабый сигнал с шумом занизит её, а 12 МГц неотличимы от 8.
+// На приборе меандр до 8 МГц верен до 0,1%, а с 8,5 МГц показания прыгают и занижены: там частота остаётся, но с пометкой.
+// Заполнение гуляет уже на 8 МГц.
 void App::hideDoubtful() {
     if (auto_ != Auto::Off || borrowed_ || last_.store == Store::Peak || !tooFewToCount(meas_, last_.period)) return;
-    if (last_.period == hal::kCpuHz / 20'000'000) meas_.doubtful = true; else meas_.periodic = false;
+    if (last_.period != hal::kCpuHz / 20'000'000) { meas_.periodic = false; return; }
+    meas_.noDuty = true;
+    meas_.doubtful = meas_.freqMilliHz > 8'200'000'000ull;
 }
 
 // Частота из быстрой проверки, если по самой записи её не узнать.
@@ -2131,7 +2134,7 @@ void App::layoutText() {
         // В Peak от выборок остались только крайние значения, среднее по ним приблизительное.
         if ((measStore_ == Store::Peak || (measStore_ == Store::Hd && measQuick_ && !stale_)) && (1 << i & (MRms | MAvg))) v = put(v, "~");
         const bool doubtful = cyclic && meas_.doubtful;
-        if (!meas_.valid || (cyclic && !meas_.periodic) || (doubtful && 1 << i == MDuty)) { put(v, "--"); continue; }
+        if (!meas_.valid || (cyclic && !meas_.periodic) || (meas_.noDuty && 1 << i == MDuty)) { put(v, "--"); continue; }
         if (doubtful) items_[n - 1].color = t.bad;
         // И ширина импульса там известна только до точки: импульс 1 мкс в точке 8 мкс выглядит шире.
         if (measStore_ == Store::Peak && !borrowed_ && 1 << i == MDuty) v = put(v, "~");
