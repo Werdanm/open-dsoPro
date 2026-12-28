@@ -4018,8 +4018,10 @@ static void averageLeavesTheRealSeven() {
         ++cases;
         slow += !again;
     }
-    if (slow > 1) std::printf("  slow %d of %d\n", slow, cases);
-    CHECK(slow <= 1);
+    // Промах зависит от мгновения переключения: на 96 мгновениях их было 8...11, поэтому на 16 бывает и три.
+    // Прежнее правило промахивалось 9...11 раз из 16.
+    if (slow > 5) std::printf("  slow %d of %d\n", slow, cases);
+    CHECK(slow <= 5);
 }
 static void averageForgetsOldDots() {
     // Обратный переход: на 7 МГц выборки ложатся не во все столбцы. Если смену не заметили, точки прежнего сигнала в остальных
@@ -4634,9 +4636,10 @@ static void missedPeriodsAreCounted() {
             runFor(app, 700);
             const Measurement& m = app.measurement();
             const double per = 120e6 / hz / app.shown().period;
-            const bool right = m.periodic && rateIs(app, hz, 0.002) && std::abs(m.dutyPermille - 500) < 60;
-            if (m.periodic ? !right : per > 3.13) std::printf("  20M %d shape %d tb %d %.1f MHz, %.2f samples: %s %.3f MHz, duty %d\n", fast20, shape, tb, mhz, per, m.periodic ? "shows" : "hidden", double(m.freqMilliHz) / 1e9, m.dutyPermille);
-            CHECK(m.periodic ? right : per <= 3.13);
+            const bool right = m.periodic && (m.doubtful || rateIs(app, hz, 0.002)) && (m.noDuty || std::abs(m.dutyPermille - 500) < 60);
+            CHECK(m.noDuty == (per < 3.1) && m.doubtful == (per < 2.484));
+            if (!right) std::printf("  20M %d shape %d tb %d %.1f MHz, %.2f samples: %s %.3f MHz, duty %d\n", fast20, shape, tb, mhz, per, m.periodic ? "shows" : "hidden", double(m.freqMilliHz) / 1e9, m.dutyPermille);
+            CHECK(right);
         }
     }
     // После STOP на экране десяток выборок. Сдвиг картинки не должен прятать частоту.
@@ -5118,7 +5121,7 @@ static void crystalIsShown() {
         setItem(app, MenuPage::Measure, MenuItem::Period, 1);
         toTimebase(app, 1);
         runFor(app, 700);
-        CHECK(!app.measurement().periodic && !std::strcmp(row(app, "Freq").text, "--"));       // 15 млн/с: меньше двух выборок
+        CHECK(app.measurement().doubtful && std::strchr(row(app, "Freq").text, '?'));            // 15 млн/с: меньше двух выборок, видно отражение
         setItem(app, MenuPage::Root, MenuItem::Fast20, 1);
         for (int k = 0; k < 5; ++k) {
             runFor(app, 310);
@@ -5145,10 +5148,9 @@ static void limitOfCountingIsAdmitted() {
         if (fast20) setItem(app, MenuPage::Root, MenuItem::Fast20, 1);
         app.press(KeyAuto);
         runFor(app, 3000);
-        const double limit = (fast20 ? 20e6 : 15e6) / 3.1;
-        CHECK(app.timebase() == kFastest);
-        CHECK(f < limit || fast20 ? rateIs(app, f) : !app.measurement().periodic);
-        CHECK(app.measurement().doubtful == (fast20 && f > 8.05e6));
+        const double rate = fast20 ? 20e6 : 15e6, seen = f < rate / 2 ? f : rate - f;     // быстрее половины выборки: отражение
+        CHECK(app.timebase() == kFastest && rateIs(app, seen));
+        CHECK(app.measurement().noDuty == (seen > rate / 3.1) && app.measurement().doubtful == (seen > rate * 0.4025));
     }
     for (double f : {2.9e6, 4.1e6, 5.3e6}) {                   // то же у быстрой проверки перед медленной развёрткой: у неё 15 млн/с
         App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
