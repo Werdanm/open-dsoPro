@@ -4900,11 +4900,17 @@ static void normalTapeKeepsSamples() {
     CHECK(tape.settings().acquire == Acquire::Normal);
 
 }
+// Подпись числа голубая: оно посчитано по всей записи.
+static bool byRecord(App& app, const char* name) {
+    const Scene& s = app.scene();
+    for (int i = 0; i < s.texts; ++i) if (!std::strcmp(s.text[i].text, name)) return s.text[i].color == s.theme->ground;
+    CHECK(false);
+    return false;
+}
 // Area: Record. Выброс раз в 300 мкс на экране 1 мкс почти никогда не виден, а в записи около 1 мс он есть всегда.
 // Уровень, гистерезис и автонастройка при этом по-прежнему живут по экрану.
 static void areaMeasuresTheRecord() {
     for (int lang : {0, 1}) {
-        const char* const mark = lang ? "Запись"_ru : "Record";
         const char* const vpp = "Vpp";
         App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
         const_cast<Settings&>(app.settings()).russian = gRussian = lang;
@@ -4919,29 +4925,47 @@ static void areaMeasuresTheRecord() {
             }
             return false;
         };
-        CHECK(calm() && std::fabs(shownValue(app, vpp) - 0.8) < 0.15 && !says(app, mark));
+        CHECK(calm() && std::fabs(shownValue(app, vpp) - 0.8) < 0.15 && !byRecord(app, vpp));
         setItem(app, MenuPage::Measure, MenuItem::Area, 1);
         CHECK(app.settings().whole && calm());
-        CHECK(std::fabs(shownValue(app, vpp) - 1.9) < 0.2 && says(app, mark));
+        CHECK(std::fabs(shownValue(app, vpp) - 1.9) < 0.2 && byRecord(app, vpp) && byRecord(app, "Rms") && !byRecord(app, lang ? "Част"_ru : "Freq"));
         app.press(KeyRun);                                 // после STOP выбор действует сразу, на ту же запись
         settle(app);
         runFor(app, 300);
-        CHECK(!app.running() && std::fabs(shownValue(app, vpp) - 1.9) < 0.2 && says(app, mark));
+        CHECK(!app.running() && std::fabs(shownValue(app, vpp) - 1.9) < 0.2 && byRecord(app, vpp));
         setItem(app, MenuPage::Measure, MenuItem::Area, 1);
         runFor(app, 300);
-        CHECK(!app.settings().whole && !says(app, mark));
+        CHECK(!app.settings().whole && !byRecord(app, vpp));
         setItem(app, MenuPage::Measure, MenuItem::Area, 1);
         app.press(KeyRun);
         setItem(app, MenuPage::Display, MenuItem::Trace, 3);   // среднее есть только для экрана
         runFor(app, 1500);
-        CHECK(app.settings().average && !says(app, mark) && shownValue(app, vpp) < 1.2);
+        CHECK(app.settings().average && !byRecord(app, vpp) && shownValue(app, vpp) < 1.2);
         runFor(app, 2500);
         reboot(app);
         CHECK(app.settings().whole);
         gRussian = false;
     }
 }
-// Цифры второго события подряд меряются с опозданием, по спрятанному окну: записи уже нет, и пометки о ней тоже.
+// HD усредняет слишком быструю волну в линию. Числа тогда из быстрой проверки, а не из записи: размах настоящий, но подпись обычная.
+// С медленным сигналом она снова голубая.
+static void areaIsHonestInHd() {
+    static double hz;
+    App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+    hz = 333;
+    sim::setSignal([](double t) { return std::fmod(t * hz, 1.0) < 0.5 ? 3.3 : 0.0; });
+    levelTo(app, 1'600'000);
+    setAcquire(app, Acquire::Hd);
+    setItem(app, MenuPage::Measure, MenuItem::Area, 1);
+    toTimebase(app, 14);
+    for (double f : {333.0, 1.0003e6, 333.0}) {
+        hz = f;
+        runFor(app, 2500);
+        CHECK(app.shown().store == Store::Hd && says(app, "ALIAS") == (f > 1e6) && byRecord(app, "Vpp") == (f < 1e6));
+        CHECK(std::fabs(shownValue(app, "Vpp") - 3.3) < 0.2 && rateIs(app, f));
+    }
+}
+// Цифры второго события подряд меряются с опозданием, по спрятанному окну: записи уже нет, и голубой подписи тоже.
 static void areaAdmitsTheLostRecord() {
     static double at;
     App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
@@ -4955,7 +4979,7 @@ static void areaAdmitsTheLostRecord() {
     at = double(hal::now()) / hal::kCpuHz + 1e-3;
     runFor(app, 60);
     runFor(app, 1000);
-    CHECK(app.measurement().valid && std::fabs(shownValue(app, "Vpp") - 2) < 0.2 && !says(app, "Record"));
+    CHECK(app.measurement().valid && std::fabs(shownValue(app, "Vpp") - 2) < 0.2 && !byRecord(app, "Vpp"));
 }
 // Десятый пункт не входит в экран: список прокручивается, в заголовке номер. Недорисованных строк не остаётся.
 static void longMenuScrolls() {
@@ -5785,7 +5809,7 @@ int main(int argc, char** argv) {
         {"curveStyles", curveStyles}, {"dotsFillThePhosphor", dotsFillThePhosphor}, {"curveIsOnlyDrawing", curveIsOnlyDrawing}, {"curveKeepsThePhosphor", curveKeepsThePhosphor},
         {"strongFilterFollowsTheNoise", strongFilterFollowsTheNoise}, {"lowTipEndsThePulse", lowTipEndsThePulse}, {"holdoffFindsTheStart", holdoffFindsTheStart},
         {"autosetFindsSlowSignals", autosetFindsSlowSignals}, {"fastSignalIsNotFaked", fastSignalIsNotFaked}, {"rollSurvivesTheShift", rollSurvivesTheShift},
-        {"idleModeIsExplained", idleModeIsExplained}, {"normalTapeKeepsSamples", normalTapeKeepsSamples}, {"aliasCheckIsSeparate", aliasCheckIsSeparate}, {"areaMeasuresTheRecord", areaMeasuresTheRecord}, {"areaAdmitsTheLostRecord", areaAdmitsTheLostRecord}, {"longMenuScrolls", longMenuScrolls},
+        {"idleModeIsExplained", idleModeIsExplained}, {"normalTapeKeepsSamples", normalTapeKeepsSamples}, {"aliasCheckIsSeparate", aliasCheckIsSeparate}, {"areaMeasuresTheRecord", areaMeasuresTheRecord}, {"areaAdmitsTheLostRecord", areaAdmitsTheLostRecord}, {"areaIsHonestInHd", areaIsHonestInHd}, {"longMenuScrolls", longMenuScrolls},
         {"narrowPulsesKeepTheirRate", narrowPulsesKeepTheirRate}, {"tapeForgetsTheOldSignal", tapeForgetsTheOldSignal}, {"fewPointsKeepTheRate", fewPointsKeepTheRate}, {"averageLeavesPeak", averageLeavesPeak}, {"idlePeakWarns", idlePeakWarns}, {"quickMeanTakesWholePeriods", quickMeanTakesWholePeriods}, {"hdAliasKeepsRms", hdAliasKeepsRms}, {"peakDutyIsMarked", peakDutyIsMarked},
         {"tapeKeepsTheEnvelope", tapeKeepsTheEnvelope}, {"autoShowsWhatItCannotTrigger", autoShowsWhatItCannotTrigger}, {"strongFilterLetsGo", strongFilterLetsGo},
         {"levelStaysAtTheEdge", levelStaysAtTheEdge}, {"holdoffKeepsTheOnlyEvent", holdoffKeepsTheOnlyEvent}, {"holdoffSurvivesBusySignal", holdoffSurvivesBusySignal},

@@ -2146,7 +2146,9 @@ void App::layoutText() {
         const int y = firstY + (narrow ? shown : shown / 2) * kStep;
         ++shown;
         if (y < toastEnd && y + kStep > toastY) continue;
-        put(add(x, y, t.muted), name[i]);
+        // Числа по всей записи могут не сойтись с кривой на экране, их подписи другого цвета.
+        const bool whole = wholeShown() && (1 << i & (MVpp | MRms | MAvg | MMax | MMin));
+        put(add(x, y, whole ? t.ground : t.muted), name[i]);
         char* v = add(x + kName, y, t.text);
         const bool cyclic = i <= 2;
         // В Peak от выборок остались только крайние значения, среднее по ним приблизительное.
@@ -2212,12 +2214,9 @@ void App::layoutText() {
         place();
     }
     const bool frames = averaged() > 1 && !(narrow && alias);   // рядом с меню вместе не входят
-    // Числа по всей записи с кривой на экране могут не сойтись, поэтому об этом написано. С frames вместе не бывает.
-    const bool whole = wholeShown() && !frames && !(narrow && alias);
-    if (!tight && (mode || frames || whole)) {            // вид записи и сколько кадров уже накоплено
+    if (!tight && (mode || frames)) {                     // вид записи и сколько кадров уже накоплено
         char* e = add(0, y1, t.muted, sf);
         if (mode) e = put(e, mode);
-        if (whole) put(mode ? put(e, " ") : e, tr("Record", "Запись"_ru));
         if (frames) {
             if (mode) e = put(e, " ");
             e = si(put(e, tr("Avg ", "Сред "_ru)), averaged(), 0, "");
