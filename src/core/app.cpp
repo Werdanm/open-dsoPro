@@ -223,7 +223,7 @@ static bool steady(const Record& r, const Measurement& m) {
     return most && most <= least + least / 4 + 2 && (last - first) * 2 > r.length;
 }
 
-// Ближе к двум выборкам на период измерение уже не заметит и часть спадов, поэтому выше этого предела частоту не показываем.
+// Ближе к двум выборкам на период измерение уже может не заметить и часть спадов, поэтому выше этого предела частоте не верим.
 static bool tooFewToCount(const Measurement& m, uint32_t period) {
     return m.periodic && m.freqMilliHz * 31 * period > hal::kCpuHz * 10'000ull;          // меньше 3,1 выборки
 }
@@ -305,8 +305,11 @@ void App::lookFaster() {
 }
 
 // Автонастройке хватает и такой частоты: ей надо знать лишь то, что периодов на экране достаточно.
+// На 20 млн/с быстрее уже не снять, а ровную волну вроде кварца 8 МГц (2,5 выборки на период) счёт ещё берёт верно.
+// Поэтому там частота остаётся, но с пометкой: слабый сигнал с шумом занизит её, а 12 МГц неотличимы от 8.
 void App::hideDoubtful() {
-    if (auto_ == Auto::Off && !borrowed_ && last_.store != Store::Peak && tooFewToCount(meas_, last_.period)) meas_.periodic = false;
+    if (auto_ != Auto::Off || borrowed_ || last_.store == Store::Peak || !tooFewToCount(meas_, last_.period)) return;
+    if (last_.period == hal::kCpuHz / 20'000'000) meas_.doubtful = true; else meas_.periodic = false;
 }
 
 // Частота из быстрой проверки, если по самой записи её не узнать.
@@ -2127,13 +2130,15 @@ void App::layoutText() {
         const bool cyclic = i <= 2;
         // В Peak от выборок остались только крайние значения, среднее по ним приблизительное.
         if ((measStore_ == Store::Peak || (measStore_ == Store::Hd && measQuick_ && !stale_)) && (1 << i & (MRms | MAvg))) v = put(v, "~");
-        if (!meas_.valid || (cyclic && !meas_.periodic)) { put(v, "--"); continue; }
+        const bool doubtful = cyclic && meas_.doubtful;
+        if (!meas_.valid || (cyclic && !meas_.periodic) || (doubtful && 1 << i == MDuty)) { put(v, "--"); continue; }
+        if (doubtful) items_[n - 1].color = t.bad;
         // И ширина импульса там известна только до точки: импульс 1 мкс в точке 8 мкс выглядит шире.
         if (measStore_ == Store::Peak && !borrowed_ && 1 << i == MDuty) v = put(v, "~");
         const int g = recGround_;
         switch (1 << i) {
-            case MFreq: si(v, int64_t(1'000'000'000'000'000'000ull / meas_.periodPs), -6, "Hz", true); break;
-            case MPeriod: si(v, int64_t(meas_.periodPs), -12, "s", true); break;
+            case MFreq: v = si(v, int64_t(1'000'000'000'000'000'000ull / meas_.periodPs), -6, "Hz", true); break;
+            case MPeriod: v = si(v, int64_t(meas_.periodPs), -12, "s", true); break;
             case MDuty: si(v, meas_.dutyPermille, -1, "%", true); break;
             case MVpp: si(v, int64_t(meas_.maxQ4 - meas_.minQ4) * recUv_ / 16, -6, "V", true); break;
             case MRms: {
@@ -2146,6 +2151,7 @@ void App::layoutText() {
             case MMin: si(v, toUv(meas_.minQ4 * 16), -6, "V", true); break;
             case MRate: si(v, hal::kCpuHz / last_.basePeriod, 0, "Sa/s"); break;
         }
+        if (doubtful) put(v, "?");
     }
     // Вверху слева курсоры, справа сведения о записи. Рядом с меню вместе они не помещаются:
     // остаются курсоры и предупреждения, обычные сведения ждут, пока меню закроют.

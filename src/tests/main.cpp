@@ -5096,6 +5096,44 @@ static void textsDoNotOverlap() {
     CHECK(widths);                                              // все строки справа хоть раз были вместе
 }
 // У предела счёта прибор показывает прочерк, а не треть частоты выборки. AUTO такие сигналы всё равно находит.
+// Кварц 8 МГц: на 20 млн/с это 2,5 выборки на период. Частота и период красные со знаком вопроса, заполнению верить нельзя.
+// Выборки стоят в пяти местах волны, поэтому сигнал точно кратный и с уходом, как у настоящих кварцев.
+static void crystalIsShownWithDoubt() {
+    static double hz, amp;
+    const auto row = [](App& app, const char* name) -> const TextItem& {
+        const Scene& s = app.scene();
+        for (int i = 0; i + 1 < s.texts; ++i) if (!std::strcmp(s.text[i].text, name)) return s.text[i + 1];
+        CHECK(false);
+        return s.text[0];
+    };
+    for (Theme const* theme : {&kDark, &kLight}) for (double a : {1.4, 0.4}) for (double f : {8e6, 8.00016e6, 7.9992e6}) {
+        App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+        hz = f;
+        amp = a;
+        sim::setSignal([](double t) { return 1.65 + amp * std::sin(6.283185307 * hz * t); });
+        levelTo(app, 1'650'000);
+        if (theme == &kLight) setItem(app, MenuPage::Display, MenuItem::Theme, 1);
+        setItem(app, MenuPage::Measure, MenuItem::Period, 1);
+        toTimebase(app, 1);
+        runFor(app, 700);
+        CHECK(!app.measurement().periodic && !std::strcmp(row(app, "Freq").text, "--"));       // 15 млн/с: меньше двух выборок
+        setItem(app, MenuPage::Root, MenuItem::Fast20, 1);
+        for (int k = 0; k < 5; ++k) {
+            runFor(app, 310);
+            CHECK(rateIs(app, f, 0.002) && app.measurement().doubtful);
+            CHECK(!std::strcmp(row(app, "Freq").text, "8.00MHz?") && row(app, "Freq").color == theme->bad);
+            CHECK(!std::strcmp(row(app, "Per").text, "125ns?") && row(app, "Per").color == theme->bad);
+            CHECK(!std::strcmp(row(app, "Duty").text, "--") && row(app, "Vpp").color == theme->text);
+        }
+        app.press(KeyRun);                                     // после STOP то же по снятой записи
+        settle(app);
+        CHECK(app.measurement().doubtful && std::strchr(row(app, "Freq").text, '?'));
+        app.press(KeyRun);
+        hz = 1e6;                                              // пометка не прилипает к нормальному сигналу
+        runFor(app, 700);
+        CHECK(rateIs(app, 1e6) && !app.measurement().doubtful && !std::strcmp(row(app, "Freq").text, "1.00MHz") && row(app, "Freq").color == theme->text);
+    }
+}
 static void limitOfCountingIsAdmitted() {
     static double hz;
     for (bool fast20 : {false, true}) for (double f : {4.6e6, 5.53e6, 6.2e6, 7.03e6, 9.03e6}) {
@@ -5107,7 +5145,8 @@ static void limitOfCountingIsAdmitted() {
         runFor(app, 3000);
         const double limit = (fast20 ? 20e6 : 15e6) / 3.1;
         CHECK(app.timebase() == kFastest);
-        CHECK(f < limit ? rateIs(app, f) : !app.measurement().periodic);
+        CHECK(f < limit || fast20 ? rateIs(app, f) : !app.measurement().periodic);
+        CHECK(app.measurement().doubtful == (fast20 && f > limit));
     }
     for (double f : {2.9e6, 4.1e6, 5.3e6}) {                   // то же у быстрой проверки перед медленной развёрткой: у неё 15 млн/с
         App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
@@ -5577,7 +5616,7 @@ int main(int argc, char** argv) {
         {"pretriggerIsExact", pretriggerIsExact}, {"triggerStaysInMemory", triggerStaysInMemory}, {"autoHoldoffStillTriggers", autoHoldoffStillTriggers},
         {"autoNeverFreezes", autoNeverFreezes}, {"rareEventKeepsItsRecord", rareEventKeepsItsRecord}, {"normalOddsAreKept", normalOddsAreKept},
         {"earlyEventFillsTheScreen", earlyEventFillsTheScreen}, {"earlyEventIsKept", earlyEventIsKept},
-        {"singleFillsTheRecord", singleFillsTheRecord}, {"singleKeepsTheFirstEdge", singleKeepsTheFirstEdge}, {"depthSurvivesTheMode", depthSurvivesTheMode}, {"phosphorExplainsTheDepth", phosphorExplainsTheDepth}, {"aliasWarnsEarly", aliasWarnsEarly}, {"clipKeepsAcquireName", clipKeepsAcquireName}, {"textsDoNotOverlap", textsDoNotOverlap}, {"limitOfCountingIsAdmitted", limitOfCountingIsAdmitted}, {"stopKeepsTheCaughtEvent", stopKeepsTheCaughtEvent}, {"phosphorFadesSmoothly", phosphorFadesSmoothly}, {"noRareEventMissed", noRareEventMissed},
+        {"singleFillsTheRecord", singleFillsTheRecord}, {"singleKeepsTheFirstEdge", singleKeepsTheFirstEdge}, {"depthSurvivesTheMode", depthSurvivesTheMode}, {"phosphorExplainsTheDepth", phosphorExplainsTheDepth}, {"aliasWarnsEarly", aliasWarnsEarly}, {"clipKeepsAcquireName", clipKeepsAcquireName}, {"textsDoNotOverlap", textsDoNotOverlap}, {"limitOfCountingIsAdmitted", limitOfCountingIsAdmitted}, {"crystalIsShownWithDoubt", crystalIsShownWithDoubt}, {"stopKeepsTheCaughtEvent", stopKeepsTheCaughtEvent}, {"phosphorFadesSmoothly", phosphorFadesSmoothly}, {"noRareEventMissed", noRareEventMissed},
         {"gapsAreReported", gapsAreReported}, {"lostSamplesAreReported", lostSamplesAreReported},
         {"modes", modes}, {"holdoff", holdoff}, {"triggerPointIsStable", triggerPointIsStable},
         {"timebases", timebases}, {"numbers", numbers}, {"frequency", frequency},
