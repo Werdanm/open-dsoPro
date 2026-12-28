@@ -44,13 +44,10 @@ def gaps(seed, first, last, count):
     return out
 
 
-def real_hz(hz):
+def real_hz(hz, duty=500):
     """Частота, которую ШИМ генератора даёт на самом деле: делитель 80 МГц с точностью 1/256."""
-    bits = 1
-    while bits < 14 and (80_000_000 >> (bits + 1)) >= hz:
-        bits += 1
-    div = ((80_000_000 << 8) + (hz << bits) // 2) // (hz << bits)
-    return 80_000_000 * 256 / div / (1 << bits), bits
+    whole = bench.CLOCK * 256 / bench.steps_of(hz, duty)
+    return whole / round(whole / hz)
 
 
 class Soak(bench.Bench):
@@ -143,7 +140,7 @@ def meter_cases(r):
 def meter(b, c):
     """Случайный меандр на случайной развёртке: частота, заполнение, размах, и вся запись по фронтам, нет ли сдвига."""
     b.ready()
-    hz, bits = real_hz(c['hz'])
+    hz = real_hz(c['hz'], c['duty'])
     if c['fast20']:
         b.root(FAST20, 'right')
     if c['acquire']:
@@ -434,7 +431,7 @@ def autoset(b, c):
     b.scope.wait(900)
     i = b.info()
     square = c['signal'].startswith('square')
-    hz = real_hz(c['hz'])[0] if square else c['hz']
+    hz = real_hz(c['hz']) if square else c['hz']
     shown = i['tb_ns'] * 10 * hz / 1e9
     b.note(freq=i['freq_mhz'] / 1000, shown=round(shown, 2), uv=i['uv_div'])
     b.check(abs(i['freq_mhz'] / 1000 / hz - 1) < (0.004 if square else 0.015), f'{i["freq_mhz"] / 1000:.1f} Гц вместо {hz:.1f}')

@@ -29,6 +29,17 @@ TYPE, CONDITION, WIDTH, NOISE, HOLDOFF, PRETRIGGER = 1, 2, 3, 4, 5, 6
 TRACE, PERSIST, REFERENCE = 1, 2, 3
 
 
+CLOCK = 80_000_000                                                   # такт, из которого генератор делит частоту меандра
+
+
+def steps_of(hz, duty):
+    """На сколько шагов генератор делит период. Тот же расчёт, что в squareBits из command.hpp."""
+    bits = 1
+    while bits < 14 and ((hz << bits) * 1023 < CLOCK if duty == 500 else CLOCK >> (bits + 1) >= hz):
+        bits += 1
+    return 2 ** bits
+
+
 class SerialGenerator:
     def __init__(self, port):
         try:
@@ -42,7 +53,7 @@ class SerialGenerator:
             self.s.reset_input_buffer()
             self.s.write(b'\nid\n')
             if (m := re.fullmatch(rb'ok dsogen (\d+)', self.s.readline().strip())):
-                self.version = int(m[1])                             # с 2: команды wave и train, с 3: меандр до 7 МГц
+                self.version = int(m[1])                             # с 2: команды wave и train, с 3: меандр до 7 МГц, с 5: до 10 и freq
                 break
         else:
             raise Error(f'{port}: генератор не отвечает. Прошит ли он: pio run -d tools/generator -t upload --upload-port {port}')

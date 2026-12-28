@@ -1,6 +1,7 @@
 // Генератор на ESP32: слушает команды по USB (115200) и выдаёт сигнал на GPIO25.
 // Ответ всегда одна строка: «ok ...» или «err ...». Кроме команд из command.hpp есть
-//   id     кто это и какой набор команд: «ok dsogen 4»
+//   id     кто это и какой набор команд: «ok dsogen 5»
+//   freq   частота и заполнение меандра, какими они вышли на самом деле: «ok 7004104 500», у других сигналов «ok 0 0»
 //   sent   сколько импульсов выдано и идёт ли выдача: «ok 60 0»
 //
 // Один вывод на всё: щуп не переставлять. GPIO25 выбран потому, что на нём есть ЦАП.
@@ -82,12 +83,11 @@ bool startDac(uint32_t rate) {
            dac_continuous_write_cyclically(dac, table, sizeof table, &loaded) == ESP_OK && loaded == sizeof table;
 }
 
-// Разрядов ШИМ как можно больше, но чтобы частота делилась из 80 МГц. 5 МГц выходят ровно, а на 3 и 7 МГц делитель дробный:
-// период в среднем верный, но отдельные фронты сдвинуты на один такт, 12,5 нс. Прибор с выборкой раз в 50 нс этого не видит.
+// 10, 8 и 5 МГц делятся из 80 МГц ровно, а на 3 и 7 МГц делитель дробный: период в среднем верный, но отдельные фронты сдвинуты
+// на один такт, 12,5 нс. В усреднении это видно: захваты 7 МГц расходятся сильнее, чем 5.
 bool startSquare(const gen::Command& c) {
-    uint8_t bits = 1;
-    while (bits < 14 && (80'000'000u >> (bits + 1)) >= c.hz) ++bits;
-    return ledcAttach(kPin, c.hz, bits) && ledcWrite(kPin, uint32_t((uint64_t(1u << bits) * c.duty + 500) / 1000));
+    const int bits = gen::squareBits(c.hz, c.duty);
+    return ledcAttach(kPin, c.hz, uint8_t(bits)) && ledcWrite(kPin, gen::squareLevel(c.hz, c.duty));
 }
 
 bool startPulses() {
@@ -115,8 +115,15 @@ bool startTrain(const gen::Command& c) {
 }
 
 void run(const char* line) {
-    if (!strcmp(line, "id")) { Serial.println("ok dsogen 4"); return; }
+    if (!strcmp(line, "id")) { Serial.println("ok dsogen 5"); return; }
     if (!strcmp(line, "sent")) { Serial.printf("ok %lu %d\n", (unsigned long)sent.load(), int(busy.load())); return; }
+    if (!strcmp(line, "freq")) {
+        const bool square = now.kind == gen::Kind::Square;
+        const uint32_t steps = 1u << gen::squareBits(now.hz, now.duty);
+        Serial.printf("ok %lu %lu\n", (unsigned long)(square ? ledcReadFreq(kPin) : 0),
+                      (unsigned long)(square ? (gen::squareLevel(now.hz, now.duty) * 1000 + steps / 2) / steps : 0));
+        return;
+    }
     gen::Command c;
     if (!gen::parse(line, c)) { Serial.println("err command"); return; }
     stopAll();

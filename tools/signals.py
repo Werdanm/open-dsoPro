@@ -7,13 +7,14 @@
   python tools/signals.py --list                               только список, плата не нужна
 
 Пробел и → следующий, ← предыдущий, Enter выдать заново, номер и Enter перейти, Q выход.
+На меандрах W S (или ↑ ↓) меняют частоту, A D заполнение. С Shift шаг самый мелкий, какой умеет генератор.
 Провода те же, что у bench.py: щуп X1 на GPIO25 (D25), его земля на GND той же платы.
 Настройки прибора скрипт не трогает. Нужны Windows и pyserial (pip install pyserial).
 """
 import argparse, os, shutil, sys, textwrap, time
 from dataclasses import dataclass
 
-from bench import SerialGenerator
+from bench import CLOCK, SerialGenerator, steps_of
 from scope import Error
 
 
@@ -81,11 +82,11 @@ SIGNALS = [
            '100 нс/дел, 2 В/дел, 50%. Menu, 20MSa/s: On.',
            'Около 5,000 МГц, пять периодов, похоже на синус: от меандра осталась только основная частота.',
            '20MSa/s: Off. Вместо частоты прочерк: трёх выборок на период прибору мало, чтобы её посчитать.'),
-    Signal('Меандр 7 МГц, предел генератора', 'square 7000000 500', '▁█▁█▁█▁█▁█▁█▁█▁█',
-           'Период 0,14 мкс: меньше трёх выборок даже на 20 млн/с.',
+    Signal('Меандр 8 МГц, как кварц', 'square 8000000 500', '▁█▁█▁█▁█▁█▁█▁█▁█',
+           'Период 0,125 мкс: две с половиной выборки на 20 млн/с.',
            '100 нс/дел, 2 В/дел, 50%. Menu, 20MSa/s: On.',
-           'Семь волн разной ширины и высоты, вместо частоты прочерк. Прибор на пределе, так и должно быть.',
-           'Сравнить с 5 МГц: там волны ровные. 20MSa/s: Off: форма станет ещё хуже.'),
+           'Восемь волн разной ширины и высоты, 8,00 МГц. Вместо заполнения прочерк.',
+           '20MSa/s: Off: вместо частоты прочерк. Стрелкой ↑ выше: с 8,5 МГц частота красная со знаком вопроса, верить ей нельзя. Предел генератора 10 МГц.'),
     Signal('Узкие провалы, 300 кГц', 'square 300000 900', '████▁█████▁█████▁',
            'Почти всё время 3,3 В, раз в 3,3 мкс провал на 0,33 мкс.',
            'Сбить масштаб и нажать AUTO.',
@@ -200,32 +201,84 @@ def find_port():
     return usb[0]
 
 
-def start(gen, n):
+def start(gen, command):
     """Включить сигнал. Возвращает текст ошибки или пустую строку."""
-    answer = gen.ask(SIGNALS[n].command)
+    answer = gen.ask(command)
     return '' if answer == 'ok' else f'генератор ответил «{answer}»'
 
 
-def show(n, error):
+def coarse(hz, up):
+    """Круглые частоты: до 1 МГц меняется первая цифра (10, 20 ... 90, 100, 200), выше шаг 0,5 МГц."""
+    unit = 500_000 if hz >= 1_000_000 + (not up) else 10 ** (len(str(hz if up else hz - 1)) - 1)
+    return (hz // unit + 1) * unit if up else (hz - 1) // unit * unit
+
+
+def fine(hz, duty, up):
+    """Соседняя частота, какую умеет генератор: делитель на 1/256 больше или меньше."""
+    whole = CLOCK * 256 / steps_of(hz, duty)
+    near = round(whole / (round(whole / hz) + (-1 if up else 1)))
+    return max(near, hz + 1) if up else min(near, hz - 1)            # внизу шаг мельче герца, а команда принимает целые
+
+
+def wider(hz, duty, up, small):
+    """Другое заполнение: на 5% или на самый мелкий шаг. Чем выше частота, тем крупнее шаг: на 10 МГц их всего 8 на период."""
+    steps, sign = steps_of(hz, 0), 1 if up else -1
+    new = duty + sign if small else (duty // 50 + 1) * 50 if up else (duty - 1) // 50 * 50
+    least = max(10, round(1000 / steps))                             # хотя бы один шаг наверху и один внизу
+    level = round(duty * steps / 1000)
+    if steps < 1000 and (small or round(new * steps / 1000) == level):
+        new = round((level + sign) * 1000 / steps)
+    return min(max(new, least), 1000 - least)
+
+
+def turned(command, key):
+    """Та же команда с другой частотой или заполнением. Не меандр: None."""
+    kind, *v = command.split()
+    if kind != 'square':
+        return None
+    hz, duty = map(int, v)
+    small, up = key.isupper(), key.lower() in 'wd'
+    if key.lower() in 'ad':
+        return f'square {hz} {wider(hz, duty, up, small)}'
+    hz = fine(hz, duty, up) if small else coarse(hz, up)
+    return f'square {min(max(hz, 10), 10_000_000)} {duty}'
+
+
+def hertz(hz):
+    text = f'{hz / 1e6:.6f} МГц' if hz >= 1_000_000 else f'{hz / 1e3:.3f} кГц' if hz >= 1000 else f'{hz} Гц'
+    return text.replace('.', ',')
+
+
+def show(n, error, command):
     s, width = SIGNALS[n], min(100, shutil.get_terminal_size().columns - 1)
     out = ['', f'  \x1b[1;33m{n + 1}/{len(SIGNALS)}  {s.name}\x1b[0m', '', f'  \x1b[36m{s.sketch * 2}\x1b[0m', '']
     for title, text in (('Сигнал', s.what), ('Настроить', s.setup), ('Ожидать', s.expect), ('Попробовать', s.more)):
         lines = textwrap.wrap(text, width - 15)
         out += [f'  \x1b[1m{title if not i else "":12}\x1b[0m {line}' for i, line in enumerate(lines)] + ['']
-    out += [f'  \x1b[2m{s.command}\x1b[0m', '', '  \x1b[2mПробел → дальше   ← назад   Enter заново   номер+Enter перейти   Q выход\x1b[0m']
+    out += [f'  \x1b[2m{command}\x1b[0m', '', '  \x1b[2mПробел → дальше   ← назад   Enter заново   номер+Enter перейти   Q выход\x1b[0m']
+    if command.startswith('square'):
+        out.append('  \x1b[2mW S или ↑ ↓ частота   A D заполнение   с Shift мельче\x1b[0m')
     if error:
         out.append(f'  \x1b[31m{error}\x1b[0m')
     print('\x1b[2J\x1b[H' + '\n'.join(out) + '\n', flush=True)
 
 
 def counter(gen, n):
-    """Сколько импульсов уже выдано: сравнить с тем, что поймал прибор."""
+    """Сколько импульсов уже выдано или какая частота вышла на самом деле: сравнить с тем, что показал прибор."""
     kind, *v = SIGNALS[n].command.split()
+    if kind == 'square':
+        answer = gen.ask('freq').split()
+        if len(answer) != 3 or answer[0] != 'ok':
+            return ''
+        return f'на выходе: {hertz(int(answer[1]))}, заполнение {int(answer[2]) / 10:.1f}%'.replace('.', ',')
     answer = gen.ask('sent').split()
     if kind != 'pulses' or len(answer) != 3 or answer[0] != 'ok':
         return ''
     sent, every = int(answer[1]), int(v[4])
     return f'выдано импульсов: {sent}' + (f', из них особых: {sent // every}' if every else '')
+
+
+LAYOUT = dict(zip('цфывЦФЫВйЙQ', 'wasdWASDqqq'))                      # русская раскладка. Регистр WASD важен: с Shift шаг мельче
 
 
 def read_key(timeout):
@@ -238,18 +291,18 @@ def read_key(timeout):
         time.sleep(0.02)
     ch = msvcrt.getwch()
     if ch in '\0\xe0':                                               # стрелки приходят двумя кодами
-        return {'M': 'next', 'P': 'next', 'K': 'back', 'H': 'back', 'G': 'first', 'O': 'last'}.get(msvcrt.getwch(), '')
-    return {' ': 'next', '\b': 'back', '\r': 'enter', '\x1b': 'quit', '\x03': 'quit'}.get(ch, ch.lower())
+        return {'M': 'next', 'P': 'down', 'K': 'back', 'H': 'up', 'G': 'first', 'O': 'last'}.get(msvcrt.getwch(), '')
+    return {' ': 'next', '\b': 'back', '\r': 'enter', '\x1b': 'quit', '\x03': 'quit'}.get(ch, LAYOUT.get(ch, ch))
 
 
 def play(gen, n):
-    typed = ''
-    show(n, start(gen, n))
+    typed, command = '', SIGNALS[n].command
+    show(n, start(gen, command), command)
     while True:
         line = f'перейти к номеру: {typed}' if typed else counter(gen, n)
         print(f'\r\x1b[K  {line}', end='', flush=True)
         key = read_key(0.3)
-        if key in ('quit', 'q', 'й'):
+        if key in ('quit', 'q'):
             return
         if key and key.isdigit():
             typed = (typed + key)[-2:]
@@ -257,14 +310,24 @@ def play(gen, n):
         if key == 'back' and typed:
             typed = typed[:-1]
             continue
+        turn = {'up': 'w', 'down': 's'}.get(key, key)
+        if turn and turn in 'wasdWASD':
+            if (new := turned(command, turn)):
+                typed, command = '', new
+                show(n, start(gen, command), command)
+                continue
+            key = {'up': 'back', 'down': 'next'}.get(key)            # не меандр: стрелки листают, как раньше
         go = {'next': n + 1, 'back': n - 1, 'first': 0, 'last': len(SIGNALS) - 1}.get(key)
+        typed_go = bool(typed)                                       # Enter без номера выдаёт заново с той же частотой
         if key == 'enter':
             go = int(typed) - 1 if typed else n
         if key:
             typed = ''
         if go is not None and (key != 'enter' or 0 <= go < len(SIGNALS)):
             n = go % len(SIGNALS)                                    # за последним снова первый
-            show(n, start(gen, n))
+            if key != 'enter' or typed_go:
+                command = SIGNALS[n].command
+            show(n, start(gen, command), command)
 
 
 def main():
@@ -285,7 +348,7 @@ def main():
     gen = None
     try:
         gen = SerialGenerator(a.gen or find_port())
-        if gen.version < 3:
+        if gen.version < 5:
             raise Error('в генераторе старая прошивка: pio run -d tools/generator -t upload --upload-port ПОРТ')
         try:
             play(gen, a.number - 1)
