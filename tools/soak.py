@@ -510,7 +510,7 @@ def fuzz(b, c):
     done = []
     for n in range(c['keys']):
         if n % 12 == 11:
-            page, rows = r.choice([(TRIGGER, 7), (DISPLAY, 7)])
+            page, rows = r.choice([(TRIGGER, 7), (DISPLAY, 8)])
             row = r.randrange(rows)
             b.menu(page, (row, f'right*{r.randrange(1, 5)}'))
             done.append(f'{page}.{row}')
