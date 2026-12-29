@@ -26,8 +26,8 @@ constexpr int kMemX = 130, kMemW = 74;
 
 constexpr bool isPad(Key k) { return k == KeyUp || k == KeyDown || k == KeyLeft || k == KeyRight; }
 constexpr uint32_t kCalmPeriod = 12;                      // 10 млн/с
-constexpr bool hasLong(Key k) { return k == KeyOk || k == KeyMenu; }
-constexpr bool lendsPad(Key k) { return k == KeyTrig || k == KeyHalf || k == KeyAuto || k == KeyProbe; }   // пока зажата, у стрелок другая работа
+constexpr bool hasLong(Key k) { return k == KeyOk; }
+constexpr bool lendsPad(Key k) { return k == KeyTrig || k == KeyHalf || k == KeyAuto || k == KeyProbe || k == KeyMenu; }   // пока зажата, у стрелок другая работа
 constexpr int kLongMs = 600, kLongTrigMs = 800;
 constexpr int kLendMs = 200;                              // короткое нажатие подсветку не трогает
 template <class T> T step(T v, int dir, int count) { return T((int(v) + (dir < 0 ? count - 1 : 1)) % count); }
@@ -904,6 +904,7 @@ void App::triggerChanged() {
 void App::setMode(TrigMode m) {
     leaveFile();
     mode_ = m;
+    remember(Topic::Mode);
     dirty_ |= PMode;
     if (m != TrigMode::Auto && tb_ > kSlowestTriggered) {
         tb_ = kSlowestTriggered;
@@ -1011,7 +1012,6 @@ void App::longPress(Key k) {
             runTrigX_ = kWaveW / 2;
             press(k);
             break;
-        case KeyMenu: selfTest(); break;
         case KeyProbe: askSave(); break;
         default: break;
     }
@@ -1039,7 +1039,9 @@ void App::steerFine(Key k, bool repeat) {
     const bool vertical = k == KeyUp || k == KeyDown;
     // На краю списка ничего не трогаем: перезапуск сбросил бы усреднение и прервал ожидание.
     const auto move = [&](I item, int at, int count) { if (at + dir >= 0 && at + dir < count) menuAction(item, dir); };
-    if (heldKey_ == KeyProbe && !vertical) {
+    if (heldKey_ == KeyMenu && topic() != Topic::Trigger) {
+        steerTopic(k, repeat);
+    } else if (heldKey_ == KeyProbe && !vertical) {
         if (!repeat) menuAction(I::Acquire, dir);
         popup(Pop::Acquire);
     } else if (heldKey_ == KeyProbe) {                    // вверх запоминает кривую заново, вниз убирает
@@ -1059,6 +1061,38 @@ void App::steerFine(Key k, bool repeat) {
         if (!vertical) move(I::Holdoff, set_.holdoff, kHoldoffCount);
         else move(I::Noise, set_.noise, int(std::size(kNoise)));
         popup(vertical ? Pop::Noise : Pop::Holdoff);
+    }
+}
+
+// Стрелки с зажатой MENU: влево и вправо то, что меняли последним, вверх и вниз его уточнение.
+// Триггер уточняется так же, как с зажатой TRIG, это в steerFine.
+void App::steerTopic(Key k, bool repeat) {
+    using I = MenuItem;
+    const int dir = (k == KeyUp || k == KeyRight) ? 1 : -1;
+    const bool vertical = k == KeyUp || k == KeyDown;
+    const auto move = [&](I item, int at, int count) { if (at + dir >= 0 && at + dir < count) menuAction(item, dir); };
+    if (topic() == Topic::Mode) {
+        const bool holdoff = vertical && mode_ == TrigMode::Normal;   // Single ждёт одно событие, пауза после него ни к чему
+        if (holdoff) move(I::Holdoff, set_.holdoff, kHoldoffCount);
+        else if (!vertical) move(I::Pretrigger, set_.pretrigger - 1, 9);
+        popup(holdoff ? Pop::Holdoff : Pop::Pretrigger);
+    } else if (topic() == Topic::Acquire) {
+        if (!vertical) { if (!repeat) menuAction(I::Acquire, dir); }
+        else if (!repeat && (!cpu20_ || set_.fast20 != (dir > 0))) menuAction(I::Fast20, dir);
+        popup(vertical ? Pop::Fast20 : Pop::Acquire);
+    } else if (!vertical) {
+        if (!repeat) menuAction(I::Trace, dir);
+        popup(Pop::Trace);
+    } else if (set_.afterglow) {
+        move(I::Persist, set_.persist, kFadeCount);
+        popup(Pop::Fade);
+        afterglowHint();                                  // на медленной развёртке послесвечения нет: скажет вместо плашки
+    } else if (set_.average) {
+        move(I::Trace, set_.average - 1, 3);              // 4, 16, 64, на краю остаётся усреднение
+        popup(Pop::Trace);
+    } else {
+        if (!repeat) menuAction(I::Curve, dir);
+        popup(Pop::Curve);
     }
 }
 
@@ -1122,6 +1156,7 @@ void App::steer(Key k, bool repeat) {
                                       -lim - zero, lim - zero);
             } else {
                 set_.type = step(set_.type, dir, 5);
+                remember(Topic::Trigger);
             }
             popup(vertical ? Pop::Level : Pop::Type);
             dirty_ |= PTrigger;
@@ -1188,7 +1223,7 @@ void App::pollKeys() {
     const uint16_t fresh = stable & ~keys_, gone = keys_ & ~stable;
     keys_ = stable;
     // Сначала они: стрелку могли нажать в тот же опрос, и она уже должна знать, что крутить.
-    for (const Key k : {KeyTrig, KeyHalf, KeyAuto, KeyProbe})
+    for (const Key k : {KeyTrig, KeyHalf, KeyAuto, KeyProbe, KeyMenu})
         if (!heldKey_ && (fresh >> (k - 1) & 1)) {        // вторая при зажатой первой не считается
             heldKey_ = k;
             heldAt_ = uint32_t(t);
@@ -1225,7 +1260,8 @@ void App::pollKeys() {
                     if (!heldUsed_) hint(Pop::Lend);
                 }
                 // Действие ждёт отпускания: иначе, пока думаешь, куда крутить, всё прыгнуло бы в центр.
-                if (!heldUsed_ && !heldLong_ && uint32_t(t) - heldAt_ > (k == KeyTrig ? kLongTrigMs : kLongMs) * kMs) {
+                // У MENU долгого действия нет: меню откроется, сколько её ни держи.
+                if (k != KeyMenu && !heldUsed_ && !heldLong_ && uint32_t(t) - heldAt_ > (k == KeyTrig ? kLongTrigMs : kLongMs) * kMs) {
                     heldLong_ = true;
                     hint(k == KeyTrig ? Pop::ReleaseTrig : k == KeyHalf ? Pop::ReleaseHalf : k == KeyAuto ? Pop::ReleaseAuto : Pop::ReleaseProbe);
                 }
@@ -1309,6 +1345,10 @@ void App::menuAction(MenuItem item, int dir) {
         else set_.measures ^= bit;
         return;
     }
+    if (item >= I::Curve && item <= I::Persist) remember(Topic::Trace);
+    else if (item >= I::Type && item <= I::Holdoff) remember(Topic::Trigger);
+    else if (item == I::Pretrigger) remember(Topic::Mode);
+    else if (item >= I::Acquire && item <= I::AliasCheck) remember(Topic::Acquire);
     switch (item) {
         case I::Mode: setMode(step(mode_, d, 3)); return;
         case I::Fast20: if (cpu20_) set_.fast20 = !set_.fast20; else toast(tr("Not on this board", "Нет на этой плате"_ru)); break;
@@ -1392,6 +1432,7 @@ void App::menuAction(MenuItem item, int dir) {
             if (dir || (store_.disabled() && !confirm(item, eraseQuestion()))) return;
             store_.unlock();
             ref_.on = false;
+            topic_ = Topic::Trace;
             leaveFile();
             menu_.go(MenuPage::Closed);
             {
@@ -1555,6 +1596,16 @@ void App::layoutPopup() {
             menuValue(MenuItem::Acquire, v);
             popup_.caption = Menu::label(MenuItem::Acquire);
             break;
+        case Pop::Fade:
+            menuValue(MenuItem::Persist, v);
+            popup_.color = t.trace;
+            popup_.caption = Menu::label(MenuItem::Persist);
+            break;
+        case Pop::Pretrigger:
+        case Pop::Fast20:
+            menuValue(pop_ == Pop::Fast20 ? MenuItem::Fast20 : MenuItem::Pretrigger, v);
+            popup_.caption = Menu::label(pop_ == Pop::Fast20 ? MenuItem::Fast20 : MenuItem::Pretrigger);
+            break;
         case Pop::Reference:
             menuValue(MenuItem::Reference, v);
             popup_.color = t.ref;
@@ -1568,6 +1619,10 @@ void App::layoutPopup() {
             put(v, pop_ == Pop::ReleaseTrig ? tr("Trigger menu", "Меню TRIG"_ru) : pop_ == Pop::ReleaseHalf ? tr("Center all", "Всё в центр"_ru)
                    : pop_ == Pop::ReleaseAuto ? tr("AUTO + center", "AUTO + центр"_ru) : pop_ == Pop::ReleaseProbe ? tr("Save", "Сохранить"_ru)
                    : heldKey_ == KeyProbe ? tr("Acquire / Ref", "Выборка / Опорная"_ru)
+                   : heldKey_ == KeyMenu && topic() == Topic::Mode ? (mode_ == TrigMode::Normal ? tr("Pretrig / Holdoff", "Предзап / Удерж"_ru) : tr("Pretrigger", "Предзапись"_ru))
+                   : heldKey_ == KeyMenu && topic() == Topic::Acquire ? tr("Acquire / 20M", "Выборка / 20M"_ru)
+                   : heldKey_ == KeyMenu && topic() == Topic::Trace ? (set_.afterglow ? tr("Trace / Fade", "Луч / Затухание"_ru)
+                                                                      : set_.average ? tr("Trace / Frames", "Луч / Кадры"_ru) : tr("Trace / Curve", "Луч / Линия"_ru))
                    : heldKey_ == KeyAuto ? (fine() ? tr("Trace / Curve", "Луч / Линия"_ru) : tr("Time / Volts", "Время / Вольты"_ru))
                    : heldKey_ == KeyHalf ? (!fine() ? tr("Shift / Zero", "Сдвиг / Ноль"_ru) : running_ ? tr("By grid", "По клеткам"_ru) : tr("Screen / Grid", "Экран / Клетка"_ru))
                    : !fine() ? tr("Type / Level", "Тип / Уровень"_ru)

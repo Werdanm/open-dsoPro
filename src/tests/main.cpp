@@ -769,7 +769,7 @@ static void otherKeyCancelsHeld() {
     for (int i = 0; i < 30; ++i) app.press(KeyUp);
     runFor(app, 300);
     const int ground = app.scene().groundY;
-    for (const Key held : {KeyHalf, KeyTrig, KeyAuto, KeyProbe}) for (double ms : {300.0, 1000.0}) {
+    for (const Key held : {KeyHalf, KeyTrig, KeyAuto, KeyProbe, KeyMenu}) for (double ms : {300.0, 1000.0}) {
         const bool x10 = app.x10();
         keys(bit(held), ms);
         CHECK(app.popup() && app.popup()->small);
@@ -804,6 +804,118 @@ static void otherKeyCancelsHeld() {
     CHECK(app.popup() && app.popup()->small);
     keys(0, 100);
     CHECK(app.menu().open());
+}
+// С зажатой MENU стрелки уточняют то, что меняли последним.
+static void menuKeyRefinesTheLast() {
+    const auto bit = [](Key k) { return uint16_t(1u << (k - 1)); };
+    for (int russian : {0, 1}) for (int large : {0, 1}) {
+        App& app = freshApp("sine", true, 12);
+        const Settings& set = app.settings();
+        if (large) setItem(app, MenuPage::Display, MenuItem::Popup, 1);
+        if (russian) setItem(app, MenuPage::System, MenuItem::Language, 1);
+        // Плашка с подсказкой, потом значение: оба входят в экран.
+        const auto chord = [&](Key with, Key k, double ms = 50) {
+            const auto fits = [&] {
+                const Popup* p = app.popup();
+                return p && p->x > kFieldX && p->x + p->w < kFieldX + kWaveW && std::strlen(p->value) < sizeof p->value - 1;
+            };
+            sim::keysDown = bit(with); runFor(app, 300);
+            CHECK(app.message() || (fits() && app.popup()->small));
+            sim::keysDown = uint16_t(bit(with) | bit(k)); runFor(app, ms);
+            CHECK(app.message() || (fits() && app.popup()->small == !large));
+            sim::keysDown = bit(with); runFor(app, 50);
+            sim::keysDown = 0; runFor(app, 50);
+            CHECK(!app.menu().open());
+        };
+        const auto titled = [&](MenuItem i) { return app.popup() && !std::strcmp(app.popup()->caption, Menu::label(i)); };
+        toTimebase(app, 5);
+        runFor(app, 300);
+
+        // После включения тема Trace; без послесвечения и усреднения вверх и вниз линия.
+        chord(KeyMenu, KeyUp);
+        CHECK(set.curve == Curve::Lines && titled(MenuItem::Curve));
+        chord(KeyMenu, KeyRight); chord(KeyMenu, KeyRight, 1500);   // держали долго, а шаг один
+        CHECK(set.afterglow && titled(MenuItem::Trace));
+        const int fade = set.persist;
+        app.press(KeyDown); app.press(KeyRight); app.press(KeyLeft);   // масштаб тему не меняет
+        const int tb = app.timebase(), range = app.range();
+        chord(KeyMenu, KeyUp);
+        CHECK(set.persist == fade + 1 && titled(MenuItem::Persist));
+        chord(KeyMenu, KeyUp, 1500);
+        CHECK(set.persist == kFadeCount - 1 && !kFadeMs[set.persist]);   // Never, по кругу не идёт
+        chord(KeyMenu, KeyDown, 2000);
+        CHECK(set.persist == 0 && app.timebase() == tb && app.range() == range);
+        toTimebase(app, 11);
+        runFor(app, 3000);
+        chord(KeyMenu, KeyUp);
+        CHECK(app.message() && set.persist == 1);          // здесь послесвечения нет, и прибор говорит об этом
+        runFor(app, 3000);
+        toTimebase(app, 5);
+        chord(KeyMenu, KeyRight);
+        CHECK(set.average == 1);
+        chord(KeyMenu, KeyDown);
+        CHECK(set.average == 1);
+        chord(KeyMenu, KeyUp, 1500);
+        CHECK(set.average == 3 && titled(MenuItem::Trace));
+        chord(KeyMenu, KeyRight);
+        CHECK(!set.average && !set.phosphor);
+
+        // Триггер: тип меняют в уровне, а MENU работает и из масштаба.
+        chord(KeyTrig, KeyRight); chord(KeyTrig, KeyRight);
+        CHECK(set.type == TrigType::Both && app.focus() == Focus::Scale);
+        const int noise = set.noise, width = set.width;
+        chord(KeyMenu, KeyUp); chord(KeyMenu, KeyRight);
+        CHECK(set.noise == noise + 1 && set.holdoff == 1 && titled(MenuItem::Holdoff));
+        chord(KeyMenu, KeyLeft);
+        chord(KeyTrig, KeyRight);
+        chord(KeyMenu, KeyRight); chord(KeyMenu, KeyUp);
+        CHECK(set.type == TrigType::PulseHigh && set.width == width + 1 && set.cond == WidthCond::Longer);
+        for (int i = 0; i < 3; ++i) chord(KeyTrig, KeyLeft);
+        CHECK(set.type == TrigType::Rise);
+
+        // Режим. Holdoff тут уточнение: тема после него остаётся.
+        app.press(KeyTrig);
+        chord(KeyMenu, KeyUp);
+        CHECK(set.holdoff == 1);
+        chord(KeyMenu, KeyRight);
+        CHECK(set.pretrigger == 4 && titled(MenuItem::Pretrigger));
+        chord(KeyMenu, KeyRight, 2000);
+        CHECK(set.pretrigger == 9);
+        app.press(KeyTrig);
+        CHECK(app.mode() == TrigMode::Single);
+        chord(KeyMenu, KeyUp); chord(KeyMenu, KeyLeft);
+        CHECK(set.holdoff == 1 && set.pretrigger == 8);    // после Single ждать нечего
+        app.press(KeyTrig);
+        chord(KeyMenu, KeyLeft);
+        CHECK(app.mode() == TrigMode::Auto && set.holdoff == 0 && set.pretrigger == 8);   // в Auto уточняем триггер
+
+        chord(KeyProbe, KeyRight);
+        CHECK(set.acquire == Acquire::Normal);
+        const bool x10 = app.x10();
+        chord(KeyMenu, KeyLeft);
+        CHECK(set.acquire == Acquire::Auto && titled(MenuItem::Acquire) && app.x10() == x10);
+        chord(KeyMenu, KeyDown);
+        CHECK(!set.fast20);
+        chord(KeyMenu, KeyUp); chord(KeyMenu, KeyUp);
+        CHECK(set.fast20 || app.message());                // плата может и не уметь
+        chord(KeyMenu, KeyDown);
+        CHECK(!set.fast20);
+
+        // Без стрелки открывается меню, сколько ни держи. Самопроверки на этой кнопке нет.
+        for (double ms : {50.0, 400.0, 2000.0}) {
+            sim::keysDown = bit(KeyMenu); runFor(app, ms);
+            CHECK(!app.menu().open());
+            sim::keysDown = 0; runFor(app, 50);
+            CHECK(app.menu().page == MenuPage::Root && !app.popup());
+            sim::keysDown = bit(KeyMenu); runFor(app, ms); sim::keysDown = 0; runFor(app, 50);
+            CHECK(!app.menu().open());
+        }
+        // Этим путём самопроверку открывает scope.py phase.
+        app.press(KeyMenu);
+        for (int i = 0; i < 3; ++i) app.press(KeyDown);
+        app.press(KeyOk); app.press(KeyUp); app.press(KeyUp);
+        CHECK(app.menu().item(app.menu().row) == MenuItem::SelfTest);
+    }
 }
 // X1/X10 со стрелкой вверх запоминает опорную кривую заново, вниз убирает.
 static void probeKeyTakesReference() {
@@ -1440,7 +1552,7 @@ static void zeroAdjust() {
     for (int i = 0; i < 3; ++i) late.press(KeyDown);
     late.press(KeyOk); late.press(KeyOk);
     runFor(late, 300);
-    late.longPress(KeyMenu);
+    late.longPress(KeyOk);
     runFor(late, 3000);
     CHECK(sim::calWrites == 0 && late.calibration().scale == 5000);
     App& off = freshApp(nullptr);                          // прервали кнопкой: всё по-старому
@@ -1947,6 +2059,12 @@ static void impossibleWidthIsAdmitted() {
             CHECK(said == !fired);
         }
 }
+static void toSystem(App& app, MenuItem item);
+static void openSelfTest(App& app) {
+    toSystem(app, MenuItem::SelfTest);
+    app.press(KeyOk);
+    while (app.menu().open()) app.press(KeyMenu);
+}
 static void selfTestDoesNotSpoilPhosphor() {
     for (bool stopped : {false, true}) {
         App& app = freshApp("sine1m", true, 12);
@@ -1957,7 +2075,7 @@ static void selfTestDoesNotSpoilPhosphor() {
         if (stopped) { app.press(KeyRun); runFor(app, 200); }
         CHECK(app.scene().map != nullptr);
         const int before = litAbove(app.phosphor(), kWaveH);
-        app.longPress(KeyMenu);
+        openSelfTest(app);
         runFor(app, 500);
         if (stopped) CHECK(app.scene().map == nullptr);
         else CHECK(app.scene().map != nullptr && litAbove(app.phosphor(), kWaveH) < before * 2);
@@ -3242,7 +3360,7 @@ static void keptSurvivesTheWait() {
             case Lost: sim::loseEvery = 500; fire(2.6); sim::loseEvery = 0; break;    // испорченный кадр события не вытесняет
             case Map: if (tb == 11) toTimebase(app, 5); setItem(app, MenuPage::Display, MenuItem::Trace, 2); runFor(app, 300);
                       setItem(app, MenuPage::Display, MenuItem::Trace, 4); break;
-            case Test: app.longPress(KeyMenu); break;
+            case Test: openSelfTest(app); break;
             case File:
                 runFor(app, 700);                                                 // о повторяющемся сигнале не спрашивает
                 openNewest(app);
@@ -6246,7 +6364,7 @@ int main(int argc, char** argv) {
         {"hdReducesNoise", hdReducesNoise}, {"triggerPointInAllStores", triggerPointInAllStores},
         {"dwellBrightness", dwellBrightness}, {"phosphorKeepsRareEvents", phosphorKeepsRareEvents},
         {"untriggeredDoesNotSmear", untriggeredDoesNotSmear}, {"lostPcDoesNotHang", lostPcDoesNotHang},
-        {"heldKeyLendsThePad", heldKeyLendsThePad}, {"heldKeyFineTunes", heldKeyFineTunes}, {"otherKeyCancelsHeld", otherKeyCancelsHeld}, {"probeKeyTakesReference", probeKeyTakesReference}, {"cancelledAutoRestores", cancelledAutoRestores}, {"autoKeepsTheOffset", autoKeepsTheOffset},
+        {"heldKeyLendsThePad", heldKeyLendsThePad}, {"heldKeyFineTunes", heldKeyFineTunes}, {"otherKeyCancelsHeld", otherKeyCancelsHeld}, {"menuKeyRefinesTheLast", menuKeyRefinesTheLast}, {"probeKeyTakesReference", probeKeyTakesReference}, {"cancelledAutoRestores", cancelledAutoRestores}, {"autoKeepsTheOffset", autoKeepsTheOffset},
         {"keysShortLongRepeat", keysShortLongRepeat}, {"stoppedRecordCanBeBrowsed", stoppedRecordCanBeBrowsed},
         {"shortPressIsNeverMissed", shortPressIsNeverMissed},
         {"stopNeverHangs", stopNeverHangs}, {"singleKeepsTheEvent", singleKeepsTheEvent},

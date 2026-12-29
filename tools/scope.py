@@ -701,10 +701,15 @@ def crash(ocd):
 
 def phase(scope):
     """Самопроверка с подбором момента чтения АЦП: в какой такт после фронта данные ещё верны."""
-    scope.key('menu', long=True)
+    if scope.info()['menu']:
+        raise Error('на экране меню: выйди из него и повтори')
+    # Menu, System, Self-test. Идём снизу: если нажатие потеряется, курсор встанет на Version, а не на Defaults.
+    for name, times in (('menu', 1), ('down', 3), ('ok', 1), ('up', 2), ('ok', 1)):
+        scope.key(name, times)
     scope.wait(6000)
     scope.key('ok')
     scope.wait(300)
+    scope.key('menu', 2)                                     # после самопроверки открыто то же меню
     i = scope.info(True)
     if 'phase_bad' not in i:
         raise Error('самопроверка не открылась: выйди из меню и повтори')

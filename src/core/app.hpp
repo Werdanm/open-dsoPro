@@ -145,7 +145,7 @@ private:
     void setMode(TrigMode m);
     void selfTest();
     int clampPan(int64_t x) const;
-    enum class Pop : uint8_t { None, Time, Volt, Level, Type, Mode, Probe, Coupling, Curve, Trace, Width, Noise, Holdoff, Reference, Acquire, Lend, ReleaseTrig, ReleaseHalf, ReleaseAuto, ReleaseProbe };
+    enum class Pop : uint8_t { None, Time, Volt, Level, Type, Mode, Probe, Coupling, Curve, Trace, Width, Noise, Holdoff, Reference, Acquire, Fade, Pretrigger, Fast20, Lend, ReleaseTrig, ReleaseHalf, ReleaseAuto, ReleaseProbe };
     static constexpr bool isHint(Pop p) { return p >= Pop::Lend; }
     // Число с единицей или значок триггера понятны без названия. Словам вроде Off или Normal на плашке оно нужно.
     static constexpr bool obvious(Pop p) { return p == Pop::Time || p == Pop::Volt || p == Pop::Level || p == Pop::Type || p == Pop::Probe || p == Pop::Width || isHint(p); }
@@ -155,6 +155,12 @@ private:
     // Крестовина и без кнопки делала бы то же самое: тогда с кнопкой она крутит тонкие настройки этого режима, а положение шагает по клеткам.
     bool fine() const { return padLent() && focus_ == heldFocus(); }
     void steerFine(Key k, bool repeat);
+    void steerTopic(Key k, bool repeat);
+    // Что меняли последним: это уточняют стрелки с зажатой MENU. Масштаб, ноль, уровень и курсоры тему не меняют,
+    // иначе она терялась бы почти сразу.
+    enum class Topic : uint8_t { Trace, Trigger, Mode, Acquire };
+    Topic topic() const { return topic_ == Topic::Mode && mode_ == TrigMode::Auto ? Topic::Trigger : topic_; }   // в Auto ждать нечего
+    void remember(Topic t) { if (!(heldKey_ == KeyMenu && heldShown_)) topic_ = t; }   // сама MENU тему держит
     bool padLent() const { return heldKey_ && heldShown_; }
     void lendPad();                         // крестовина переходит к зажатой кнопке
     void releaseHeld();
@@ -305,7 +311,7 @@ private:
     uint64_t lastKeys_ = 0, lastRoll_ = 0, lastRead_ = 0, lastTrig_ = 0, toastUntil_ = 0, stopAt_ = 0, lastFrame_ = 0, lastFade_ = 0, lastBattery_ = 0, plugPoll_ = 0, pressedAt_ = 0, lastRepeat_ = 0;
     uint16_t keys_ = 0;
     bool longDone_ = false;
-    // TRIG, 50%, AUTO или X1/X10, пока зажаты: стрелки крутят своё, а короткое и долгое действия ждут отпускания.
+    // TRIG, 50%, AUTO, X1/X10 или MENU, пока зажаты: стрелки крутят своё, а короткое и долгое действия ждут отпускания.
     // Порядок и размер полей подобраны без пустот: память почти вся занята.
     uint8_t heldKey_ = 0;
     uint32_t heldAt_ = 0;                   // младшие биты hal::now(): до переполнения 35 с, хватит и долгого
@@ -333,6 +339,7 @@ private:
     uint64_t capCycles_ = 0;                // её длина во времени
     uint64_t shotAt_ = 0;                   // когда попросили снимок, 0 = не просили
     bool cpu20_ = false;
+    Topic topic_ = Topic::Trace;
     uint32_t livePeriod_ = 0;
     Measurement quick_;                     // короткий быстрый захват перед медленным; valid: сигнал для него слишком быстрый
     bool borrowed_ = false;                 // частота и заполнение на экране из quick_, а не из записи

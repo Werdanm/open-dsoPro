@@ -106,6 +106,19 @@ class Bench:
         for k, n in re.findall(r'([a-z]+)(?:\*(\d+))?', text):
             self.scope.key(k, int(n or 1))
 
+    def hold(self, name, ms, *more):
+        """Зажать кнопку, а с ней, если названы, и другие. Новая команда сменяет прежнюю без отпускания."""
+        self.scope.set('keyMask', sum(1 << dso.KEYS.index(k) for k in (name, *more)), ms)
+
+    def chord(self, name, key, times=1, first=0):
+        """Нажать key с зажатой name; first: сколько мс до этого держать её одну."""
+        for _ in range(times):
+            if first:
+                self.hold(name, 5000)                                # с запасом: симулятор за время ожидания уходит вперёд
+                self.scope.wait(first)
+            self.hold(name, 80, key)
+            self.scope.wait(160)
+
     def menu(self, page, *changes):
         """changes: (строка раздела, кнопки). Меню всегда открывается с первой строки."""
         self.close_menu()
@@ -608,6 +621,77 @@ def busy(b):
     b.check(i['late_stops'] == before['late_stops'], f'поздних остановок {i["late_stops"] - before["late_stops"]}')
 
 
+def held(b):
+    """Стрелки с зажатой кнопкой. Судим по захвату: что поменялось в самой записи, а не по надписям."""
+    b.signal('square 1000 500')
+    b.level()
+    b.scope.timebase(500 * US)
+    scale = lambda i: (i['tb_ns'], i['uv_div'], i['x10'], i['menu'])
+    was = scale(b.info())
+
+    def expect(good, what):
+        """Ждём до двух секунд: новая настройка видна только в следующей записи."""
+        start = b.scope.ticks()
+        while not (ok := good(b.info())) and ((b.scope.ticks() - start) & 0xFFFFFFFF) * 4096 / 120_000 < 2000:
+            b.scope.wait(100)
+        b.check(ok, what)
+
+    b.chord('menu', 'right', 3)                                      # после сброса тема Trace: Average 4
+    expect(lambda i: 0 < i['averaged'] <= 4, 'MENU: Average 4')
+    b.chord('menu', 'up')
+    expect(lambda i: i['averaged'] > 4, 'Average 16')
+    b.chord('menu', 'left', 3)
+    expect(lambda i: i['averaged'] == 0, 'Trace: Normal')
+    b.chord('probe', 'right', 3)                                     # Peak на этой развёртке складывать нечего
+    expect(lambda i: i['rec_store'] == 3, 'X1/X10: HD')              # Store::Hd
+    b.chord('menu', 'left', 3, first=300)
+    expect(lambda i: i['rec_store'] != 3, 'MENU: снова Auto')
+    b.chord('probe', 'up')
+    expect(lambda i: i['reference'], 'опорная есть')
+    b.chord('probe', 'down')
+    expect(lambda i: not i['reference'], 'убрана')
+    b.check(scale(b.info()) == was, 'масштаб, щуп и меню не тронуты')
+
+    b.signal('square 3000 500')
+    b.scope.timebase(50 * US)
+    b.keys('trig')                                                   # Normal: тема стала Pretrigger
+    b.chord('menu', 'right', 3)
+    expect(lambda i: i['rec_triggered'] and abs(i['rec_trig_q16'] / 655.36 / i['rec_points'] - 60) < 0.5, 'MENU: Pretrigger 60%')
+
+    def going(yes, what):
+        b.scope.wait(700)                                            # Normal сначала покажет запасённое событие
+        n = b.info()['records']
+        b.scope.wait(600)
+        n = b.info()['records'] - n
+        b.check((n > 3) == yes, f'{what}: записей {n}')
+
+    b.chord('trig', 'right', 3)                                      # импульс 167 мкс, условие короче 10 мкс
+    going(False, 'TRIG: импульс < 10 мкс')
+    b.chord('menu', 'up')
+    going(True, 'MENU: > 10 мкс')
+    b.chord('menu', 'right', 4)
+    going(False, '> 200 мкс')
+    level = b.info()['level_uv']
+    b.chord('trig', 'up', first=300)
+    b.check(b.info()['level_uv'] > level, 'TRIG: уровень выше')
+    b.hold('trig', 5000)
+    b.scope.wait(400)
+    b.hold('trig', 80, 'run')
+    expect(lambda i: i['mode'] == 'single' and i['running'], 'TRIG и RUN: Single')
+    b.scope.wait(300)                                                # TRIG отпущена: вторую кнопку внахлёст прибор не считает
+
+    b.hold('menu', 5000)                                             # раньше здесь открывалась самопроверка
+    b.scope.wait(1200)
+    b.check(not b.info()['menu'], 'долгое MENU: пока зажата, меню нет')
+    b.wait_for(lambda i: i['menu'], 7000, 'меню после отпускания')
+    b.close_menu()
+    b.hold('menu', 5000)
+    b.scope.wait(400)
+    b.screen('hint')                                                 # снимок берётся, пока кнопка зажата
+    b.wait_for(lambda i: i['menu'], 7000, 'меню после снимка')
+    b.close_menu()
+
+
 def deadtime(b):
     """Мёртвое время в Normal: сколько прибор не ищет, пока рисует кадр. Зависит от настоящей скорости рисования."""
     b.signal('square 1000 500')
@@ -657,7 +741,7 @@ def deadtime(b):
 
 # На приборе только то, чего нет в симуляторе: скорость процессора, остановка DMA, шум, вход. Рисование и расчёты там те же самые.
 # Остальное на приборе запускается по имени.
-DEVICE = [link, trigger, edges, holdoff, busy, pretrigger, kept, deadtime, tape, peak, autoset, slope]
+DEVICE = [link, trigger, edges, holdoff, busy, pretrigger, kept, deadtime, tape, peak, autoset, slope, held]
 CHECKS = [*DEVICE, phosphor, average, reference]
 
 
