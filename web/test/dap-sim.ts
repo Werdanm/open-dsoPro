@@ -75,7 +75,7 @@ export async function start(signal = 'sine', port = 0): Promise<Fake> {
       if (q === 0x01) grow = v === 0x2300_0012;
       else if (q === 0x1F) {
         if (grow) throw new Error('ожидание с растущим адресом');
-        for (let i = 0; ((await mem.read(tar, 1))[0] & 3) !== v; i++) if (i === 20) return reply(done, 0x11, words);
+        for (const from = performance.now(); ((await mem.read(tar, 1))[0] & 3) !== v;) if (performance.now() - from > 4) return reply(done, 0x11, words);
       } else if (q === 0x05) tar = v;
       else if (q === 0x04) power = (v | 0xA000_0000) >>> 0;
       else if (q === 0x02) words.push(0x1BA0_1477);

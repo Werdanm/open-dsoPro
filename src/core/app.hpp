@@ -38,6 +38,7 @@ public:
 
     // Читаем флеш долго: быстрый захват остановить (потом начнётся заново), медленный обслуживать на ходу.
     Acquisition* keepFeeding();
+    Acquisition* capturing() { return running_ && !startAfterDraw_ ? &acq_ : nullptr; }   // идёт сейчас, его надо обслуживать
     bool viewing() const { return viewing_; }
     bool picture() const { return picture_; }
     uint32_t selected() const { return menu_.page == MenuPage::Files && menu_.files ? list_[menu_.row].key : 0; }
@@ -47,6 +48,7 @@ public:
     void menuValue(MenuItem item, char* out) const;       // что написано справа от пункта
     void requestShot() { shotAt_ = hal::now() | 1; }   // снимок экрана для ПК
     void report(remote::Text& t) const;     // состояние словами «имя=число»
+    bool reportScreen(remote::Text& t) const;             // всё, кроме кривой и надписей, для рисования на ПК; false: экран так не описать
 
     const Acquisition& acquisition() const { return acq_; }
     const Measurement& measurement() const { return meas_; }
@@ -183,6 +185,10 @@ private:
     bool drawNext();
     void drawColumns();
     void drawMemory();
+    enum class Bar : uint8_t { Time, Volt, Trigger, Points, Rate };
+    void barText(Bar what, char* out) const;    // что написано на плашке
+    static constexpr int kMemSpan = 62;     // длина полоски памяти
+    bool memorySpan(int& from, int& to, int& trig) const;   // что на ней отмечено; false: нечего
     void drawBattery();
     void measureBattery();
     void pollCharger(uint64_t t);

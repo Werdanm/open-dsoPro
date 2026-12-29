@@ -131,18 +131,66 @@ void receiveFile(const dso::App& app, uint32_t size) {
     }
     send(Kind::Text, 0, 0, 0, 0, t.data(), t.size());
 }
+
+// Надписи и столбцы, пока их забирают, не меняются: кадр строит только App::tick, а отсюда обслуживается лишь захват.
+void sendCurve(const dso::App& app) {
+    const dso::Scene& s = app.scene();
+    {
+        Text t;
+        const bool drawn = app.reportScreen(t);
+        const auto fits = [&](uint32_t bytes) {
+            if (t.room() >= bytes) return true;
+            if (!send(Kind::Text, 0, 0, 0, 0, t.data(), t.size())) return false;
+            t.clear();
+            return true;
+        };
+        if (drawn) {                                          // цвета в порядке полей Theme, по четыре цифры
+            constexpr int kColors = sizeof(dso::Theme) / sizeof(uint16_t);
+            const uint16_t* const color = &s.theme->bg;
+            char hex[kColors * 4 + 1];
+            for (int i = 0; i < kColors * 4; ++i) hex[i] = "0123456789abcdef"[color[i / 4] >> (12 - i % 4 * 4) & 15];
+            hex[kColors * 4] = 0;
+            if (!fits(sizeof hex + 8)) return;
+            t.add("theme", hex);
+        }
+        for (int i = 0; drawn && i < s.texts; ++i) {
+            if (!fits(80)) return;                            // самая длинная надпись вместе с числами перед ней
+            t.add(s.text[i]);
+            if (feed) feed->poll();
+        }
+        if (!send(Kind::Text, 0, 0, 0, 0, t.data(), t.size(), !drawn) || !drawn) return;
+    }
+    constexpr int kMost = int(sizeof(Box::data) / sizeof(dso::Column));
+    dso::Column c[kMost];
+    for (int ref = s.ref ? 1 : 0; ref >= 0; --ref)            // луч последним: он есть всегда
+        for (int x = 0; x < dso::kWaveW; x += kMost) {
+            const int n = std::min(kMost, dso::kWaveW - x);
+            for (int i = 0; i < n; ++i)
+                if (!ref) c[i] = s.view ? s.view->col[x + i] : dso::Column{1, 0};
+                else if (!s.ref->column(x + i, s.refStep, s.time.trigX, c[i])) c[i] = {1, 0};
+            if (!send(Kind::Columns, x, ref, n, 0, c, uint32_t(n) * sizeof c[0], !ref && x + n == dso::kWaveW)) return;
+        }
+}
 }  // namespace
 
 void Text::raw(const char* s) { while (*s && n_ < sizeof buf_) buf_[n_++] = *s++; }
 void Text::add(const char* name, const char* value) { raw(name); raw("="); raw(value); raw("\n"); }
-void Text::add(const char* name, int64_t value) {
+void Text::add(const char* name, int64_t value) { raw(name); raw("="); number(value, "\n"); }
+void Text::add(const dso::TextItem& t) {
+    raw("text=");
+    for (const int v : {int(t.x), int(t.y), int(t.font), int(t.color)}) number(v, ",");
+    raw(t.text);
+    raw("\n");
+}
+void Text::number(int64_t value, const char* end) {
     char b[24];
     char* p = b + sizeof b;
     *--p = 0;
     uint64_t v = value < 0 ? uint64_t(-value) : uint64_t(value);
     do { *--p = char('0' + v % 10); v /= 10; } while (v);
     if (value < 0) *--p = '-';
-    add(name, p);
+    raw(p);
+    raw(end);
 }
 
 void sendPixels(int x, int y, int w, int h, const uint16_t* px) {
@@ -199,6 +247,11 @@ void service(dso::App& app, void (*board)(Text&)) {
             feed = dso::files::feed = nullptr;
             return;
         case Cmd::Put: receiveFile(app, arg); break;
+        case Cmd::Curve:
+            feed = app.capturing();
+            sendCurve(app);
+            feed = nullptr;
+            return;
         default: break;
     }
     finish();

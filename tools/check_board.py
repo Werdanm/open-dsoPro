@@ -79,7 +79,7 @@ def check(d, port, stock):
     halves = [start(EMULATE, '--part', part, cwd=d) for part in ('modes', 'save')]
     runs = [session(d, port, ['--upset', 'jump'], 'crash'),
             session(d, port + 1, ['--upset', 'stack'], 'crash'),
-            session(d, port + 2, ['--freq', '0', '--volts', '0'], 'phase', 'crash', 'info'),
+            session(d, port + 2, ['--freq', '0', '--volts', '0'], 'phase', 'crash', 'curve', 'info'),
             session(d, port + 8, ['--bad15', 'phase'], 'info'),
             session(d, port + 9, ['--bad15', 'dma'], 'info'),
             session(d, port + 10, ['--bad15', 'draw'], 'info'),
@@ -105,6 +105,7 @@ def check(d, port, stock):
     assert table(late[1])['phase15_now'] == '0', late[1]
     assert table(lossy[1])['phase15_now'] != '0' and table(drawing[1])['phase15_now'] != '0', lossy[1] + drawing[1]
     assert table(busy[1])['dma_period'] == '8' and int(table(busy[1])['live_period']) >= 12, busy[1]   # не успел только поиск
+    assert 'drawn=1' in phase[1] and '\nend=1\n' in phase[1] and 'columns = 300' in phase[1], phase[1]
     assert info['state'] != 'STOP' and int(info['stack_free']) > 1000, phase[1]
     assert burn[0] == 0 and 'прошито и сверено' in burn[1] and 'board = gd32' in burn[1], burn[1]
     assert len(copies) == 1 and open(f(copies[0]), 'rb').read() == stock.ljust(1 << 18, b'\xff'), 'копия стока не сошлась'

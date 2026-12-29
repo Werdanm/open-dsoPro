@@ -4,6 +4,7 @@
   python tools/scope.py info shot=a.png
   python tools/scope.py tb=10us trig*2 wait1000 shot=wait.png record=a.csv
   python tools/scope.py sweep=out            все развёртки подряд: снимок каждой и таблица
+  python tools/scope.py curve                описание экрана и число столбцов кривой, как их получает страница web/
   python tools/scope.py flash=spi.bin        копия внешней SPI-флеш (прошивка пишет в неё калибровку, настройки и файлы)
   python tools/scope.py files get=12 get=all  файлы, сохранённые на приборе: список, номер 12, все
   python tools/scope.py run put=dso12.gz     вернуть запись в прибор (захват должен стоять)
@@ -29,7 +30,7 @@ MAGIC = (0x4F736444, 0x31786F42)
 FIELDS = ['magic0', 'magic1', 'ticks', 'cmd', 'arg', 'keyMask', 'keyMs', 'stage', 'full', 'kind', 'x', 'y', 'w', 'h', 'bytes']
 OFFSET = {n: i * 4 for i, n in enumerate(FIELDS)}
 HEAD, DATA_WORDS = len(FIELDS), 640 // 4
-CMD = dict(info=1, shot=2, record=3, flash=4, files=5, get=6, put=7)
+CMD = dict(info=1, shot=2, record=3, flash=4, files=5, get=6, put=7, curve=8)
 TEXT, OLD_PIXELS, OLD_FILL, SAMPLES, BYTES, END, NEED, PICTURE = range(1, 9)
 KINDS = {'png': 1, 'gz': 2}                                    # FileKind в src/core/files.hpp
 KEYS = ['acdc', 'up', 'menu', 'run', 'left', 'ok', 'right', 'auto', 'probe', 'down', 'trig', 'half']
@@ -779,7 +780,11 @@ def main():
                 continue
             scope = scope or Scope(ocd)
             m = re.fullmatch(r'([a-z]+)(\+?)(?:\*(\d+))?', act)
-            if act == 'info':
+            if act == 'curve':                                # то, из чего рисует экран страница в браузере
+                parts = list(scope.ask('curve'))
+                sys.stdout.write(b''.join(p[5] for p in parts if p[0] == 1).decode('latin-1'))
+                print('columns =', sum(p[3] for p in parts if p[0] == 9 and p[2] == 0))
+            elif act == 'info':
                 for k, v in {**scope.info(True), **scope.info()}.items():
                     print(f'{k} = {v}')
             elif act == 'phase':

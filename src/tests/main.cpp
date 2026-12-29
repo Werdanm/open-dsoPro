@@ -2330,6 +2330,96 @@ static void shotKeepsTheRoll() {
         CHECK(app.shown().length > before && app.acquisition().stats().scanGaps == 0);
     }
 }
+// Ответ на Cmd::Curve. ПК забирает куски не сразу, прибор в это время обслуживает захват.
+struct CurveReply {
+    std::string text;
+    std::vector<Column> beam, ref;
+    int parts = 0;
+    bool done = false;
+    std::string field(const char* name) const {
+        const size_t at = ("\n" + text).find("\n" + std::string(name) + "=");
+        if (at == std::string::npos) return "?";
+        const size_t from = at + std::strlen(name) + 1;
+        return text.substr(from, text.find('\n', from) - from);
+    }
+};
+static CurveReply askCurve(App& app) {
+    static CurveReply r;
+    static uint64_t since;
+    r = {};
+    since = 0;
+    const auto take = [] {
+        if (!remoteBox.full) { since = 0; return; }
+        if (!since) since = hal::now();
+        if (hal::now() - since < uint64_t(hal::kCpuHz) / 100) return;
+        since = 0;
+        const auto* const data = const_cast<const uint8_t*>(remoteBox.data);
+        if (remoteBox.kind == uint32_t(remote::Kind::Text)) r.text.append(reinterpret_cast<const char*>(data), remoteBox.bytes);
+        if (remoteBox.kind == uint32_t(remote::Kind::Columns)) {
+            auto& to = remoteBox.y ? r.ref : r.beam;
+            CHECK(remoteBox.x == to.size() && remoteBox.bytes == remoteBox.w * sizeof(Column));
+            to.resize(to.size() + remoteBox.w);
+            std::memcpy(to.data() + remoteBox.x, data, remoteBox.bytes);
+        }
+        ++r.parts;
+        r.done = remoteBox.full == 2;
+        remoteBox.full = 0;
+    };
+    sim::onIdle = take;
+    remoteBox.arg = 0;
+    remoteBox.cmd = uint32_t(remote::Cmd::Curve);
+    remote::service(app, [](remote::Text&) {});
+    for (const uint64_t end = hal::now() + hal::kCpuHz / 10; remoteBox.full && hal::now() < end;) { app.tick(); take(); }   // последнего куска прибор уже не ждёт
+    sim::onIdle = nullptr;
+    CHECK(r.done);
+    return r;
+}
+// Для рисования на ПК уходит ровно то, из чего собран экран, и самое длинное описание не обрезано.
+static void curveIsTheScreen() {
+    App& app = freshApp("sine", true, 12);
+    runFor(app, 1000);
+    setItem(app, MenuPage::Display, MenuItem::Reference, 1);
+    setItem(app, MenuPage::System, MenuItem::Language, 1);
+    app.longPress(KeyOk);                                     // курсоры
+    runFor(app, 1000);
+    for (const Key k : {KeyTrig, KeyRun}) {
+        app.press(k);
+        for (int i = 0; i < 400 && app.drawing(); ++i) runFor(app, 1);
+        const View shown = app.view();                        // последний кусок прибор не ждёт и строит следующий кадр
+        const CurveReply r = askCurve(app);
+        const Scene& s = app.scene();
+        CHECK(r.field("drawn") == "1" && r.field("end") == "1" && r.field("theme").size() == sizeof(Theme) * 2);
+        CHECK(r.field("ground_y") == std::to_string(s.groundY) && r.field("px_q12") == std::to_string(s.pxPerCodeQ12));
+        CHECK(r.field("cur_x1") == std::to_string(s.cursorX[1]) && r.field("time").starts_with("H "));
+        CHECK(r.beam.size() == size_t(kWaveW) && std::memcmp(r.beam.data(), shown.col, sizeof shown.col) == 0);
+        CHECK(r.ref.size() == size_t(kWaveW) && r.parts <= 6);
+        int texts = 0;
+        for (size_t at = 0; (at = r.text.find("\ntext=", at)) != std::string::npos; ++at) ++texts;
+        CHECK(texts == s.texts && texts > 6);
+        for (int i = 0; i < s.texts; ++i) CHECK(r.text.find(std::string(",") + s.text[i].text + "\n") != std::string::npos);
+    }
+    CHECK(app.scene().popup == nullptr || !app.running());
+    app.press(KeyMenu);
+    runFor(app, 300);
+    const CurveReply r = askCurve(app);
+    CHECK(r.parts == 1 && r.text == "drawn=0\n" && r.beam.empty());
+}
+// Ради кривой захват не перезапускают, и пока ПК её забирает, отсчёты не теряются.
+static void curveSparesTheCapture() {
+    for (const int acquire : {0, 1, 2})
+        for (const int tb : {6, 9, 12, kSlowestTriggered + 1}) {
+            App& app = freshApp("sine");
+            if (acquire) setAcquire(app, Acquire(acquire));
+            toTimebase(app, tb);
+            runFor(app, 1500);
+            const auto before = app.acquisition().stats();
+            const uint32_t length = app.shown().length;
+            for (int i = 0; i < 20; ++i) { askCurve(app); runFor(app, 20); }
+            const auto& after = app.acquisition().stats();
+            CHECK(after.scanGaps == before.scanGaps && after.lostRecords == before.lostRecords && after.lateStops == before.lateStops);
+            CHECK(tb > kSlowestTriggered ? app.shown().length > length : after.records >= before.records + 5);
+        }
+}
 // Снимок не должен зависеть от того, в какой миг захвата кончается рисование кадра.
 // На плате с открытым меню в Peak на 5 мс/дел кадр всякий раз кончался во время добора, и снимка не было никогда.
 static void shotAtAnyDrawSpeed() {
@@ -6449,6 +6539,7 @@ int main(int argc, char** argv) {
         {"averagedDotsStayDots", averagedDotsStayDots}, {"messagesAreLarge", messagesAreLarge}, {"rareEventStaysInPlace", rareEventStaysInPlace},
         {"fadeTakesItsTime", fadeTakesItsTime}, {"unevenEventIsNotLost", unevenEventIsNotLost},
         {"partialFrameIsWhole", partialFrameIsWhole}, {"closedMenuLeavesNothing", closedMenuLeavesNothing}, {"beamAloneIsCheap", beamAloneIsCheap}, {"quietWaitIsNotRedrawn", quietWaitIsNotRedrawn}, {"stopAfterSilenceIsAlive", stopAfterSilenceIsAlive}, {"persistenceMeasuresTheLast", persistenceMeasuresTheLast}, {"stillPartSeesEverything", stillPartSeesEverything}, {"settingsBeforeWaiting", settingsBeforeWaiting},
+        {"curveIsTheScreen", curveIsTheScreen}, {"curveSparesTheCapture", curveSparesTheCapture},
         {"randomKeysAreSafe", randomKeysAreSafe}};
     for (const T& t : tests) {
         if (argc > 1 && !std::strstr(argv[1], t.name)) continue;   // можно назвать нужные тесты

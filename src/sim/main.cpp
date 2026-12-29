@@ -16,6 +16,8 @@
 #include "sim/debugger.hpp"
 #include "sim/sim.hpp"
 
+extern "C" volatile remote::Box remoteBox;
+
 namespace {
 constexpr int kScale = 3, kBtnH = 44, kGap = 4;
 // Как на приборе: DMA до 15 млн/с, поиск 6 тактов на выборку (в симуляторе это половина kScanCost).
@@ -138,15 +140,17 @@ int remoteMode(int port, const std::string& shot, bool realTime) {
     for (uint32_t i = 0; i < 65536; ++i) sim::fileArea[i] = uint8_t(i * 7 + (i >> 8));   // «осциллограммы стока»: не трогать
     if (!debugger::listen(uint16_t(port))) { std::fprintf(stderr, "cannot listen on %d\n", port); return 1; }
     bool alive = true;
-    sim::onIdle = [&] { alive = alive && debugger::serve(1); };
     const uint64_t began = GetTickCount64(), from = hal::now();
+    const auto ahead = [&] { return realTime && (hal::now() - from) / (hal::kCpuHz / 1000) > GetTickCount64() - began; };
+    // Каждое ожидание ПК это 1 мс прибора. Если ПК ответил раньше, остаток пережидаем, иначе часы прибора убежали бы вперёд.
+    sim::onIdle = [&] { do alive = alive && debugger::serve(1); while (alive && remoteBox.full && ahead()); };
     while (alive) {
         for (const uint64_t end = hal::now() + hal::kCpuHz / 2000; hal::now() < end;) {
             app.tick();
             remote::service(app, [](remote::Text& t) { t.add("board", "simulator"); });
         }
         alive = alive && debugger::serve(0);
-        while (realTime && alive && (hal::now() - from) / (hal::kCpuHz / 1000) > GetTickCount64() - began) alive = debugger::serve(1);
+        while (alive && ahead()) alive = debugger::serve(1);
     }
     return shot.empty() || sim::savePng(shot) ? 0 : 1;
 }

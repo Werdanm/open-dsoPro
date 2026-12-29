@@ -77,6 +77,43 @@ test('снимок, кнопки, долгое и парное нажатие', 
   assert.ok(fake.writes.every(a => a >= 0x2000_2A40 + 12 && a <= 0x2000_2A40 + 32), 'пишем только в ящик');
 }));
 
+test('кривая: захват не перезапускается, меню просит снимок', () => session(async (scope, dap) => {
+  const records = async () => Number((await scope.info()).get('records'));
+  const read = async () => { const f = await scope.curve(); assert.ok(typeof f === 'object', String(f)); return f; };
+  const from = await records(), exchanges = dap.exchanges;
+  for (let i = 0; i < 10; i++) await read();
+  assert.ok((dap.exchanges - exchanges) / 10 < 12, `обменов ${(dap.exchanges - exchanges) / 10}`);
+  assert.ok(await records() > from);
+
+  const f = await read();
+  assert.match(f.fields.get('time')!, /^H .*s$/);
+  assert.equal(f.fields.get('theme')!.length, 23 * 4);
+  assert.ok(f.texts.length > 4 && f.texts.some(t => /Hz$/.test(t.text)), JSON.stringify(f.texts));
+  const codes = [...f.beam].map(v => v / 16);
+  assert.ok(codes.every(v => v <= 255) && Math.max(...codes) - Math.min(...codes) > 50, 'на входе синус');
+
+  await tap(scope, 'menu');
+  assert.equal(await scope.curve(), 'shot');
+  await tap(scope, 'menu');
+  await tap(scope, 'run');
+  assert.equal((await read()).fields.get('state'), 'STOP');
+  assert.deepEqual((await read()).beam, (await read()).beam);
+}));
+
+test('кривая переживает сбои SWD', () => session(async (scope, _dap, fake) => {
+  await tap(scope, 'run');
+  const good = await scope.curve();
+  assert.ok(typeof good === 'object');
+  let n = 0;
+  fake.fail = d => d[2] > 100 && ++n % 7 === 0 ? 40 : 0;
+  for (let i = 0; i < 5; i++) {
+    const f = await scope.curve();
+    assert.ok(typeof f === 'object');
+    assert.deepEqual(f.beam, good.beam);
+  }
+  assert.ok(n > 7);
+}));
+
 test('снимок переживает сбои SWD', () => session(async (scope, _dap, fake) => {
   await tap(scope, 'run');
   const good = await scope.shot();

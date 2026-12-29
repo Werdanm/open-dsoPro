@@ -8,7 +8,7 @@ const TAR = 0x05, DRW_WRITE = 0x0D, DRW_READ = 0x0F;        // регистры 
 const CSW = 0x01, kStay = 0x2300_0002, kGrow = 0x2300_0012;  // слова по 32 бита; адрес стоит на месте или растёт сам
 const kMatchMask = 0x20, kMatchDrw = 0x1F, kMismatch = 0x10; // ESP32 сама перечитывает слово, пока оно не станет нужным
 const kMatchTries = 100;                                     // несколько миллисекунд
-const kAhead = 6;                                            // запросов вперёд: все вместе должны влезть в буфер DAP, 1500 байт
+const kBuffer = 1400, kFrame = 11;                           // отправленное вперёд должно влезть в буфер DAP, 1500 байт; 11 на заголовки
 const kMostWords = 250;                                      // у DAP счётчик в один байт и буфер ответа 1200 байт
 const kNoTarget = 7;                                         // на проводах SWD тишина
 
@@ -123,8 +123,7 @@ export class Dap {
     await this.register(CSW, kGrow);
   }
 
-  /** Все операции одним обменом, по порядку. Возвращает прочитанные слова подряд. */
-  run(...ops: Op[]): Promise<Uint32Array> {
+  private encode(ops: Op[]) {
     const bytes: number[] = [], ends: number[] = [];
     let transfers = 0, reads = 0;
     for (const op of ops) {
@@ -138,6 +137,12 @@ export class Dap {
       ends.push(transfers);
     }
     if (transfers > 255 || reads > kMostWords) throw new Error('Слишком большой обмен');
+    return { bytes, ends, transfers, reads };
+  }
+
+  /** Все операции одним обменом, по порядку. Возвращает прочитанные слова подряд. */
+  run(...ops: Op[]): Promise<Uint32Array> {
+    const { bytes, ends, transfers, reads } = this.encode(ops);
     return this.exclusive(async () => {
       const r = await this.send(0x05, 0, transfers, ...bytes);
       if (r[1] !== transfers || r[2] !== 1) {
@@ -153,50 +158,73 @@ export class Dap {
   }
 
   /**
-   * Поток кусков из памяти прибора. Слово flag: 0 = кусок не готов, 1 = готов, 2 = готов последний. За ним count слов куска.
-   * Каждый запрос: дождаться 1, прочитать, записать 0. Если не дождался, ESP32 бросает запрос до записи, поэтому
-   * их можно слать вперёд, не дожидаясь ответов. Последний кусок остаётся непрочитанным.
+   * Начать с операций first и забрать поток кусков из памяти прибора. Слово flag: 0 = кусок не готов, 1 = готов, 2 = готов последний.
+   * За ним count слов куска. Каждый запрос: дождаться 1 (для последнего 2), прочитать, записать 0. Если не дождался, ESP32 бросает
+   * запрос до записи, поэтому их можно слать вперёд, не дожидаясь ответов. expect: сколько кусков ждём, если известно: тогда в конце
+   * нет лишних запросов, каждый из которых ждал бы впустую несколько миллисекунд. Ошибка в нём ничего не портит.
    */
-  stream(flag: number, count: number): Promise<Uint32Array[]> {
-    const bytes = [CSW, ...u32(kStay), TAR, ...u32(flag), DRW_READ, kMatchDrw, ...u32(1), CSW, ...u32(kGrow)];
+  stream(first: Op[], flag: number, count: number, expect = Infinity): Promise<Uint32Array[]> {
+    const start = this.encode(first), rest: number[] = [];
     let total = 5;
     for (let i = 0, a = flag + 4; i < count; i++, a += 4) {
-      if (!i || !(a & 0x3FF)) { bytes.push(TAR, ...u32(a)); total++; }
-      bytes.push(DRW_READ);
+      if (!i || !(a & 0x3FF)) { rest.push(TAR, ...u32(a)); total++; }
+      rest.push(DRW_READ);
       total++;
     }
     const untouched = total;                                 // до этого места прибор ещё не знает, что кусок забрали
-    bytes.push(TAR, ...u32(flag), DRW_WRITE, ...u32(0));
+    rest.push(TAR, ...u32(flag), DRW_WRITE, ...u32(0));
     total += 2;
-    if (total > 255 || kAhead * (bytes.length + 11) > 1400) throw new Error('Слишком большой кусок');
+    const request = (value: number) => [CSW, ...u32(kStay), TAR, ...u32(flag), DRW_READ, kMatchDrw, ...u32(value), CSW, ...u32(kGrow), ...rest];
+    if (total > 255 || request(1).length + kFrame > kBuffer) throw new Error('Слишком большой кусок');
 
     return this.exclusive(async () => {
-      const out: Uint32Array[] = [], sent: Promise<Uint8Array>[] = [];
-      let last = false, broken = false, errors = 0, moved = Date.now();
-      for (;;) {
-        while (!last && !broken && sent.length < kAhead) {
-          const p = this.send(0x05, 0, total, ...bytes);
-          p.catch(() => {});                                 // ошибку увидим, когда дойдёт очередь
-          sent.push(p);
+      const out: Uint32Array[] = [], sent: { reply: Promise<Uint8Array>; size: number; value: number }[] = [];
+      let done = false, broken = false, stays = false, errors = 0, moved = Date.now();
+      const post = (transfers: number, bytes: number[], value: number) => {
+        const reply = this.send(0x05, 0, transfers, ...bytes);
+        reply.catch(() => {});                               // ошибку увидим, когда дойдёт очередь
+        sent.push({ reply, size: bytes.length + kFrame, value });
+      };
+      post(start.transfers, start.bytes, 0);
+      for (let begun = false; ;) {
+        while (!done && !broken) {
+          // Запрос мог прийти раньше куска и пропасть, поэтому считаем не номера, а сколько каких запросов ещё в пути.
+          const value = out.length + sent.filter(r => r.value === 1).length < expect - 1 ? 1 : 2;
+          if (value === 2 && sent.some(r => r.value === 2)) break;
+          const bytes = request(value);
+          if (sent.reduce((n, r) => n + r.size, bytes.length + kFrame) > kBuffer) break;
+          post(total, bytes, value);
         }
         const next = sent.shift();
         if (!next) {
-          await this.attach();
-          if (last) return out;
-          broken = false;
+          if (broken) await this.attach(); else if (stays) await this.register(CSW, kGrow);
+          if (done) return out;
+          broken = stays = false;
           continue;
         }
-        const r = await next, view = new DataView(r.buffer, r.byteOffset + 3), [, done, ack] = r;
-        if (done === total && ack === 1) {
+        const r = await next.reply, view = new DataView(r.buffer, r.byteOffset + 3), [, passed, ack] = r;
+        if (!begun) {
+          begun = true;
+          if (passed === start.transfers && ack === 1) continue;
+          for (const s of sent) await s.reply;
+          await this.attach().catch(() => {});
+          throw new TransferError(ack, 0);
+        }
+        stays = false;
+        if (passed === total && ack === 1) {
+          done = next.value === 2;                           // само слово прочитано до ожидания и могло быть ещё нулём
           out.push(Uint32Array.from({ length: count }, (_, i) => view.getUint32(4 + i * 4, true)));
           moved = Date.now();
           errors = 0;
         } else if (ack & kMismatch) {
-          last ||= view.getUint32(0, true) === 2;
+          stays = true;                                      // запрос брошен до того, как адрес снова стал расти
+          const now = view.getUint32(0, true);
+          if (now === 2) expect = out.length + 1;            // следующий уже последний
+          else if (now === 1 && expect === out.length + 1) expect = Infinity;   // кусков больше, чем ждали
           if (Date.now() - moved > 15_000) throw new Error('Прибор не ответил');
         } else {
           broken = true;                                     // дочитать отправленное, потом восстановить связь
-          if (done > untouched || ++errors > 20) throw new TransferError(ack, 0);
+          if (passed > untouched || ++errors > 20) throw new TransferError(ack, 0);
         }
       }
     });

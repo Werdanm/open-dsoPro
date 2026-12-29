@@ -2126,6 +2126,67 @@ void App::report(remote::Text& t) const {
     t.add("keep_us", keptUs_);                            // копирование прошлого окна в Normal. Последним: ответ почти полон
 }
 
+// Имена читает web/src/screen.ts. Весь ответ должен войти в один кусок: лишнее молча обрезалось бы (тест curveIsTheScreen).
+bool App::reportScreen(remote::Text& t) const {
+    const bool drawn = !menu_.open() && !picture_;
+    t.add("drawn", drawn);
+    if (!drawn) return false;
+    const Scene& s = scene_;
+    char b[32];
+    const auto bar = [&](const char* name, Bar what) { barText(what, b); t.add(name, b); };
+    uint16_t color;
+    t.add("state", stateLabel(color));
+    t.add("state_color", color);
+    bar("time", Bar::Time);
+    bar("volt", Bar::Volt);
+    bar("trigger", Bar::Trigger);
+    bar("points", Bar::Points);
+    bar("rate", Bar::Rate);
+    t.add("mode", modeName(mode_));
+    t.add("x10", x10_);
+    t.add("ac", ac_);
+    t.add("running", running_);
+    t.add("battery", charging_ ? -2 : battery_);          // -2 = заряжается, -1 = неизвестно
+    int from, to, trig;
+    memorySpan(from, to, trig);
+    t.add("mem_from", from);
+    t.add("mem_to", to);
+    t.add("mem_trig", trig);
+    t.add("light", set_.light);
+    t.add("grid", int(s.grid));
+    t.add("focus", int(active()));
+    t.add("fade_ms", mapOn_ ? int64_t(kFadeMs[set_.persist]) : -1);   // 0 = не гаснет, -1 = послесвечения нет
+    t.add("dot", view_.dot);
+    t.add("phosphor", set_.phosphor);
+    t.add("dim", s.dimmed);
+    t.add("px_q12", s.pxPerCodeQ12);
+    t.add("ground", s.ground);
+    t.add("ground_y", s.groundY);
+    t.add("seen_top", s.seenTop);
+    t.add("seen_bottom", s.seenBottom);
+    t.add("level_y", s.levelY);
+    t.add("trig_x", s.trigX);
+    if (s.ref) {
+        t.add("ref_px_q12", s.refScale.pxPerCodeQ12);
+        t.add("ref_ground", s.refScale.ground);
+    }
+    if (s.cursors) {
+        t.add("cur_x0", s.cursorX[0]);
+        t.add("cur_x1", s.cursorX[1]);
+        t.add("cur_y0", s.cursorY[0]);
+        t.add("cur_y1", s.cursorY[1]);
+        t.add("cur_on", s.cursorActive);
+    }
+    if (const Popup* const p = s.popup) {
+        t.add("pop_small", p->small);
+        t.add("pop_color", p->color);
+        t.add("pop_name", p->caption);
+        t.add("pop_value", p->value);
+    }
+    t.add("end", 1);
+    return true;
+}
+
 void App::startDrawing() {
     if (running_) { const SamplePlan p = plan(); showPlan(p, captureConfig(p)); }
     // Цифры обновляем четыре раза в секунду, иначе последний знак не прочитать.
@@ -2197,7 +2258,7 @@ void App::drawColumns() {
 
 // Один небольшой кусок экрана за вызов, чтобы поиск триггера не отставал.
 bool App::drawStep() {
-    drawFeed = running_ && !startAfterDraw_ ? &acq_ : nullptr;
+    drawFeed = capturing();
     const bool drawn = drawNext();
     drawFeed = nullptr;
     return drawn;
@@ -2216,6 +2277,29 @@ bool App::drawNext() {
     }
     drawColumns();
     return true;
+}
+
+void App::barText(Bar what, char* out) const {
+    out[0] = 0;
+    switch (what) {
+        case Bar::Time: si(put(out, "H "), timebaseNs(tb_), -9, "s"); break;
+        case Bar::Volt: si(put(out, "V "), uvPerDiv(), -6, "V"); break;
+        case Bar::Trigger: {
+            // У импульсного триггера важнее ширина из условия, уровень виден линией на графике.
+            char* const e = put(out, kTrigIcon[int(set_.type)]);
+            if (set_.type < TrigType::PulseHigh) si(e, levelUv_, -6, "V");
+            else si(put(e, set_.cond == WidthCond::Shorter ? "<" : ">"), kWidths[set_.width], -9, "s");
+            break;
+        }
+        case Bar::Points: {
+            // Точек во всей записи: на ходу сколько поместится, после STOP сколько есть.
+            // Память делится на степени двойки, поэтому k = 1024: выходит ровно 16k и 24k.
+            const bool kilo = capPoints_ >= 1024;
+            if (capPoints_) si(out, kilo ? (capPoints_ + 512) / 1024 : capPoints_, 0, kilo ? "k" : "");
+            break;
+        }
+        case Bar::Rate: if (capPeriod_) si(out, hal::kCpuHz / capPeriod_, 0, "Sa"); break;   // без /s: места мало
+    }
 }
 
 void App::drawPart(uint32_t part) {
@@ -2238,12 +2322,12 @@ void App::drawPart(uint32_t part) {
             break;
         }
         case PTime:
-            si(put(b, "H "), timebaseNs(tb_), -9, "s");
+            barText(Bar::Time, b);
             outlined(54, 74, b, t.time, active() == Focus::Scale);
             break;
         case PMemory: drawMemory(); break;
         case PVolt:
-            si(put(b, "V "), uvPerDiv(), -6, "V");
+            barText(Bar::Volt, b);
             outlined(206, 74, b, t.volt, active() == Focus::Scale);
             break;
         case PBattery: drawBattery(); break;
@@ -2253,25 +2337,17 @@ void App::drawPart(uint32_t part) {
         case PProbe: solid(64, 35, x10_ ? "X10" : "X1", false); break;
         case PCoupling: solid(101, 26, ac_ ? "AC" : "DC", false); break;
         case PTrigger: {
-            // У импульсного триггера важнее ширина из условия, уровень виден линией на графике.
-            char* const e = put(b, kTrigIcon[int(set_.type)]);
-            if (set_.type < TrigType::PulseHigh) si(e, levelUv_, -6, "V");
-            else si(put(e, set_.cond == WidthCond::Shorter ? "<" : ">"), kWidths[set_.width], -9, "s");
+            barText(Bar::Trigger, b);
             constexpr int kX = 129, kW = 80, kPointsX = kX + kW + 2, kRateX = 249;
             const bool on = active() == Focus::Level;
             const uint16_t fill = on ? t.focus : t.plaque;
             drawPlaque({.x = kX, .y = kBottomY, .w = kW, .h = kBottomH, .outside = t.bar, .fill = fill, .color = on ? t.focusText : t.plaqueText,
                         .border = fill, .font = fontFor(textW(b, Font::Small) / fontW(Font::Small), kW - 4)}, b);
-            // Точек во всей записи: на ходу сколько поместится, после STOP сколько есть.
-            // Память делится на степени двойки, поэтому k = 1024: выходит ровно 16k и 24k.
-            b[0] = 0;
-            const bool kilo = capPoints_ >= 1024;
-            if (capPoints_) si(b, kilo ? (capPoints_ + 512) / 1024 : capPoints_, 0, kilo ? "k" : "");
+            barText(Bar::Points, b);
             constexpr int kPointsW = kRateX - 2 - kPointsX;
             drawPlaque({.x = kPointsX, .y = kBottomY, .w = kPointsW, .h = kBottomH, .outside = t.bar, .fill = t.plaque, .color = t.plaqueText,
                         .border = t.plaque, .font = fontFor(textW(b, Font::Small) / fontW(Font::Small), kPointsW - 4)}, b);
-            b[0] = 0;
-            if (capPeriod_) si(b, hal::kCpuHz / capPeriod_, 0, "Sa");   // без /s: места мало
+            barText(Bar::Rate, b);
             solid(kRateX, 320 - kRateX, b, false);
             break;
         }
@@ -2283,25 +2359,30 @@ void App::drawPart(uint32_t part) {
 }
 
 // Полоска памяти: линия = вся запись, толстая часть = то, что на экране, штрих = триггер.
+bool App::memorySpan(int& a, int& b, int& trig) const {
+    a = 0, b = kMemSpan, trig = -1;
+    if (!last_.length || !(running_ || recLive_) || (running_ && rolling())) return false;
+    const int64_t len = int64_t(last_.length) << 16, s = int64_t(spp());
+    const int64_t from = last_.trigQ16 - int64_t(running_ ? runTrigX_ : trigX_) * s;
+    a = int(std::clamp<int64_t>(from * kMemSpan / len, 0, kMemSpan - 2));
+    b = int(std::clamp<int64_t>((from + kWaveW * s) * kMemSpan / len, a + 2, kMemSpan));
+    trig = int(std::clamp<int64_t>(last_.trigQ16 * kMemSpan / len, 0, kMemSpan - 1));
+    return true;
+}
+
 void App::drawMemory() {
     const Theme& t = theme();
     const uint16_t frame = active() == Focus::Position ? t.focus : t.frame;
-    constexpr int kSpan = kMemW - 12;
-    int a = 0, b = kSpan, trig = -1;
-    if (last_.length && (running_ || recLive_) && !(running_ && rolling())) {
-        const int64_t len = int64_t(last_.length) << 16, s = int64_t(spp());
-        const int64_t from = last_.trigQ16 - int64_t(running_ ? runTrigX_ : trigX_) * s;
-        a = int(std::clamp<int64_t>(from * kSpan / len, 0, kSpan - 2));
-        b = int(std::clamp<int64_t>((from + kWaveW * s) * kSpan / len, a + 2, kSpan));
-        trig = int(std::clamp<int64_t>(last_.trigQ16 * kSpan / len, 0, kSpan - 1));
-    }
+    static_assert(kMemSpan == kMemW - 12);
+    int a, b, trig;
+    memorySpan(a, b, trig);
     for (int i = 0; i < kMemW; ++i) {
         uint16_t c[kTopH];
         const bool edge = i == 0 || i == kMemW - 1;
         for (int r = 0; r < kTopH; ++r)
             c[r] = edge ? (r > 1 && r < kTopH - 2 ? frame : t.bar) : (r == 0 || r == kTopH - 1) ? frame : t.bar;
         const int x = i - 6;
-        if (x >= 0 && x < kSpan) {
+        if (x >= 0 && x < kMemSpan) {
             c[8] = t.muted;
             if (x >= a && x < b) for (int r = 6; r <= 10; ++r) c[r] = t.trace;
             if (x == trig) for (int r = 3; r <= 13; ++r) c[r] = t.trigger;

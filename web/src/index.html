@@ -11,7 +11,7 @@
   input:not([type=checkbox]), button { font: inherit; padding: .4em .8em; }
   #status { min-height: 1.4em; }
   #status.bad { color: light-dark(#b00020, #ff8a80); font-weight: 600; }
-  canvas { display: block; width: 100%; aspect-ratio: 4 / 3; image-rendering: pixelated; background: #000; border-radius: 6px; }
+  canvas { display: block; width: 100%; aspect-ratio: 4 / 3; background: #000; border-radius: 6px; }
   #keys { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; border: 0; padding: 0; margin: 12px 0; }
   #keys button { padding: .8em 0; touch-action: none; user-select: none; -webkit-user-select: none; }
   #keys button.on { background: Highlight; color: HighlightText; }
@@ -23,15 +23,16 @@
   <button id="connect">Подключить</button>
 </form>
 <div id="status" role="status">Прибор должен быть включён, scope.py и OpenOCD закрыты</div>
-<canvas id="screen" width="320" height="240" role="img" aria-label="Экран прибора"></canvas>
+<canvas id="screen" width="960" height="720" role="img" aria-label="Экран прибора"></canvas>
 <div class="tools">
   <button id="shot" disabled>Снимок</button>
-  <label><input type="checkbox" id="live"> обновлять постоянно</label>
+  <label><input type="checkbox" id="live" checked> обновлять постоянно</label>
   <button id="save" disabled>Сохранить PNG</button>
   <span id="speed" class="hint"></span>
 </div>
 <fieldset id="keys" disabled></fieldset>
 <p class="hint">Кнопку можно держать, как на приборе. С клавиатуры: стрелки, Enter, M, R, A, C, X, T, H (50%).
-  Два сразу: зажать, например, T и нажимать стрелки. На быстрых развёртках каждый снимок перезапускает захват.</p>
+  Два сразу: зажать, например, T и нажимать стрелки. Кривую страница рисует сама и захват не перезапускает.
+  Меню и файлы видны снимками, на быстрых развёртках каждый снимок перезапускает захват.</p>
 <!-- main.ts -->
 </html>

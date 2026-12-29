@@ -4,18 +4,22 @@
 #pragma once
 #include <cstdint>
 
-namespace dso { class App; class Acquisition; }
+namespace dso { class App; class Acquisition; struct TextItem; }
 
 namespace remote {
 
-enum class Cmd : uint32_t { None, Info, Shot, Record, Flash, Files, Get, Put };
+enum class Cmd : uint32_t { None, Info, Shot, Record, Flash, Files, Get, Put, Curve };
 // Info: arg 0 = прибор, 1 = плата. Get: arg = ключ файла. Put: arg = размер записи, которую пришлёт ПК.
-enum class Kind : uint32_t { Text = 1, Samples = 4, Bytes, End, Need, Picture };   // 2 и 3 были у несжатых снимков
+enum class Kind : uint32_t { Text = 1, Samples = 4, Bytes, End, Need, Picture, Columns };   // 2 и 3 были у несжатых снимков
 // Need: прибор просит байты [x, x + w). ПК кладёт их в data и обнуляет full.
 // Picture: снимок. Каждый обмен с ПК по Wi-Fi ждёт сеть, поэтому куски отдаются только полными, а картинка
 // сжата: куски подряд составляют один поток байт, границы кусков в нём ничего не значат. В потоке прямоугольники:
 // x (2 байта, младший первым), y, w (2 байта), h, затем точки по строкам: сколько одинаковых подряд
 // (1...255, 0 = все до конца прямоугольника) и цвет RGB565 (2 байта).
+// Curve: то, из чего состоит экран, вместо его точек. Рисует ПК, поэтому захват не останавливается и ответ в десятки раз короче.
+// Сначала Text от App::reportScreen и надписи, затем Columns: столбцы [x, x + w), y = 0 луч, 1 опорная кривая, в каждом
+// наименьший и наибольший код АЦП × 16 (по 2 байта; первый больше второго = пусто). Меню и открытые картинки так не отдаются:
+// тогда в ответе одна строка drawn=0, и нужен снимок.
 
 // Порядок полей повторён в tools/scope.py и web/src/scope.ts. full лежит раньше данных: отладчик читает по возрастанию
 // адресов, и если увидел full, остальное уже на месте.
@@ -44,10 +48,14 @@ class Text {
 public:
     void add(const char* name, int64_t value);
     void add(const char* name, const char* value);
+    void add(const dso::TextItem& t);       // text=x,y,шрифт,цвет,надпись
+    void clear() { n_ = 0; }
+    uint32_t room() const { return sizeof buf_ - n_; }
     const char* data() const { return buf_; }
     uint32_t size() const { return n_; }
 private:
     void raw(const char* s);
+    void number(int64_t value, const char* end);
     char buf_[sizeof(Box::data)];
     uint32_t n_ = 0;
 };

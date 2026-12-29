@@ -1,6 +1,7 @@
 // Страница: экран прибора и его кнопки.
 import { Dap } from './dap.ts';
 import { type Key, kHeight, kKeys, kWidth, Scope } from './scope.ts';
+import { Painter } from './screen.ts';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const form = $<HTMLFormElement>('form'), host = $<HTMLInputElement>('host'), connect = $<HTMLButtonElement>('connect');
@@ -16,19 +17,32 @@ const kCodes: Record<string, Key> = {                        // место кл�
   KeyA: 'auto', KeyC: 'acdc', KeyX: 'probe', KeyT: 'trig', KeyH: 'half',
 };
 const kHostKey = 'open-dsopro-host';
-const kRest = 100;                                           // мс между снимками, чтобы прибор успевал и мерить
+const kRest = 100, kCurveRest = 25;                          // мс между снимками и между кривыми, чтобы прибор успевал и мерить, и рисовать у себя
 
 let link: { dap: Dap; scope: Scope } | null = null;
-let wanted = false;                                          // нужен свежий снимок
+let wanted = false;                                          // нужна свежая картинка
+let asked = false;                                           // и именно снимок
 const held = new Map<string, Key>();                         // кто держит кнопку: клавиша или палец
 
 const sleep = (ms: number) => new Promise<void>(ok => setTimeout(ok, ms));
 const say = (text: string, bad = false) => { status.textContent = text; status.classList.toggle('bad', bad); };
 
+const painter = new Painter(screen);
+const small = document.createElement('canvas');              // снимок точка в точку, его и сохраняем
+small.width = kWidth;
+small.height = kHeight;
+let shown = screen;                                          // что сейчас на экране страницы
+
 function draw(px: Uint16Array) {
   const image = new ImageData(kWidth, kHeight);
   px.forEach((p, i) => image.data.set([p >> 11 << 3 | p >> 13, (p >> 5 & 63) << 2 | p >> 9 & 3, (p & 31) << 3 | p >> 2 & 7, 255], i * 4));
-  screen.getContext('2d')!.putImageData(image, 0, 0);
+  small.getContext('2d')!.putImageData(image, 0, 0);
+  const c = screen.getContext('2d')!;
+  c.resetTransform();
+  c.globalAlpha = 1;
+  c.imageSmoothingEnabled = false;
+  c.drawImage(small, 0, 0, screen.width, screen.height);
+  shown = small;
   save.disabled = false;
 }
 
@@ -75,12 +89,37 @@ async function open() {
   }
 }
 
-/** Снимает экран по просьбе, после нажатий и постоянно, если включено. */
+/** Постоянно, если включено, рисует кривую, а в меню снимает экран. По просьбе и после нажатий снимок делается и без этого. */
 async function watch(mine: NonNullable<typeof link>) {
+  let curves = true, frames = 0, since = performance.now();
   try {
     while (link === mine) {
-      if (!(wanted || live.checked && !document.hidden) || !mine.scope.keys.quiet) { await sleep(20); continue; }
-      wanted = false;
+      const alive = live.checked && !document.hidden;
+      if (!(wanted || alive) || !mine.scope.keys.quiet) { await sleep(20); frames = 0; since = performance.now(); continue; }
+      if (alive && curves && !asked) {
+        const frame = await mine.scope.curve();
+        if (link !== mine) return;
+        if (typeof frame === 'object') {
+          painter.draw(frame);
+          shown = screen;
+          save.disabled = false;
+          wanted = asked;                                    // «Снимок» могли нажать, пока шла кривая
+          frames++;
+          const ms = performance.now() - since;
+          if (ms > 1000) {
+            speed.textContent = `кривая, кадров в секунду: ${(frames * 1000 / ms).toFixed(0)}`;
+            frames = 0;
+            since = performance.now();
+          }
+          await sleep(kCurveRest);
+          continue;
+        }
+        if (frame === 'old') {
+          curves = false;
+          say('Подключено. Прошивка в приборе старая и отдаёт только снимки: они медленнее и перезапускают захват');
+        }
+      }
+      wanted = asked = false;
       const from = performance.now(), before = mine.dap.exchanges;
       const px = await mine.scope.shot();
       if (link !== mine) return;
@@ -146,12 +185,12 @@ form.onsubmit = e => {
   e.preventDefault();
   if (link) drop('Отключено'); else void open();
 };
-shot.onclick = () => { wanted = true; shot.blur(); };
+shot.onclick = () => { live.checked = false; wanted = asked = true; shot.blur(); };   // иначе кривая тут же закрыла бы его
 live.onchange = () => live.blur();
 save.onclick = () => {
   save.blur();
   const name = `dso-${new Date().toISOString().slice(0, 19).replace(/[T:]/g, '-')}.png`;
-  screen.toBlob(blob => {
+  shown.toBlob(blob => {
     if (!blob) return;
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);

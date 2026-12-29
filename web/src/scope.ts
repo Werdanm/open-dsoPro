@@ -1,6 +1,7 @@
 // «Почтовый ящик» прошивки: команды, снимки экрана, кнопки. Устройство ящика описано в src/core/remote.hpp,
 // то же самое на Python делает tools/scope.py.
 import { type Dap, type Op, TransferError, retry } from './dap.ts';
+import { type Frame, kColumns, parse } from './screen.ts';
 
 const kRam = 0x2000_0000, kRamWords = 48 * 1024 / 4;
 const kMagic = [0x4F73_6444, 0x3178_6F42], kCrash = 0x4853_5243;
@@ -8,8 +9,8 @@ const kTicks = 8, kCmd = 12, kArg = 16, kKeyMask = 20, kKeyMs = 24, kStage = 28,
 const kHead = (kData - kFull) / 4, kDataWords = 640 / 4;
 const kRunning = 8;                                          // board::Stage: запуск закончен
 const kTicksPerMs = 120_000 / 4096;
-const Cmd = { Info: 1, Shot: 2 } as const;
-const Kind = { Text: 1, OldPixels: 2, OldFill: 3, Picture: 8 } as const;
+const Cmd = { Info: 1, Shot: 2, Curve: 8 } as const;
+const Kind = { Text: 1, OldPixels: 2, OldFill: 3, Picture: 8, Columns: 9 } as const;
 
 export const kWidth = 320, kHeight = 240;
 export const kKeys = ['acdc', 'up', 'menu', 'run', 'left', 'ok', 'right', 'auto', 'probe', 'down', 'trig', 'half'] as const;
@@ -18,6 +19,12 @@ export type Key = typeof kKeys[number];
 const sleep = (ms: number) => new Promise<void>(ok => setTimeout(ok, ms));
 
 class BadShot extends Error {}
+
+function join(parts: Uint8Array[]): Uint8Array {
+  const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  parts.reduce((at, p) => { all.set(p, at); return at + p.length; }, 0);
+  return all;
+}
 
 /** Поток Kind::Picture в точки RGB565. */
 export function unpack(data: Uint8Array): Uint16Array {
@@ -48,6 +55,7 @@ export class Scope {
   readonly keys: Keys;
   private readonly dap: Dap;
   private readonly box: number;
+  private curveParts = 4;                                    // кусков в прошлом ответе curve()
 
   private constructor(dap: Dap, box: number) {
     this.dap = dap;
@@ -117,19 +125,17 @@ export class Scope {
     }
   }
 
-  /** Куски ответа. */
-  private async ask(cmd: number, arg = 0): Promise<{ kind: number; data: Uint8Array }[]> {
+  /** Куски ответа. expect: сколько их будет, если известно. */
+  private async ask(cmd: number, expect?: number): Promise<{ kind: number; y: number; data: Uint8Array }[]> {
     const taken: Op = { write: this.box + kFull, values: [0] };
-    await this.dap.run(taken, { write: this.box + kArg, values: [arg] }, { write: this.box + kCmd, values: [cmd] });
-    const parts = await this.dap.stream(this.box + kFull, kHead - 1 + kDataWords);
-    parts.push(await this.dap.read(this.box + kFull + 4, kHead - 1 + kDataWords));
-    await retry(() => this.dap.run(taken));
-    return parts.map(m => ({ kind: m[0], data: new Uint8Array(m.buffer, (kHead - 1) * 4, Math.min(m[5], kDataWords * 4)) }));
+    const parts = await this.dap.stream([taken, { write: this.box + kArg, values: [0] }, { write: this.box + kCmd, values: [cmd] }],
+                                        this.box + kFull, kHead - 1 + kDataWords, expect);
+    return parts.map(m => ({ kind: m[0], y: m[2], data: new Uint8Array(m.buffer, (kHead - 1) * 4, Math.min(m[5], kDataWords * 4)) }));
   }
 
   async info(): Promise<Map<string, string>> {
     let text = '';
-    for (const { kind, data } of await this.ask(Cmd.Info)) if (kind === Kind.Text) text += new TextDecoder().decode(data);
+    for (const { kind, data } of await this.ask(Cmd.Info, 1)) if (kind === Kind.Text) text += new TextDecoder().decode(data);
     return new Map(text.trim().split('\n').map(line => line.split('=', 2) as [string, string]));
   }
 
@@ -142,9 +148,30 @@ export class Scope {
           if (kind === Kind.OldPixels || kind === Kind.OldFill) throw new Error('Прошивка в приборе старая и отдаёт снимки несжатыми: прошейте свежую');
           if (kind === Kind.Picture) parts.push(data);
         }
-        const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-        parts.reduce((at, p) => { all.set(p, at); return at + p.length; }, 0);
-        return unpack(all);
+        return unpack(join(parts));
+      } catch (e) {
+        if (!left || !(e instanceof TransferError || e instanceof BadShot)) throw e;
+        await this.drain();
+      }
+    }
+  }
+
+  /**
+   * Из чего сейчас состоит экран: захват при этом не останавливается. 'shot' = открыто меню или картинка, нужен снимок,
+   * 'old' = прошивка так не умеет.
+   */
+  async curve(): Promise<Frame | 'shot' | 'old'> {
+    for (let left = 2; ; left--) {
+      try {
+        const parts = await this.ask(Cmd.Curve, this.curveParts);
+        this.curveParts = parts.length;
+        const text = join(parts.filter(p => p.kind === Kind.Text).map(p => p.data));
+        if (!text.length) return 'old';
+        const columns = (y: number) => new Uint16Array(join(parts.filter(p => p.kind === Kind.Columns && p.y === y).map(p => p.data)).buffer);
+        const beam = columns(0), ref = columns(1), frame = parse(text, beam, ref.length ? ref : null);
+        if (frame.fields.get('drawn') === '0') return 'shot';
+        if (beam.length !== kColumns * 2 || ref.length && ref.length !== beam.length || !frame.fields.has('end')) throw new BadShot('Кривая пришла не целиком');
+        return frame;
       } catch (e) {
         if (!left || !(e instanceof TransferError || e instanceof BadShot)) throw e;
         await this.drain();
