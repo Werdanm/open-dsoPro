@@ -64,7 +64,7 @@ static void levelTo(App& app, int64_t uv);
 static bool rateIs(App& app, double want, double tolerance = 0.01);
 static App& freshApp(const char* signal, bool cpu20 = false, uint32_t live = 0, uint32_t minPeriod = 12);
 // С окном кадры рисуются дольше, а доля наблюдения появляется, только когда оно исчезнет. Здесь это мешало бы.
-static App& withoutPopup(App& app) { const_cast<Settings&>(app.settings()).popup = false; return app; }
+static App& withoutPopup(App& app) { const_cast<Settings&>(app.settings()).popup = PopupSize::Off; return app; }
 static void adcBits() {
     for (int c = 0; c < 256; ++c)
         for (int noise : {0, 0x10, 0x1FC0, 0x1FD0}) {     // посторонние пины не влияют
@@ -723,7 +723,7 @@ static void heldKeyLendsThePad() {
     keys(bit(KeyUp), 50); keys(0, 50);
     CHECK(app.range() == range + 1);                       // без зажатой кнопки всё по-старому
 
-    keys(half, 1500);
+    keys(half, 2500);                                      // дольше, чем живёт обычное окно
     CHECK(app.popup() && app.scene().groundY < ground);    // подсказка висит, центр ждёт отпускания
     CHECK(textsFit(app));
     keys(0, 200);
@@ -733,12 +733,16 @@ static void heldKeyLendsThePad() {
     app.press(KeyRun);
     runFor(app, 700);
     for (const int key : {half, trig}) {
-        keys(key, 500);                                    // подсветка уже нарисована, плашки ещё нет
-        CHECK(!app.popup() && !app.drawing());
+        keys(key, 100);
+        CHECK(!app.popup());                               // короткое нажатие плашкой не мигает
+        keys(key, 400);                                    // подсветка и подсказка о стрелках уже нарисованы
+        CHECK(app.popup() && app.popup()->small && !app.drawing() && wholeFrame(app));
+        char arrows[sizeof app.popup()->value];
+        std::strcpy(arrows, app.popup()->value);
         const uint32_t px = sim::fieldPixels;
         keys(key, 500);
         const uint32_t spent = sim::fieldPixels - px;      // до wholeFrame: она рисует сама
-        CHECK(app.popup() && app.popup()->hint && !app.drawing() && wholeFrame(app));
+        CHECK(app.popup() && app.popup()->small && std::strcmp(arrows, app.popup()->value) && !app.drawing() && wholeFrame(app));
         CHECK(spent > 0 && spent < uint32_t(kWaveW * kWaveH / 3));
         keys(key | bit(KeyLeft), 50); keys(0, 1300);       // стрелка отменяет; ждём, пока уйдёт и окно с типом триггера
         CHECK(!app.popup() && !app.menu().open() && !app.drawing() && wholeFrame(app));
@@ -753,11 +757,231 @@ static void heldKeyLendsThePad() {
     const int row = app.menu().row;
     keys(trig, 50); keys(trig | bit(KeyDown), 50); keys(0, 50);     // в меню стрелки остаются за ним
     CHECK(app.menu().open() && app.menu().row == row + 1);
+    CHECK(app.mode() == TrigMode::Auto);                   // и TRIG после них ничего не делает
+}
+// Другая кнопка отменяет зажатую, а TRIG и RUN вместе включают Single.
+static void otherKeyCancelsHeld() {
+    const auto bit = [](Key k) { return uint16_t(1u << (k - 1)); };
+    App& app = freshApp("sine");
+    const auto keys = [&](int mask, double ms) { sim::keysDown = uint16_t(mask); runFor(app, ms); };
+    runFor(app, 300);
+    app.press(KeyOk);
+    for (int i = 0; i < 30; ++i) app.press(KeyUp);
+    runFor(app, 300);
+    const int ground = app.scene().groundY;
+    for (const Key held : {KeyHalf, KeyTrig, KeyAuto, KeyProbe}) for (double ms : {300.0, 1000.0}) {
+        const bool x10 = app.x10();
+        keys(bit(held), ms);
+        CHECK(app.popup() && app.popup()->small);
+        keys(bit(held) | bit(KeyOk), 900);                 // OK только отменяет, и долгого у него тут нет
+        CHECK(!app.popup());
+        keys(bit(held), 50); keys(0, 100);
+        CHECK(app.focus() == Focus::Position && app.scene().groundY == ground && app.mode() == TrigMode::Auto && app.x10() == x10);
+        CHECK(!app.menu().open() && app.running());
+    }
+    keys(bit(KeyHalf), 1000); keys(bit(KeyHalf) | bit(KeyCoupling), 50); keys(0, 100);
+    CHECK(app.scene().groundY == ground);
+    keys(bit(KeyTrig), 50); keys(bit(KeyTrig) | bit(KeyCoupling), 50); keys(bit(KeyCoupling), 50); keys(0, 100);
+    CHECK(app.mode() == TrigMode::Normal);                 // быстро и внахлёст: сработали обе
+    app.press(KeyTrig); app.press(KeyTrig);
+    CHECK(app.mode() == TrigMode::Auto);
+
+    for (int stopped = 0; stopped < 2; ++stopped) {
+        sim::setSignal([](double) { return 0.0; });
+        if (stopped) { app.press(KeyTrig); app.press(KeyTrig); runFor(app, 300); app.press(KeyRun); runFor(app, 700); CHECK(!app.running()); }
+        keys(bit(KeyTrig), 300); keys(bit(KeyTrig) | bit(KeyRun), 50); keys(bit(KeyTrig), 1000); keys(0, 100);
+        CHECK(app.mode() == TrigMode::Single && app.running() && !app.menu().open());
+    }
+    app.press(KeyTrig);
+    CHECK(app.mode() == TrigMode::Auto);
+
+    // Сообщение уступает место плашке: долгое действие не должно быть неожиданным.
+    app.press(KeyOk); app.press(KeyOk);
+    for (int i = 0; i < 25; ++i) app.press(KeyRight);
+    CHECK(app.timebase() > kSlowestTriggered);
+    keys(bit(KeyTrig), 50); keys(0, 50);
+    keys(bit(KeyTrig), 1000);
+    CHECK(app.popup() && app.popup()->small);
+    keys(0, 100);
+    CHECK(app.menu().open());
+}
+// X1/X10 со стрелкой вверх запоминает опорную кривую заново, вниз убирает.
+static void probeKeyTakesReference() {
+    const auto bit = [](Key k) { return uint16_t(1u << (k - 1)); };
+    App& app = freshApp("sine");
+    const auto chord = [&](Key k) {
+        sim::keysDown = bit(KeyProbe); runFor(app, 50);
+        sim::keysDown = uint16_t(bit(KeyProbe) | bit(k)); runFor(app, 700);
+        sim::keysDown = 0; runFor(app, 50);
+        CHECK(!app.x10() && !app.menu().open());
+    };
+    const auto on = [&] { return app.reference().on; };
+    runFor(app, 300);
+    CHECK(!on());
+    chord(KeyDown);
+    CHECK(!on());
+    chord(KeyUp);
+    CHECK(on() && app.popup() && !std::strcmp(app.popup()->caption, "Reference"));
+    const int tb = app.timebase();
+    app.press(KeyRight);
+    runFor(app, 300);
+    CHECK(app.reference().tb == tb);
+    chord(KeyUp);
+    CHECK(on() && app.reference().tb == tb + 1);
+    // Влево и вправо: что хранить в точке. Развёртку и кривую не трогает, держать можно сколько угодно.
+    for (const Acquire a : {Acquire::Normal, Acquire::Peak, Acquire::Hd, Acquire::Auto}) {
+        chord(KeyRight);
+        CHECK(app.settings().acquire == a);
+        const Popup* p = app.popup();
+        CHECK(!p || (!std::strcmp(p->caption, "Acquire") && p->x >= kFieldX && p->x + p->w <= kFieldX + kWaveW));
+    }
+    chord(KeyLeft);
+    CHECK(app.settings().acquire == Acquire::Hd);
+    chord(KeyRight);
+    CHECK(on() && app.timebase() == tb + 1 && app.settings().acquire == Acquire::Auto);
+    chord(KeyDown);
+    CHECK(!on());
+    sim::keysDown = bit(KeyProbe); runFor(app, 50); sim::keysDown = 0; runFor(app, 50);
+    CHECK(app.x10());
+    sim::keysDown = bit(KeyProbe); runFor(app, 1000);
+    CHECK(app.popup() && app.popup()->small && !app.menu().open());
+    sim::keysDown = 0; runFor(app, 100);
+    CHECK(app.menu().page == MenuPage::Save);
+}
+// Прерванное AUTO возвращает всё, как было, и только потом срабатывает сама кнопка.
+static void cancelledAutoRestores() {
+    for (int ms : {5, 50, 150, 300}) for (const Key k : {KeyUp, KeyRun, KeyTrig}) {
+        App& app = freshApp("sine");
+        app.press(KeyOk); app.press(KeyOk);
+        app.press(KeyRight); app.press(KeyUp);             // Fall и свой уровень
+        app.press(KeyOk);
+        app.press(KeyTrig);
+        runFor(app, 300);
+        const int tb = app.timebase(), range = app.range();
+        const int64_t level = app.levelUv();
+        app.press(KeyAuto);
+        runFor(app, ms);
+        app.press(k);
+        CHECK(app.settings().type == TrigType::Fall && app.timebase() == tb && app.range() == range + (k == KeyUp) && app.levelUv() == level);
+        CHECK(app.mode() == (k == KeyTrig ? TrigMode::Single : TrigMode::Normal));
+        runFor(app, 1500);
+        CHECK(app.running() == (k == KeyUp) && app.measurement().valid);
+    }
+}
+// Крестовина уже в режиме зажатой кнопки: стрелки крутят его тонкие настройки.
+static void heldKeyFineTunes() {
+    const auto bit = [](Key k) { return uint16_t(1u << (k - 1)); };
+    App& app = freshApp("sine");
+    const auto chord = [&](Key with, Key k, double ms = 50) {
+        sim::keysDown = bit(with); runFor(app, 50);
+        sim::keysDown = uint16_t(bit(with) | bit(k)); runFor(app, ms);
+        sim::keysDown = bit(with); runFor(app, 50);
+        sim::keysDown = 0; runFor(app, 50);
+    };
+    const Settings& set = app.settings();
+    runFor(app, 300);
+    const int tb = app.timebase(), range = app.range();
+    const auto titled = [&](const char* s) { return app.popup() && !std::strcmp(app.popup()->caption, s); };
+
+    CHECK(app.focus() == Focus::Scale);                    // AUTO в масштабе: вид луча и линия
+    chord(KeyAuto, KeyUp);
+    CHECK(set.curve == Curve::Lines && titled("Curve"));
+    chord(KeyAuto, KeyDown); chord(KeyAuto, KeyDown);
+    CHECK(set.curve == Curve::Dots);
+    chord(KeyAuto, KeyUp);
+    chord(KeyAuto, KeyRight, 1500);                        // держали долго, а шаг один
+    CHECK(set.phosphor && !set.afterglow && titled("Trace"));
+    chord(KeyAuto, KeyLeft); chord(KeyAuto, KeyLeft);
+    CHECK(!set.phosphor && set.average == 3);
+    chord(KeyAuto, KeyRight);
+    CHECK(set.average == 0 && app.timebase() == tb && app.range() == range);   // и автонастройка не запускалась
+
+    app.press(KeyOk);                                      // положение: по клеткам
+    const auto zero = [&] { return kWaveH / 2 - app.scene().groundY; };
+    for (int i = 0; i < 7; ++i) app.press(KeyDown);
+    chord(KeyHalf, KeyUp);
+    CHECK(zero() == 0);                                    // сначала до ближайшей линии сетки
+    chord(KeyHalf, KeyUp);
+    CHECK(zero() == kDivY);
+    chord(KeyHalf, KeyDown); chord(KeyHalf, KeyDown);
+    CHECK(zero() == -kDivY);
+    app.press(KeyRight);
+    chord(KeyHalf, KeyLeft);
+    CHECK(app.trigX() == kWaveW / 2);
+    chord(KeyHalf, KeyLeft);
+    CHECK(app.trigX() == kWaveW / 2 - kDivX);
+    chord(KeyAuto, KeyRight);                              // AUTO не в своём режиме: просто развёртка
+    CHECK(app.timebase() == tb + 1 && app.focus() == Focus::Position && set.average == 0);
+    chord(KeyAuto, KeyLeft); chord(KeyAuto, KeyUp);
+    CHECK(app.timebase() == tb && app.range() == range + 1);
+    for (int i = 0; i < 4; ++i) chord(KeyAuto, KeyLeft);   // на 1 мс/дел запись чуть длиннее экрана, листать нечего
+    runFor(app, 300);
+    app.press(KeyRun);
+    runFor(app, 700);
+    const int at = app.trigX();
+    chord(KeyHalf, KeyLeft);                               // после STOP экран за экраном, к концу записи: там её больше
+    CHECK(app.trigX() == at - kWaveW);
+    chord(KeyHalf, KeyRight);
+    CHECK(app.trigX() == at);
+    app.press(KeyRun);
+
+    app.press(KeyOk);                                      // уровень: тонкие настройки триггера
+    CHECK(app.focus() == Focus::Level);
+    const int64_t level = app.levelUv();
+    chord(KeyTrig, KeyRight);
+    CHECK(set.holdoff == 1 && set.type == TrigType::Rise && titled("Holdoff"));
+    chord(KeyTrig, KeyUp); chord(KeyTrig, KeyUp);
+    CHECK(set.noise == 2 && titled("Noise rej."));         // у края не перескакивает
+    while (set.holdoff) chord(KeyTrig, KeyLeft);
+    setItem(app, MenuPage::Display, MenuItem::Trace, 5);
+    CHECK(set.average > 0);
+    runFor(app, 1500);
+    const int frames = app.averaged();
+    chord(KeyTrig, KeyLeft, 700);
+    CHECK(frames > 3 && app.averaged() >= frames);         // Holdoff уже Off: усреднение не начинается заново
+    setItem(app, MenuPage::Display, MenuItem::Trace, -5);
+    chord(KeyTrig, KeyRight);
+    for (int i = 0; i < 3; ++i) app.press(KeyRight);
+    CHECK(set.type == TrigType::PulseHigh);
+    const int width = set.width;
+    chord(KeyTrig, KeyRight);
+    CHECK(set.width == width + 1 && set.holdoff == 1 && app.popup() && !*app.popup()->caption);   // ширина со значком понятна и без названия
+    chord(KeyTrig, KeyUp); chord(KeyTrig, KeyUp);
+    CHECK(set.cond == WidthCond::Longer);
+    chord(KeyTrig, KeyDown);
+    CHECK(set.cond == WidthCond::Shorter && app.levelUv() == level && app.mode() == TrigMode::Auto);
+
+    // Каждое значение второго слоя входит в экран на обоих языках, и на плашке, и в крупном окне.
+    app.press(KeyOk);
+    const auto fits = [&] { const Popup* p = app.popup(); return !p || (p->x >= kFieldX && p->x + p->w <= kFieldX + kWaveW); };
+    for (int kind = 0; kind < 4; ++kind) {
+        if (kind == 2) setItem(app, MenuPage::Display, MenuItem::Popup, 1);
+        CHECK(set.popup == (kind < 2 ? PopupSize::Small : PopupSize::Large));
+        for (int i = 0; i < 6; ++i) { chord(KeyAuto, KeyRight); CHECK(fits()); chord(KeyAuto, KeyUp); CHECK(fits()); }
+        app.press(KeyOk); app.press(KeyOk);
+        CHECK(app.focus() == Focus::Level);
+        for (int i = 0; i < 5; ++i) {
+            for (int n = 0; n < kWidthCount; ++n) { chord(KeyTrig, n < kWidthCount / 2 ? KeyLeft : KeyRight); CHECK(fits()); }
+            for (const Key k : {KeyUp, KeyUp, KeyDown, KeyDown}) { chord(KeyTrig, k); CHECK(fits()); }
+            app.press(KeyRight);
+        }
+        app.press(KeyOk);
+        for (int f = 0; f < 3; ++f, app.press(KeyOk)) for (const Key k : {KeyAuto, KeyHalf, KeyTrig, KeyProbe}) {   // и каждая плашка
+            sim::keysDown = bit(k); runFor(app, 400);
+            CHECK(app.popup() && app.popup()->small && fits());
+            runFor(app, 600);
+            CHECK(app.popup() && app.popup()->small && fits());
+            sim::keysDown = uint16_t(bit(k) | bit(KeyOk)); runFor(app, 50);
+            sim::keysDown = 0; runFor(app, 50);
+        }
+        setItem(app, MenuPage::System, MenuItem::Language, 1);
+    }
+    CHECK(!gRussian);
 }
 // Короткое AUTO не трогает сдвиг нуля и точку срабатывания, долгое ставит их в центр.
 static void autoKeepsTheOffset() {
     static double base, volts;
-    for (double v : {0.2, 2.5}) for (double b : {-1.0, -0.5, 0.0}) for (int px : {-90, -50, 0, 50, 90}) for (int spoiled = 0; spoiled < 2; ++spoiled) {
+    for (double v : {0.2, 2.5, 8.0, 12.0}) for (double b : {-1.0, -0.5, 0.0}) for (int px : {-90, -50, 0, 50, 90}) for (int spoiled = 0; spoiled < (v < 5 ? 2 : 1); ++spoiled) {
         App& app = freshApp(nullptr, true, 8, 8);
         base = b; volts = v;
         sim::setSignal([](double t) { return volts * (base + (std::fmod(t * 1000.123 + 0.3, 1.0) < 0.5)); });
@@ -775,9 +999,20 @@ static void autoKeepsTheOffset() {
         const Measurement& m = app.measurement();
         const double divs = double(m.max - m.min) * kUvPerCode[kRanges[app.range()].gain] / kRanges[app.range()].uvPerDiv;
         const bool fits = std::abs(px) <= 50 || (px < 0 && b == 0) || (px > 0 && b == -1);   // есть ли место с той стороны, где сигнал
-        if (fits) CHECK(m.periodic && m.min > 0 && m.max < 255 && divs > 0.6);
-        const double perV = 25e6 / kRanges[app.range()].uvPerDiv;
-        CHECK(v * (1 + b) * perV <= 100 - px && -v * b * perV <= 100 + px);   // весь сигнал на экране
+        // Сколько вольт сигнала видно на ступени: мешает и край экрана, и край АЦП.
+        const auto seen = [&](int i) {
+            const double code = kUvPerCode[kRanges[i].gain] / 1e6, pixel = kRanges[i].uvPerDiv / 25e6;
+            const double zero = std::clamp(128 + px * pixel / code, 8.0, 247.0);
+            return std::min({v * (1 + b), (100 - px) * pixel, (255 - zero) * code}) + std::min({-v * b, (100 + px) * pixel, zero * code});
+        };
+        double most = 0;
+        for (int i = 0; i < kRangeCount; ++i) most = std::max(most, seen(i));
+        CHECK(seen(app.range()) >= 0.9 * most);
+        if (fits && v < 5) {
+            CHECK(m.periodic && m.min > 0 && m.max < 255 && divs > 0.6);
+            CHECK(seen(app.range()) > 0.999 * v);          // весь сигнал на экране
+        }
+        if (most > 0.7 * v && (std::abs(px) <= 50 || v > 5)) CHECK(m.periodic && kTimebaseNs[app.timebase()] < 1'000'000);   // и развёртка найдена
         if (failures != before)
             std::printf("  %.1f V from %.1f, zero %d, spoiled %d: %.1f div, %d uV/div, codes %d..%d\n", v, b * v, px, spoiled, divs, kRanges[app.range()].uvPerDiv, m.min, m.max);
         app.longPress(KeyAuto);
@@ -1255,7 +1490,7 @@ static void settingsSurvive() {
     setItem(app, MenuPage::Display, MenuItem::Theme, 1);
     setItem(app, MenuPage::Trigger, MenuItem::Width, 2);
     setItem(app, MenuPage::Trigger, MenuItem::Pretrigger, 4);
-    setItem(app, MenuPage::Display, MenuItem::Popup, 1);
+    setItem(app, MenuPage::Display, MenuItem::Popup, 2);
     setItem(app, MenuPage::Display, MenuItem::Info, 1);
     runFor(app, 1500);
     CHECK(sim::setPrograms == 0);                          // ждём, пока перестанут нажимать
@@ -1273,14 +1508,18 @@ static void settingsSurvive() {
     CHECK(std::equal(stock, stock + 5, sim::setSector));
     reboot(app);
     CHECK(app.timebase() == 6 && app.range() == range && app.mode() == TrigMode::Normal && app.levelUv() == level && level != 0);
-    CHECK(app.settings().light && !app.settings().popup && !app.settings().info && app.settings().width == 7 && app.settings().pretrigger == 7 && app.trigX() == trigX && trigX != kWaveW / 2);
+    CHECK(app.settings().light && app.settings().popup == PopupSize::Off && !app.settings().info && app.settings().width == 7 && app.settings().pretrigger == 7 && app.trigX() == trigX && trigX != kWaveW / 2);
     runFor(app, 3000);
     CHECK(sim::setPrograms == 1);                          // восстановленное заново не пишем
     toSystem(app, MenuItem::Defaults); app.press(KeyOk);
     CHECK(app.timebase() == 11 && app.mode() == TrigMode::Auto && !app.settings().light && app.running());
     runFor(app, 3000);
     reboot(app);
-    CHECK(app.timebase() == 11 && app.levelUv() == 0 && !app.settings().light && app.settings().popup && app.settings().info);
+    CHECK(app.timebase() == 11 && app.levelUv() == 0 && !app.settings().light && app.settings().popup == PopupSize::Small && app.settings().info);
+    setItem(app, MenuPage::Display, MenuItem::Popup, 1);
+    runFor(app, 3000);
+    reboot(app);
+    CHECK(app.settings().popup == PopupSize::Large && app.settings().info && app.settings().aliasCheck);
 }
 static void settingsWhileWaiting() {
     // Событие не пришло и не придёт, рисовать нечего: настройки всё равно должны записаться.
@@ -2072,7 +2311,7 @@ static void randomKeysAreSafe() {
             const uint32_t how = rnd() % 8;
             if (how == 0) app.longPress(k); else app.press(k, how == 1);
             if (rnd() % 4 == 0) runFor(app, 1 + rnd() % 12);
-            CHECK(app.timebase() >= 0 && app.timebase() < kTimebases && app.range() >= 0 && app.range() < kRangeCount);
+            CHECK(app.timebase() >= kFastest && app.timebase() < kTimebases && app.range() >= 0 && app.range() < kRangeCount);
             CHECK(!app.menu().open() || app.menu().item(app.menu().row) != MenuItem::None);
         }
         app.press(KeyAuto);
@@ -2109,9 +2348,10 @@ static void partialFrameIsWhole() {
         App& app = freshApp(signal, true, 8, 8);
         if (trace) setItem(app, MenuPage::Display, MenuItem::Trace, trace);
         if (trace == 0) setItem(app, MenuPage::Display, MenuItem::Reference, 1);
+        if (trace == 3) setItem(app, MenuPage::Display, MenuItem::Popup, 1);   // крупное окно требует полного кадра, плашка нет
         int frames = 0, parts = 0;
         bool good = true;
-        for (int i = 0; i < 250 && good; ++i) {
+        for (int i = 0; i < 350 && good; ++i) {
             if (i % 3 == 0) {
                 Key k = Key(1 + rnd() % 12);
                 if (k == KeyAuto && rnd() % 4) k = KeyRight;      // автонастройка заняла бы всё время
@@ -3612,20 +3852,28 @@ static void russianText() {
     CHECK(!gRussian);
 }
 static void popupShowsTheValue() {
+  for (const PopupSize size : {PopupSize::Small, PopupSize::Large}) {
     App& app = freshApp("sine", true, 12);
-    auto shows = [&](const char* text) { runFor(app, 100); drawn(app); return app.popup() && !std::strcmp(app.popup()->value, text); };
+    if (size == PopupSize::Large) setItem(app, MenuPage::Display, MenuItem::Popup, 1);
+    const bool small = size == PopupSize::Small;
+    // Название стоит в окне всегда, а на плашке только у слов: число с единицей понятно и так.
+    auto shows = [&](const char* text, const char* caption, bool named = false) {
+        runFor(app, 100); drawn(app);
+        const Popup* p = app.popup();
+        return p && p->small == small && !std::strcmp(p->value, text) && !std::strcmp(p->caption, small && !named ? "" : caption) && wholeFrame(app);
+    };
     runFor(app, 500);
     CHECK(!app.popup());
     app.press(KeyUp);
-    CHECK(shows("500mV/div"));
+    CHECK(shows("500mV/div", "Sensitivity"));
     app.press(KeyRight);
-    CHECK(shows("2ms/div"));
+    CHECK(shows("2ms/div", "Timebase"));
     app.press(KeyProbe);
-    CHECK(shows("X10"));
+    CHECK(shows("X10", "Probe"));
     app.press(KeyCoupling);
-    CHECK(shows("AC"));
+    CHECK(shows("AC", "Input", true));
     app.press(KeyTrig);
-    CHECK(shows("NORMAL"));
+    CHECK(shows("NORMAL", "Trigger mode", true));
     runFor(app, 1200);
     drawn(app);
     CHECK(!app.popup());                                   // само исчезло
@@ -3634,14 +3882,19 @@ static void popupShowsTheValue() {
     runFor(app, 100); drawn(app);
     CHECK(!app.popup());                                   // меню окно закрывает
     while (app.menu().open()) app.press(KeyMenu);
-    setItem(app, MenuPage::Display, MenuItem::Popup, 1);
+    setItem(app, MenuPage::Display, MenuItem::Popup, small ? 2 : 1);
     app.press(KeyUp);
     runFor(app, 100); drawn(app);
-    CHECK(!app.settings().popup && !app.popup());
+    CHECK(app.settings().popup == PopupSize::Off && !app.popup());
+    sim::keysDown = 1u << (KeyTrig - 1); runFor(app, 400);
+    CHECK(!app.popup());                                   // и подсказки о зажатой кнопке нет
+    sim::keysDown = 0; runFor(app, 50);
+  }
 }
 static void popupFits() {
-    for (int russian : {0, 1}) {
+    for (int russian : {0, 1}) for (int large : {0, 1}) {
         App& app = freshApp("sine", true, 12);
+        if (large) setItem(app, MenuPage::Display, MenuItem::Popup, 1);
         if (russian) { toSystem(app, MenuItem::Language); app.press(KeyRight); while (app.menu().open()) app.press(KeyMenu); }
         auto check = [&] {
             app.tick(); drawn(app);
@@ -3666,8 +3919,9 @@ static void popupFits() {
 static void popupKeepsSearching() {
     static double at;
     enum { EnterSingle, KeyInSingle, KeyInNormal, KeyAfterEvent };
-    for (int tb : {6, 7, 9}) for (int kind : {EnterSingle, KeyInSingle, KeyInNormal, KeyAfterEvent}) for (double wait : {100.0, 500.0, 900.0, 1150.0}) {
+    for (int tb : {6, 7, 9}) for (int kind : {EnterSingle, KeyInSingle, KeyInNormal, KeyAfterEvent}) for (double wait : {100.0, 500.0, 900.0, 1150.0}) for (int large : {0, 1}) {
         App& app = freshApp(nullptr, true, 12);
+        if (large) setItem(app, MenuPage::Display, MenuItem::Popup, 1);
         at = 1e9;
         sim::setSignal([](double t) { return t >= at && t < at + 2e-6 ? 3.0 : 0.0; });
         toTimebase(app, tb);
@@ -5247,7 +5501,7 @@ static void aliasCheckIsSeparate() {
             runFor(app, 1000);
             records[off] = eachRecord(app, 4000, [](const Record&) {});
         }
-        if (off) { runFor(app, 2500); reboot(app); CHECK(!app.settings().aliasCheck && app.settings().acquire == acq && app.settings().popup == false); }
+        if (off) { runFor(app, 2500); reboot(app); CHECK(!app.settings().aliasCheck && app.settings().acquire == acq && app.settings().popup == PopupSize::Off); }
     }
     CHECK(records[1] > records[0]);
     std::printf("  кадров за 4 с на 1 мс/дел: с проверкой %d, без неё %d\n", records[0], records[1]);
@@ -5992,7 +6246,7 @@ int main(int argc, char** argv) {
         {"hdReducesNoise", hdReducesNoise}, {"triggerPointInAllStores", triggerPointInAllStores},
         {"dwellBrightness", dwellBrightness}, {"phosphorKeepsRareEvents", phosphorKeepsRareEvents},
         {"untriggeredDoesNotSmear", untriggeredDoesNotSmear}, {"lostPcDoesNotHang", lostPcDoesNotHang},
-        {"heldKeyLendsThePad", heldKeyLendsThePad}, {"autoKeepsTheOffset", autoKeepsTheOffset},
+        {"heldKeyLendsThePad", heldKeyLendsThePad}, {"heldKeyFineTunes", heldKeyFineTunes}, {"otherKeyCancelsHeld", otherKeyCancelsHeld}, {"probeKeyTakesReference", probeKeyTakesReference}, {"cancelledAutoRestores", cancelledAutoRestores}, {"autoKeepsTheOffset", autoKeepsTheOffset},
         {"keysShortLongRepeat", keysShortLongRepeat}, {"stoppedRecordCanBeBrowsed", stoppedRecordCanBeBrowsed},
         {"shortPressIsNeverMissed", shortPressIsNeverMissed},
         {"stopNeverHangs", stopNeverHangs}, {"singleKeepsTheEvent", singleKeepsTheEvent},

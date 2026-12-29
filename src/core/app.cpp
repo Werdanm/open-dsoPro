@@ -26,11 +26,15 @@ constexpr int kMemX = 130, kMemW = 74;
 
 constexpr bool isPad(Key k) { return k == KeyUp || k == KeyDown || k == KeyLeft || k == KeyRight; }
 constexpr uint32_t kCalmPeriod = 12;                      // 10 млн/с
-constexpr bool hasLong(Key k) { return k == KeyOk || k == KeyAuto || k == KeyMenu || k == KeyProbe; }
-constexpr bool lendsPad(Key k) { return k == KeyTrig || k == KeyHalf; }   // пока зажата, у стрелок другая работа
+constexpr bool hasLong(Key k) { return k == KeyOk || k == KeyMenu; }
+constexpr bool lendsPad(Key k) { return k == KeyTrig || k == KeyHalf || k == KeyAuto || k == KeyProbe; }   // пока зажата, у стрелок другая работа
 constexpr int kLongMs = 600, kLongTrigMs = 800;
 constexpr int kLendMs = 200;                              // короткое нажатие подсветку не трогает
 template <class T> T step(T v, int dir, int count) { return T((int(v) + (dir < 0 ? count - 1 : 1)) % count); }
+constexpr int nextCell(int v, int dir, int cell) {        // ближайшая линия сетки в ту сторону
+    const int down = (v >= 0 ? v : v - cell + 1) / cell * cell;
+    return dir > 0 ? down + cell : down == v ? v - cell : down;
+}
 constexpr const char* kTrigIcon[] = {"\x01 ", "\x02 ", "\x01\x02 ", "\x03 ", "\x04 "};
 constexpr const char* modeName(TrigMode m) { return m == TrigMode::Auto ? "AUTO" : m == TrigMode::Normal ? "NORMAL" : "SINGLE"; }
 const char* eraseQuestion() { return tr("OK again: erase sector", "OK ещё раз: стереть"_ru); }
@@ -788,14 +792,22 @@ bool App::autosetRange() {
     const int roomUp = std::max(85 - groundPx_, 10), roomDown = std::max(85 + groundPx_, 10);
     const auto finest = [&](int upCodes, int downCodes) {
         const int64_t upUv = int64_t(upCodes) * uvPerCode(), downUv = int64_t(downCodes) * uvPerCode();
-        int found = 0;
+        int found = -1, roomiest = 0;
+        int64_t most = -1;
         for (int i = 0; i < kRangeCount; ++i) {
             const int perCode = uvPerCode(kRanges[i].gain);
             const int zero = std::clamp(128 + int(int64_t(groundPx_) * uvPerDiv(i) / kDivY / perCode), 8, 247);
             if (upUv / perCode <= std::max(243 - zero, 4) && downUv / perCode <= std::max(zero - 13, 4) &&
                 upUv * kDivY / uvPerDiv(i) <= roomUp && downUv * kDivY / uvPerDiv(i) <= roomDown) found = i;
+            const auto seen = [&](int64_t uv, int px, int codes) {
+                return std::min({uv, int64_t(px) * uvPerDiv(i) / kDivY, int64_t(codes) * perCode});
+            };
+            const int64_t part = seen(upUv, kWaveH / 2 - groundPx_, 254 - zero) + seen(downUv, kWaveH / 2 + groundPx_, zero - 1);
+            if (part >= most) { most = part; roomiest = i; }
         }
-        return found;
+        // С запасом не вошло нигде. Самый грубый предел тут не лучший: сдвиг на нём больше всего вольт, и ноль упирается
+        // в край АЦП. Берём тот, где сигнала видно больше.
+        return found >= 0 ? found : roomiest;
     };
     int best = 0;
     if (autoLo_ <= 0 || autoHi_ >= 255) {                 // обрезано: настоящий размах отсюда не виден
@@ -904,18 +916,28 @@ void App::setMode(TrigMode m) {
     else settingChanged(false);
 }
 
+void App::cancelAuto() {
+    if (auto_ == Auto::Off) return;
+    if (auto_ != Auto::Zero) {                            // пробные масштаб и развёртка никому не нужны
+        restore(before_);
+        acq_.stop();
+        recLive_ = false;                                 // и запись, снятая с ними, тоже
+        view_.clear();
+        meas_ = {};
+    }
+    auto_ = Auto::Off;
+    applyFrontEnd();
+    dirty_ |= PBars;
+    settingChanged(false);
+}
+
 void App::press(Key k, bool repeat) {
     if (repeat && !isPad(k)) return;
     touched_ = true;
     closePopup();
     if (picture_) { closePicture(); return; }
     if (menu_.page == MenuPage::Save && !isPad(k) && k != KeyOk && k != KeyMenu) { menu_.go(MenuPage::Closed); fieldDirty_ = true; }
-    if (auto_ != Auto::Off) {
-        auto_ = Auto::Off;
-        applyFrontEnd();
-        dirty_ |= PBars;
-        settingChanged(false);
-    }
+    cancelAuto();
     textDirty_ = true;
     if (menu_.open() && (isPad(k) || k == KeyOk || k == KeyMenu)) { menuKey(k); return; }
     switch (k) {
@@ -939,6 +961,7 @@ void App::press(Key k, bool repeat) {
         case KeyAuto:
             leaveFile();
             menu_.go(MenuPage::Closed);
+            before_ = toSave();
             auto_ = Auto::Fast;
             mode_ = TrigMode::Auto;
             set_.type = TrigType::Rise;
@@ -963,7 +986,7 @@ void App::longPress(Key k) {
     closePopup();
     if (picture_) { closePicture(); return; }
     if (menu_.open() && k == KeyOk) { press(k); return; }
-    if (auto_ == Auto::Zero) { auto_ = Auto::Off; applyFrontEnd(); settingChanged(false); }
+    cancelAuto();
     textDirty_ = fieldDirty_ = true;
     switch (k) {
         case KeyOk:
@@ -1009,10 +1032,42 @@ void App::selfTest() {
     if (running_) pending_ = true;
 }
 
+// Стрелки с зажатой кнопкой, когда крестовина и так в её режиме.
+void App::steerFine(Key k, bool repeat) {
+    using I = MenuItem;
+    const int dir = (k == KeyUp || k == KeyRight) ? 1 : -1;
+    const bool vertical = k == KeyUp || k == KeyDown;
+    // На краю списка ничего не трогаем: перезапуск сбросил бы усреднение и прервал ожидание.
+    const auto move = [&](I item, int at, int count) { if (at + dir >= 0 && at + dir < count) menuAction(item, dir); };
+    if (heldKey_ == KeyProbe && !vertical) {
+        if (!repeat) menuAction(I::Acquire, dir);
+        popup(Pop::Acquire);
+    } else if (heldKey_ == KeyProbe) {                    // вверх запоминает кривую заново, вниз убирает
+        if (!repeat && ref_.on) menuAction(I::Reference, 1);
+        if (!repeat && dir > 0) menuAction(I::Reference, 1);
+        fieldDirty_ = true;
+        popup(Pop::Reference);
+    } else if (heldKey_ == KeyAuto) {
+        if (!repeat) menuAction(vertical ? I::Curve : I::Trace, dir);   // по кругу: с автоповтором нужное не поймать
+        popup(vertical ? Pop::Curve : Pop::Trace);
+    } else if (set_.type >= TrigType::PulseHigh) {
+        // Вверх всегда «длиннее», вниз всегда «короче», а не по очереди: можно нажимать не глядя.
+        if (!vertical) move(I::Width, set_.width, kWidthCount);
+        else if ((set_.cond == WidthCond::Longer) != (dir > 0)) menuAction(I::Condition, dir);
+        popup(Pop::Width);
+    } else {
+        if (!vertical) move(I::Holdoff, set_.holdoff, kHoldoffCount);
+        else move(I::Noise, set_.noise, int(std::size(kNoise)));
+        popup(vertical ? Pop::Noise : Pop::Holdoff);
+    }
+}
+
 // Крестовина на главном экране.
 void App::steer(Key k, bool repeat) {
     const int dir = (k == KeyUp || k == KeyRight) ? 1 : -1;
     const bool vertical = k == KeyUp || k == KeyDown;
+    const bool coarse = fine() && heldKey_ == KeyHalf;    // положение по клеткам, а запись целыми экранами
+    if (fine() && !coarse) { steerFine(k, repeat); return; }
     switch (active()) {
         case Focus::Scale:
             popup(vertical ? Pop::Volt : Pop::Time);      // и на краю: видно, что дальше некуда
@@ -1042,7 +1097,7 @@ void App::steer(Key k, bool repeat) {
             break;
         case Focus::Position:
             if (vertical) {
-                groundPx_ = std::clamp(groundPx_ + dir * (repeat ? 5 : 1), -95, 95);
+                groundPx_ = std::clamp(coarse ? nextCell(groundPx_, dir, kDivY) : groundPx_ + dir * (repeat ? 5 : 1), -95, 95);
                 // Ленту сдвигаем только на экране: вход остаётся прежним, и записанное не пропадает. Обрезанному
                 // сигналу это не помогло бы, ему нужен настоящий сдвиг, а с ним и новая лента.
                 const bool clipped = meas_.valid && (meas_.min == 0 || meas_.max == 255);
@@ -1050,11 +1105,11 @@ void App::steer(Key k, bool repeat) {
                 if (running_) applyFrontEnd();
                 settingChanged(false);
             } else if (running_) {
-                runTrigX_ = std::clamp(runTrigX_ + dir * (repeat ? 10 : 2), 0, kWaveW - 1);
+                runTrigX_ = std::clamp(coarse ? nextCell(runTrigX_, dir, kDivX) : runTrigX_ + dir * (repeat ? 10 : 2), 0, kWaveW - 1);
                 dirty_ |= PMemory;
                 if (rolling()) triggerChanged(); else settingChanged(true);
             } else if (recLive_) {
-                trigX_ = clampPan(int64_t(trigX_) + dir * (repeat ? 20 : 2));
+                trigX_ = clampPan(int64_t(trigX_) + dir * (coarse ? kWaveW : repeat ? 20 : 2));
                 mapShown_ = false;
                 rebuild();
             }
@@ -1099,10 +1154,16 @@ void App::lendPad() {
     dirty_ |= PTime | PVolt | PMemory | PTrigger;
     fieldDirty_ = true;
 }
+void App::hint(Pop p) {
+    // Долгое действие уже готово, об этом надо знать. Сообщение к этому времени прочитано.
+    if (p != Pop::Lend && toast_ && set_.popup != PopupSize::Off && !menu_.open()) { toast_ = nullptr; textDirty_ = true; }
+    popup(p);
+    if (isHint(pop_)) popUntil_ = ~0ull;
+}
 void App::releaseHeld() {
     const Focus was = active();
     heldKey_ = 0;
-    if (pop_ == Pop::ReleaseTrig || pop_ == Pop::ReleaseHalf) closePopup();
+    if (isHint(pop_)) closePopup();
     if (active() == was) return;
     dirty_ |= PTime | PVolt | PMemory | PTrigger;
     fieldDirty_ = true;
@@ -1127,7 +1188,7 @@ void App::pollKeys() {
     const uint16_t fresh = stable & ~keys_, gone = keys_ & ~stable;
     keys_ = stable;
     // Сначала они: стрелку могли нажать в тот же опрос, и она уже должна знать, что крутить.
-    for (const Key k : {KeyTrig, KeyHalf})
+    for (const Key k : {KeyTrig, KeyHalf, KeyAuto, KeyProbe})
         if (!heldKey_ && (fresh >> (k - 1) & 1)) {        // вторая при зажатой первой не считается
             heldKey_ = k;
             heldAt_ = uint32_t(t);
@@ -1136,6 +1197,20 @@ void App::pollKeys() {
     for (int i = 0; i < 12; ++i) {
         const Key k = Key(i + 1);
         const bool lend = heldKey_ && !menu_.open() && !picture_;
+        const bool settled = heldKey_ && uint32_t(t) - heldAt_ > kLendMs * kMs;
+        // Другая кнопка отменяет зажатую. Но не сразу: при быстрых нажатиях внахлёст короткое действие пропадать не должно.
+        if (settled && k != heldKey_ && !isPad(k) && (fresh >> i & 1)) {
+            heldUsed_ = true;
+            if (isHint(pop_)) closePopup();
+            if (k == KeyOk) { longDone_ = true; continue; }   // только отменяет
+            if (k == KeyRun && heldKey_ == KeyTrig && lend) {
+                touched_ = textDirty_ = true;
+                cancelAuto();
+                popup(Pop::Mode);
+                setMode(TrigMode::Single);
+                continue;
+            }
+        }
         if (lendsPad(k)) {
             if (k != heldKey_) continue;
             if (gone >> i & 1) {
@@ -1145,12 +1220,14 @@ void App::pollKeys() {
                 else if (held) longPress(k);
                 else press(k);
             } else {
-                if (lend && uint32_t(t) - heldAt_ > kLendMs * kMs) lendPad();
+                if (lend && settled && !heldShown_) {
+                    lendPad();
+                    if (!heldUsed_) hint(Pop::Lend);
+                }
                 // Действие ждёт отпускания: иначе, пока думаешь, куда крутить, всё прыгнуло бы в центр.
                 if (!heldUsed_ && !heldLong_ && uint32_t(t) - heldAt_ > (k == KeyTrig ? kLongTrigMs : kLongMs) * kMs) {
                     heldLong_ = true;
-                    popup(k == KeyTrig ? Pop::ReleaseTrig : Pop::ReleaseHalf);
-                    if (pop_ == Pop::ReleaseTrig || pop_ == Pop::ReleaseHalf) popUntil_ = ~0ull;   // до отпускания или стрелки
+                    hint(k == KeyTrig ? Pop::ReleaseTrig : k == KeyHalf ? Pop::ReleaseHalf : k == KeyAuto ? Pop::ReleaseAuto : Pop::ReleaseProbe);
                 }
             }
             continue;
@@ -1158,7 +1235,8 @@ void App::pollKeys() {
         if (fresh >> i & 1) {
             if (isPad(k)) {
                 padStale_ = false;
-                if (lend) { heldUsed_ = true; lendPad(); }
+                heldUsed_ = heldKey_;                     // и в меню: одно нажатие не должно сделать двух дел
+                if (lend) lendPad();
             }
             pressedAt_ = lastRepeat_ = t;
             longDone_ = false;
@@ -1174,7 +1252,8 @@ void App::pollKeys() {
             }
             if (isPad(k) && !padStale_ && t - pressedAt_ > 400 * kMs && t - lastRepeat_ > 70 * kMs) {
                 lastRepeat_ = t;
-                if (lend) { heldUsed_ = true; lendPad(); }
+                heldUsed_ = heldKey_;
+                if (lend) lendPad();
                 press(k, true);
             }
         }
@@ -1242,7 +1321,7 @@ void App::menuAction(MenuItem item, int dir) {
         case I::Theme: set_.light = !set_.light; redrawAll(); return;
         case I::Language: set_.russian = gRussian = !set_.russian; redrawAll(); return;
         case I::Grid: set_.grid = step(set_.grid, d, 3); return;
-        case I::Popup: set_.popup = !set_.popup; return;
+        case I::Popup: set_.popup = step(set_.popup, d, 3); return;
         case I::Info: set_.info = !set_.info; textDirty_ = true; return;
         case I::Curve:                                    // это только рисование: захват, лента и ожидание идут дальше
             set_.curve = step(set_.curve, d, 3);
@@ -1379,7 +1458,7 @@ void App::menuValue(MenuItem item, char* out) const {
             break;
         case I::Area: put(out, set_.whole ? tr("Record", "Запись"_ru) : tr("Screen", "Экран"_ru)); break;
         case I::AliasCheck: put(out, set_.aliasCheck ? tr("On", "Вкл"_ru) : off); break;
-        case I::Popup: put(out, set_.popup ? tr("On", "Вкл"_ru) : off); break;
+        case I::Popup: put(out, set_.popup == PopupSize::Small ? tr("Small", "Мелкое"_ru) : set_.popup == PopupSize::Large ? tr("Large", "Крупное"_ru) : off); break;
         case I::Info: put(out, set_.info ? tr("On", "Вкл"_ru) : off); break;
         case I::Reference: put(out, ref_.on ? tr("On", "Вкл"_ru) : off); break;
         case I::Persist: if (kFadeMs[set_.persist]) si(out, kFadeMs[set_.persist], -3, "s"); else put(out, tr("Never", "Нет"_ru)); break;
@@ -1402,7 +1481,7 @@ void App::menuValue(MenuItem item, char* out) const {
 
 // Сообщение важнее окна: одно место на двоих. Рядом с меню окну тесно, да и значение видно в самом меню.
 void App::popup(Pop p) {
-    if (!set_.popup || toast_ || menu_.open()) return;
+    if (set_.popup == PopupSize::Off || toast_ || menu_.open()) return;
     pop_ = p;
     popUntil_ = hal::now() + 1000 * kMs;
     fieldDirty_ = true;
@@ -1419,7 +1498,7 @@ void App::layoutPopup() {
     const Theme& t = theme();
     char* const v = popup_.value;
     popup_.color = t.trigger;
-    popup_.hint = false;
+    popup_.small = set_.popup == PopupSize::Small || isHint(pop_);
     switch (pop_) {
         case Pop::None: return;
         case Pop::Time:
@@ -1456,18 +1535,54 @@ void App::layoutPopup() {
             popup_.color = t.volt;
             popup_.caption = tr("Input", "Вход"_ru);
             break;
+        case Pop::Curve:
+        case Pop::Trace:
+            menuValue(pop_ == Pop::Curve ? MenuItem::Curve : MenuItem::Trace, v);
+            if (pop_ == Pop::Trace && set_.afterglow && !popup_.small) put(v, tr("Persistence", "Послесв"_ru));   // целиком по-русски в окно не входит
+            popup_.color = t.trace;
+            popup_.caption = Menu::label(pop_ == Pop::Curve ? MenuItem::Curve : MenuItem::Trace);
+            break;
+        case Pop::Width:
+            si(put(put(v, kTrigIcon[int(set_.type)]), set_.cond == WidthCond::Shorter ? "<" : ">"), kWidths[set_.width], -9, "s");
+            popup_.caption = tr("Pulse width", "Ширина импульса"_ru);
+            break;
+        case Pop::Noise:
+        case Pop::Holdoff:
+            menuValue(pop_ == Pop::Noise ? MenuItem::Noise : MenuItem::Holdoff, v);
+            popup_.caption = Menu::label(pop_ == Pop::Noise ? MenuItem::Noise : MenuItem::Holdoff);
+            break;
+        case Pop::Acquire:
+            menuValue(MenuItem::Acquire, v);
+            popup_.caption = Menu::label(MenuItem::Acquire);
+            break;
+        case Pop::Reference:
+            menuValue(MenuItem::Reference, v);
+            popup_.color = t.ref;
+            popup_.caption = Menu::label(MenuItem::Reference);
+            break;
+        case Pop::Lend:                                   // сначала то, что крутят влево и вправо, потом вверх и вниз
         case Pop::ReleaseTrig:
         case Pop::ReleaseHalf:
-            put(v, pop_ == Pop::ReleaseTrig ? tr("Trigger menu", "Меню TRIG"_ru) : tr("Center all", "Всё в центр"_ru));
-            popup_.hint = true;
-            popup_.color = t.focus;                       // как подсветка того, что сейчас крутят стрелки
-            popup_.w = textW(v, Font::Big) + 2 * Popup::kHintMargin;
-            popup_.x = kFieldX + (kWaveW - popup_.w) / 2;
-            scene_.popup = &popup_;
-            return;
+        case Pop::ReleaseAuto:
+        case Pop::ReleaseProbe:
+            put(v, pop_ == Pop::ReleaseTrig ? tr("Trigger menu", "Меню TRIG"_ru) : pop_ == Pop::ReleaseHalf ? tr("Center all", "Всё в центр"_ru)
+                   : pop_ == Pop::ReleaseAuto ? tr("AUTO + center", "AUTO + центр"_ru) : pop_ == Pop::ReleaseProbe ? tr("Save", "Сохранить"_ru)
+                   : heldKey_ == KeyProbe ? tr("Acquire / Ref", "Выборка / Опорная"_ru)
+                   : heldKey_ == KeyAuto ? (fine() ? tr("Trace / Curve", "Луч / Линия"_ru) : tr("Time / Volts", "Время / Вольты"_ru))
+                   : heldKey_ == KeyHalf ? (!fine() ? tr("Shift / Zero", "Сдвиг / Ноль"_ru) : running_ ? tr("By grid", "По клеткам"_ru) : tr("Screen / Grid", "Экран / Клетка"_ru))
+                   : !fine() ? tr("Type / Level", "Тип / Уровень"_ru)
+                   : set_.type >= TrigType::PulseHigh ? tr("Width / < >", "Ширина / < >"_ru) : tr("Holdoff / Noise", "Удержание / Фильтр"_ru));
+            break;
     }
     auto width = [](const char* s, int cell) { return textW(s, Font::Small) / fontW(Font::Small) * cell; };
-    popup_.w = std::max(width(v, Popup::kValue), width(popup_.caption, Popup::kCaption)) + 2 * Popup::kMargin;
+    if (popup_.small) {
+        popup_.color = t.focus;                           // как подсветка того, что сейчас крутят стрелки
+        if (obvious(pop_)) popup_.caption = "";
+        popup_.w = textW(v, Font::Big) + 2 * Popup::kSmallMargin;
+        if (*popup_.caption) popup_.w += textW(popup_.caption, Font::Big) + textW(Popup::kColon, Font::Big);
+    } else {
+        popup_.w = std::max(width(v, Popup::kValue), width(popup_.caption, Popup::kCaption)) + 2 * Popup::kMargin;
+    }
     popup_.x = kFieldX + (kWaveW - popup_.w) / 2;
     scene_.popup = &popup_;
 }
@@ -1532,7 +1647,7 @@ void App::note(const char* a, uint32_t number, const char* b) {
 // Об этом говорим сразу, а не после выбора.
 void App::askSave() {
     if (menu_.page == MenuPage::Save || saveWhat_) return;
-    if (auto_ != Auto::Off) { auto_ = Auto::Off; applyFrontEnd(); dirty_ |= PBars; settingChanged(false); }
+    cancelAuto();
     under_ = menu_;
     resume_ = running_ && !rolling();                     // продолжить ленту нельзя, а новая стёрла бы прежнюю
     if (running_ && !stopping_) stop();

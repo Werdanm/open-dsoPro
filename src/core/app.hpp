@@ -54,6 +54,7 @@ public:
     const Settings& settings() const { return set_; }
     const Menu& menu() const { return menu_; }
     bool running() const { return running_; }
+    bool x10() const { return x10_; }
     bool fieldDone() const { return drawX_ >= fieldEnd(); }   // последний начатый кадр дорисован
     bool showsPicture() const { return picture_; }
     bool inMemory() const { return recLive_; }
@@ -144,17 +145,26 @@ private:
     void setMode(TrigMode m);
     void selfTest();
     int clampPan(int64_t x) const;
+    enum class Pop : uint8_t { None, Time, Volt, Level, Type, Mode, Probe, Coupling, Curve, Trace, Width, Noise, Holdoff, Reference, Acquire, Lend, ReleaseTrig, ReleaseHalf, ReleaseAuto, ReleaseProbe };
+    static constexpr bool isHint(Pop p) { return p >= Pop::Lend; }
+    // Число с единицей или значок триггера понятны без названия. Словам вроде Off или Normal на плашке оно нужно.
+    static constexpr bool obvious(Pop p) { return p == Pop::Time || p == Pop::Volt || p == Pop::Level || p == Pop::Type || p == Pop::Probe || p == Pop::Width || isHint(p); }
     void steer(Key k, bool repeat);
-    Focus active() const { return !padLent() ? focus_ : heldKey_ == KeyTrig ? Focus::Level : Focus::Position; }   // чем крестовина управляет сейчас
+    Focus active() const { return padLent() ? heldFocus() : focus_; }   // чем крестовина управляет сейчас
+    Focus heldFocus() const { return heldKey_ == KeyTrig ? Focus::Level : heldKey_ == KeyHalf ? Focus::Position : heldKey_ == KeyAuto ? Focus::Scale : focus_; }
+    // Крестовина и без кнопки делала бы то же самое: тогда с кнопкой она крутит тонкие настройки этого режима, а положение шагает по клеткам.
+    bool fine() const { return padLent() && focus_ == heldFocus(); }
+    void steerFine(Key k, bool repeat);
     bool padLent() const { return heldKey_ && heldShown_; }
     void lendPad();                         // крестовина переходит к зажатой кнопке
     void releaseHeld();
+    void hint(Pop p);                       // плашка до отпускания или другой кнопки
+    void cancelAuto();                      // прервать AUTO или подстройку нуля
     void forgetKeys();                      // нажатое до этой минуты не считается
     int inputGroundPx() const { return auto_ == Auto::Fast || auto_ == Auto::Slow ? 0 : groundPx_; }   // какой сдвиг нуля нужен на входе
     void menuKey(Key k);
     void menuAction(MenuItem item, int dir);
     void toast(const char* s);
-    enum class Pop : uint8_t { None, Time, Volt, Level, Type, Mode, Probe, Coupling, ReleaseTrig, ReleaseHalf };
     void popup(Pop p);
     void closePopup();
     void layoutPopup();
@@ -248,7 +258,7 @@ private:
     bool viewing_ = false;                  // в памяти запись из файла
     int32_t fileUv_ = 0;                    // цена кода и щуп, как они записаны в файле
     bool fileX10_ = false;
-    Saved before_;                          // настройки до её открытия
+    Saved before_;                          // настройки до её открытия, а во время AUTO до его начала: вместе их не бывает
     char note_[40] = {};
     SettingsStore store_;
     uint64_t offered_ = 0;
@@ -295,7 +305,7 @@ private:
     uint64_t lastKeys_ = 0, lastRoll_ = 0, lastRead_ = 0, lastTrig_ = 0, toastUntil_ = 0, stopAt_ = 0, lastFrame_ = 0, lastFade_ = 0, lastBattery_ = 0, plugPoll_ = 0, pressedAt_ = 0, lastRepeat_ = 0;
     uint16_t keys_ = 0;
     bool longDone_ = false;
-    // TRIG или 50%, пока зажаты: стрелки крутят своё, а короткое и долгое действия ждут отпускания.
+    // TRIG, 50%, AUTO или X1/X10, пока зажаты: стрелки крутят своё, а короткое и долгое действия ждут отпускания.
     // Порядок и размер полей подобраны без пустот: память почти вся занята.
     uint8_t heldKey_ = 0;
     uint32_t heldAt_ = 0;                   // младшие биты hal::now(): до переполнения 35 с, хватит и долгого
