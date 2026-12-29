@@ -134,17 +134,19 @@ int headless(const std::string& keys, const std::string& shot) {
                 st.lateStops, st.lostRecords, double(app.measurement().freqMilliHz) / 1000);
     return 0;
 }
-int remoteMode(int port, const std::string& shot) {
+int remoteMode(int port, const std::string& shot, bool realTime) {
     for (uint32_t i = 0; i < 65536; ++i) sim::fileArea[i] = uint8_t(i * 7 + (i >> 8));   // «осциллограммы стока»: не трогать
     if (!debugger::listen(uint16_t(port))) { std::fprintf(stderr, "cannot listen on %d\n", port); return 1; }
     bool alive = true;
     sim::onIdle = [&] { alive = alive && debugger::serve(1); };
+    const uint64_t began = GetTickCount64(), from = hal::now();
     while (alive) {
         for (const uint64_t end = hal::now() + hal::kCpuHz / 2000; hal::now() < end;) {
             app.tick();
             remote::service(app, [](remote::Text& t) { t.add("board", "simulator"); });
         }
         alive = alive && debugger::serve(0);
+        while (realTime && alive && (hal::now() - from) / (hal::kCpuHz / 1000) > GetTickCount64() - began) alive = debugger::serve(1);
     }
     return shot.empty() || sim::savePng(shot) ? 0 : 1;
 }
@@ -185,6 +187,7 @@ int main(int argc, char** argv) {
     sim::reset();                                    // иначе флеш была бы забита нулями
     std::string signal = "sine", gen, keys, shot;
     int port = 0;
+    bool realTime = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (i + 1 >= argc) { std::fprintf(stderr, "no value for %s\n", argv[i]); return 2; }
@@ -193,6 +196,7 @@ int main(int argc, char** argv) {
         else if (a == "--keys") keys = argv[++i];
         else if (a == "--shot") shot = argv[++i];
         else if (a == "--remote") port = std::atoi(argv[++i]);
+        else if (a == "--realtime") realTime = std::atoi(argv[++i]) != 0;   // с --remote: часы прибора не обгоняют настоящие
         else if (a == "--battery") sim::batteryCode = std::atoi(argv[++i]);   // код АЦП, 2216...2341
         else if (a == "--charge") sim::charging = std::atoi(argv[++i]) != 0;
         else if (a == "--lose") sim::loseEvery = uint32_t(std::atoi(argv[++i]));
@@ -202,6 +206,6 @@ int main(int argc, char** argv) {
     for (size_t i = 0; i < sim::signals().size(); ++i) if (sim::signals()[i].name == signal) current = int(i);
     if (!gen.empty() && debugger::generate(gen.c_str()).rfind("0 ok", 0) != 0) { std::fprintf(stderr, "bad generator command: %s\n", gen.c_str()); return 2; }
     app.begin(kMinPeriod, kScanCost, kDrawSafe, true, kMinPeriod);
-    if (port) return remoteMode(port, shot);
+    if (port) return remoteMode(port, shot, realTime);
     return shot.empty() ? window() : headless(keys, shot);
 }

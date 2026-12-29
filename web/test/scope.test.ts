@@ -1,0 +1,121 @@
+// Код страницы против настоящей прошивки в симуляторе. Сначала собрать его: pio run -s -e sim
+import assert from 'node:assert/strict';
+import { describe, test } from 'node:test';
+import { Dap } from '../src/dap.ts';
+import { type Key, Scope, unpack } from '../src/scope.ts';
+import { start, type Fake } from './dap-sim.ts';
+
+async function session(work: (scope: Scope, dap: Dap, fake: Fake) => Promise<void>) {
+  const fake = await start();
+  let dap: Dap | undefined;
+  try {
+    dap = await Dap.open('127.0.0.1', fake.port);
+    await dap.connect();
+    await work(await Scope.find(dap), dap, fake);
+  } finally {
+    dap?.close();
+    fake.close();
+  }
+}
+const sleep = (ms: number) => new Promise(ok => setTimeout(ok, ms));
+const differ = (a: Uint16Array, b: Uint16Array) => a.reduce((n, v, i) => n + Number(v !== b[i]), 0);
+async function tap(scope: Scope, key: Key) {
+  scope.keys.down(key);
+  scope.keys.up(key);
+  while (!scope.keys.quiet) await sleep(10);
+}
+
+describe('страница', { concurrency: true }, () => {
+test('снимок, кнопки, долгое и парное нажатие', () => session(async (scope, dap, fake) => {
+  const field = async (name: string) => (await scope.info()).get(name);
+  const state = await field('state');
+  await tap(scope, 'run');
+  assert.notEqual(await field('state'), state);
+  assert.equal(await field('state'), 'STOP');
+
+  const from = dap.exchanges, still = await scope.shot();
+  assert.ok(dap.exchanges - from < 400, `обменов ${dap.exchanges - from}`);
+  assert.equal(differ(still, await scope.shot()), 0, 'после STOP экран не меняется');
+
+  const tb = Number(await field('tb_ns'));
+  for (let i = 0; i < 3; i++) { scope.keys.down('left'); scope.keys.up('left'); }   // быстрее, чем прибор успевает
+  while (!scope.keys.quiet) await sleep(10);
+  const tb3 = Number(await field('tb_ns'));
+  assert.ok(tb3 * 8 <= tb && tb3 * 12.5 >= tb, `три нажатия: ${tb} -> ${tb3}`);
+
+  await tap(scope, 'menu');
+  assert.notEqual(await field('menu'), '0');
+  assert.ok(differ(still, await scope.shot()) > 5000, 'меню видно на снимке');
+  await tap(scope, 'menu');
+  assert.equal(await field('menu'), '0');
+
+  // Нажатие посреди снимка не теряется и не портит его.
+  const shot = scope.shot();
+  await sleep(5);
+  scope.keys.down('menu'); scope.keys.up('menu');
+  await shot;
+  while (!scope.keys.quiet) await sleep(10);
+  assert.notEqual(await field('menu'), '0', 'нажатие во время снимка');
+  await tap(scope, 'menu');
+
+  // Удержание стрелки повторяет её, снимки в это время разрешены и не отпускают кнопку. TRIG со стрелкой двигает уровень.
+  const level = Number(await field('level_uv')), period = await field('tb_ns');
+  scope.keys.down('trig'); await sleep(200);
+  scope.keys.down('up'); await sleep(200);
+  scope.keys.up('up'); await sleep(150);
+  scope.keys.up('trig');
+  while (!scope.keys.quiet) await sleep(10);
+  assert.ok(Number(await field('level_uv')) > level, 'TRIG и вверх');
+  assert.equal(await field('tb_ns'), period);
+  scope.keys.down('left');
+  while (!scope.keys.quiet) await sleep(10);
+  await scope.shot();
+  scope.keys.up('left');
+  while (!scope.keys.quiet) await sleep(10);
+  assert.ok(Number(await field('tb_ns')) * 50 <= Number(period), 'автоповтор');
+
+  assert.ok(fake.writes.every(a => a >= 0x2000_2A40 + 12 && a <= 0x2000_2A40 + 32), 'пишем только в ящик');
+}));
+
+test('снимок переживает сбои SWD', () => session(async (scope, _dap, fake) => {
+  await tap(scope, 'run');
+  const good = await scope.shot();
+  let n = 0;
+  fake.fail = d => d[2] > 100 && ++n % 3 === 0 ? 40 : 0;     // чтение оборвалось, кусок остался в приборе
+  assert.equal(differ(good, await scope.shot()), 0);
+  assert.ok(n > 3);
+  let once = true;
+  fake.fail = d => d[2] > 100 && ++n % 9 === 0 && once ? (once = false, d[2] - 1) : 0;   // неясно, прошло ли подтверждение
+  assert.equal(differ(good, await scope.shot()), 0);
+  assert.equal(once, false);
+}));
+
+test('прибор не отвечает', async () => {
+  const fake = await start();
+  try {
+    const dap = await Dap.open('127.0.0.1', fake.port);
+    fake.fail = () => -1;
+    await assert.rejects(dap.connect(), /прибор нет/);
+    dap.close();
+  } finally { fake.close(); }
+});
+
+test('на быстром SWD прибор молчит, на медленном отвечает', async () => {
+  const fake = await start();
+  try {
+    const dap = await Dap.open('127.0.0.1', fake.port);
+    let n = 0;
+    fake.fail = () => n++ ? 0 : -1;
+    await dap.connect();
+    await Scope.find(dap);
+    dap.close();
+  } finally { fake.close(); }
+});
+
+test('испорченный снимок', () => {
+  assert.throws(() => unpack(new Uint8Array([0, 0, 0, 1, 0, 1, 1, 0, 0])), /не целиком/);
+  assert.throws(() => unpack(new Uint8Array([0, 0, 0, 1, 0, 1, 2, 0, 0])), /испорчен/);
+  assert.throws(() => unpack(new Uint8Array([0, 0, 0, 65])), /испорчен/);
+  assert.equal(unpack(new Uint8Array([0, 0, 0, 64, 1, 240, 0, 0x34, 0x12]))[320 * 240 - 1], 0x1234);
+});
+});

@@ -35,6 +35,7 @@ see [how to search them](docs/development.md#reading-the-code).
 | `src/sim` | `sim_hal.cpp` board model with virtual time, `main.cpp` window and screenshots, `debugger.cpp` imitates OpenOCD |
 | `src/tests/main.cpp` | all tests; list them in `main()` at the end of the file, otherwise they don't run |
 | `tools` | device control, board emulator, checks, signal generator: [details](docs/development.md#tools) |
+| `web` | page for a browser: device screen and buttons through the ESP32 (DAP), TypeScript; [details](docs/development.md#tools) |
 | `docs` | `development.md` working on the code, `hardware-limits.md` hardware limits, `raw-format.md` record format; `ru/` user documentation in Russian: device behavior, flashing, PC tools |
 | `local/` | stock firmware analysis, flash dumps, `dap.md`; not in git, so only in the main checkout |
 

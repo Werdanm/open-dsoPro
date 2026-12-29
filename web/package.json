@@ -1,0 +1,15 @@
+{
+  "name": "open-dsopro-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc && node build.mjs",
+    "test": "node --test test/scope.test.ts",
+    "sim": "node test/dap-sim.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "esbuild": "0.28.2",
+    "typescript": "7.1.2"
+  }
+}

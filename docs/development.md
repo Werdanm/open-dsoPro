@@ -42,6 +42,9 @@ Details for [CLAUDE.md](../CLAUDE.md), which has the file map, build and test co
 | `signals.py` | the same signals for checking by hand |
 | `generator/` | firmware of the signal generator, a separate project |
 
+`web/` is a browser page for the same mailbox as `scope.py`: `src/dap.ts` CMSIS-DAP over WebSocket, `src/scope.ts` mailbox and keys,
+`src/main.ts` the page. `test/dap-sim.ts` puts the simulator behind a fake DAP. The tests need only Node 24, `npm install` is for building.
+
 The emulator doesn't know the real speed of instructions. Only the self-test on the device checks speed.
 
 ## Simulator screenshots
