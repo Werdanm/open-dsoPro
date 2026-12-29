@@ -99,6 +99,9 @@ void sendList() {
         if (!send(Kind::Text, 0, 0, 0, 0, t.data(), t.size())) return;
         from = f[n - 1].key;
     }
+    Text t;
+    t.add("free", dso::files::freeKb());
+    send(Kind::Text, 0, 0, 0, 0, t.data(), t.size());
 }
 
 void sendFile(uint32_t key) {
@@ -247,6 +250,13 @@ void service(dso::App& app, void (*board)(Text&)) {
             feed = dso::files::feed = nullptr;
             return;
         case Cmd::Put: receiveFile(app, arg); break;
+        case Cmd::Delete: {
+            const char* const why = app.removeFile(arg);
+            Text t;
+            if (why) t.add("error", why); else t.add("deleted", 1);
+            send(Kind::Text, 0, 0, 0, 0, t.data(), t.size(), true);
+            return;
+        }
         case Cmd::Curve:
             feed = app.capturing();
             sendCurve(app);

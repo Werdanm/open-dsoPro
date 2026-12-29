@@ -1,6 +1,7 @@
 // Страница: экран прибора и его кнопки.
 import { Dap } from './dap.ts';
 import { type Key, kHeight, kKeys, kWidth, Scope } from './scope.ts';
+import { FilePanel, save as saveFile } from './files.ts';
 import { Painter } from './screen.ts';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -8,15 +9,20 @@ const form = $<HTMLFormElement>('form'), host = $<HTMLInputElement>('host'), con
 const status = $('status'), speed = $('speed'), screen = $<HTMLCanvasElement>('screen'), pad = $<HTMLFieldSetElement>('keys');
 const shot = $<HTMLButtonElement>('shot'), live = $<HTMLInputElement>('live'), save = $<HTMLButtonElement>('save');
 
+const files = new FilePanel();
+const kTabs = ['screen', 'files', 'firmware'] as const;
+let tab: typeof kTabs[number] = 'screen';
+const theme = $<HTMLSelectElement>('theme');
+
 const kLabels: Record<Key, string> = {
-  acdc: 'AC/DC', up: '▲', menu: 'MENU', run: 'RUN/STOP', left: '◄', ok: 'MODE/OK', right: '►', auto: 'AUTO',
-  probe: '1X/10X', down: '▼', trig: 'TRIG', half: '50%',
+  acdc: 'AC/DC', up: '↑', menu: 'MENU', run: 'RUN/STOP', left: '←', ok: 'MODE/OK', right: '→', auto: 'AUTO',
+  probe: '1X/10X', down: '↓', trig: 'TRIG', half: '50%',
 };
 const kCodes: Record<string, Key> = {                        // место клавиши, а не буква: русская раскладка не мешает
   ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', Enter: 'ok', KeyM: 'menu', KeyR: 'run',
   KeyA: 'auto', KeyC: 'acdc', KeyX: 'probe', KeyT: 'trig', KeyH: 'half',
 };
-const kHostKey = 'open-dsopro-host';
+const kHostKey = 'open-dsopro-host', kThemeKey = 'open-dsopro-theme';
 const kRest = 100, kCurveRest = 25;                          // мс между снимками и между кривыми, чтобы прибор успевал и мерить, и рисовать у себя
 
 let link: { dap: Dap; scope: Scope } | null = null;
@@ -50,7 +56,9 @@ function setLink(next: typeof link) {
   link = next;
   pad.disabled = shot.disabled = !next;
   connect.textContent = next ? 'Отключить' : 'Подключить';
-  host.disabled = !!next;
+  connect.classList.toggle('main', !next);
+  $('address').hidden = !!next;
+  files.setScope(next?.scope ?? null);
 }
 
 function drop(message: string, bad = false) {
@@ -94,8 +102,8 @@ async function watch(mine: NonNullable<typeof link>) {
   let curves = true, frames = 0, since = performance.now();
   try {
     while (link === mine) {
-      const alive = live.checked && !document.hidden;
-      if (!(wanted || alive) || !mine.scope.keys.quiet) { await sleep(20); frames = 0; since = performance.now(); continue; }
+      const alive = live.checked && !document.hidden && tab === 'screen';
+      if (!(wanted && tab === 'screen' || alive) || !mine.scope.keys.quiet) { await sleep(20); frames = 0; since = performance.now(); continue; }
       if (alive && curves && !asked) {
         const frame = await mine.scope.curve();
         if (link !== mine) return;
@@ -158,6 +166,7 @@ const buttons = new Map(kKeys.map(key => {
   b.type = 'button';
   b.tabIndex = -1;                                           // Enter это MODE/OK, а не кнопка под фокусом
   b.textContent = kLabels[key];
+  b.classList.toggle('arrow', kLabels[key].length === 1);
   b.onpointerdown = e => {
     if (e.button) return;
     e.preventDefault();
@@ -172,11 +181,35 @@ const buttons = new Map(kKeys.map(key => {
 
 addEventListener('keydown', e => {
   const key = kCodes[e.code], on = e.target as HTMLElement;
-  if (!key || !link || e.ctrlKey || e.altKey || e.metaKey) return;
-  if (on.closest('button, input') && e.code === 'Enter') return;   // Enter на кнопке страницы нажимает её
+  if (!key || !link || tab !== 'screen' || e.ctrlKey || e.altKey || e.metaKey) return;
+  if (on.closest('select') || on.closest('button, input') && e.code === 'Enter') return;   // Enter на кнопке страницы нажимает её
   e.preventDefault();
   if (!e.repeat) press(e.code, key);
 });
+
+function openTab(next: typeof tab) {
+  releaseAll();
+  tab = next;
+  for (const t of kTabs) {
+    $(`tab-${t}`).ariaSelected = String(t === tab);
+    $(`page-${t}`).hidden = t !== tab;
+  }
+  files.setVisible(tab === 'files');
+}
+for (const t of kTabs) $(`tab-${t}`).onclick = e => { openTab(t); (e.currentTarget as HTMLElement).blur(); };
+
+function setTheme(value: string) {
+  theme.value = value;
+  if (value) document.documentElement.dataset.theme = value; else delete document.documentElement.dataset.theme;
+  files.repaint();
+}
+theme.onchange = () => {
+  setTheme(theme.value);
+  theme.blur();
+  try { localStorage.setItem(kThemeKey, theme.value); } catch { /* хранилище запрещено: тема просто не запомнится */ }
+};
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => files.repaint());
+
 addEventListener('keyup', e => release(e.code));
 addEventListener('blur', releaseAll);
 addEventListener('pagehide', () => link?.dap.close());
@@ -191,15 +224,10 @@ save.onclick = () => {
   save.blur();
   const name = `dso-${new Date().toISOString().slice(0, 19).replace(/[T:]/g, '-')}.png`;
   shown.toBlob(blob => {
-    if (!blob) return;
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = name;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+    if (blob) saveFile(name, blob);
   });
 };
 
 let saved: string | null = null;
-try { saved = localStorage.getItem(kHostKey); } catch { /* хранилище запрещено */ }
+try { saved = localStorage.getItem(kHostKey); setTheme(localStorage.getItem(kThemeKey) ?? ''); } catch { /* хранилище запрещено */ }
 host.value = saved ?? 'dap.local';

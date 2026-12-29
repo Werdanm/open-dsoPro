@@ -4,35 +4,170 @@
 <meta name="viewport" content="width=device-width">
 <title>open-dsoPro</title>
 <style>
-  :root { color-scheme: light dark; font: 16px/1.4 system-ui, sans-serif; }
-  body { max-width: 640px; margin: 0 auto; padding: 12px; }
-  h1 { font-size: 1.2em; margin: 0 0 8px; }
-  form, .tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
-  input:not([type=checkbox]), button { font: inherit; padding: .4em .8em; }
-  #status { min-height: 1.4em; }
-  #status.bad { color: light-dark(#b00020, #ff8a80); font-weight: 600; }
-  canvas { display: block; width: 100%; aspect-ratio: 4 / 3; background: #000; border-radius: 6px; }
-  #keys { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; border: 0; padding: 0; margin: 12px 0; }
-  #keys button { padding: .8em 0; touch-action: none; user-select: none; -webkit-user-select: none; }
-  #keys button.on { background: Highlight; color: HighlightText; }
-  .hint { font-size: .85em; opacity: .75; }
+  /* Цвета те же, что на приборе: kLight и kDark из src/core/paint.cpp, имена полей оттуда же. */
+  :root {
+    color-scheme: light dark; font: 16px/1.45 "Segoe UI", system-ui, sans-serif;
+    --bg: light-dark(rgb(250 251 253), rgb(8 9 16)); --bar: light-dark(rgb(222 228 238), rgb(20 23 38));   /* тёмный bar на приборе равен bg, здесь чуть светлее */
+    --grid: light-dark(rgb(176 184 200), rgb(62 66 86)); --frame: light-dark(rgb(70 96 130), rgb(96 128 160));
+    --trace: light-dark(rgb(20 60 200), rgb(255 232 40)); --text: light-dark(rgb(16 22 36), rgb(236 240 248)); --muted: light-dark(rgb(86 98 124), rgb(140 150 176));
+    --plaque: light-dark(rgb(188 200 222), rgb(34 46 88)); --plaque-text: light-dark(rgb(18 28 52), rgb(214 224 244));
+    --focus: light-dark(rgb(250 180 40), rgb(240 170 20)); --focus-text: rgb(20 16 4);
+    --ground: light-dark(rgb(0 124 148), rgb(80 214 226)); --trigger: light-dark(rgb(214 84 0), rgb(255 136 40)); --bad: light-dark(rgb(206 24 24), rgb(255 84 76));
+  }
+  :root[data-theme=light] { color-scheme: light; }
+  :root[data-theme=dark] { color-scheme: dark; }
+  * { box-sizing: border-box; min-width: 0; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--text); }
+  h1, h2, h3, p, ul { margin: 0; padding: 0; }
+  h1 { font-size: 20px; }
+  h2 { font-size: 26px; line-height: 1.2; }
+  h3 { font-size: 18px; }
+  button, input, select { font: inherit; color: inherit; min-height: 44px; border-radius: 8px; }
+  button { cursor: pointer; padding: 8px 16px; border: 1px solid var(--frame); background: none; }
+  button:disabled { opacity: .45; cursor: default; }
+  input:not([type]), select { padding: 6px 10px; border: 1px solid var(--frame); background: var(--bg); }
+  input[type=checkbox] { width: 20px; height: 20px; min-height: 0; margin: 0; flex: none; accent-color: var(--focus); }
+  :focus-visible { outline: 3px solid var(--trigger); outline-offset: 2px; }
+  .main { background: var(--focus); border-color: var(--focus); color: var(--focus-text); font-weight: 600; }
+  .danger { color: var(--bad); border-color: var(--bad); }
+  .hint { color: var(--muted); }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .apart { justify-content: space-between; }
+  .stack { display: flex; flex-direction: column; gap: 14px; }
+  .cols { display: flex; flex-wrap: wrap; gap: 28px; align-items: flex-start; }
+  label.row { min-height: 44px; }
+
+  header { display: flex; flex-wrap: wrap; gap: 0 24px; align-items: center; padding: 0 24px; background: var(--plaque); color: var(--plaque-text); }
+  nav { display: flex; align-self: stretch; }
+  nav button { border: 0; border-radius: 0; padding: 16px 20px; font-weight: 600; }
+  nav button[aria-selected=true] { background: var(--focus); color: var(--focus-text); }
+  header form { margin-left: auto; padding: 8px 0; }
+  header input, header select { color: var(--text); }
+  main { max-width: 1280px; margin: 0 auto; padding: 0 24px 32px; }
+  #status { padding: 12px 0; min-height: 47px; color: var(--muted); }
+  #status.bad, #fileStatus.bad { color: var(--bad); font-weight: 600; }
+
+  #screen { display: block; width: 100%; aspect-ratio: 4 / 3; background: #000; border-radius: 8px; }
+  #keys { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; border: 0; padding: 0; margin: 0; }
+  #keys button { min-height: 62px; padding: 0; border: 0; background: var(--plaque); color: var(--plaque-text); font-size: 14px; font-weight: 600; touch-action: none; user-select: none; -webkit-user-select: none; }
+  #keys button.arrow { font-size: 22px; }
+  #keys button.on { background: var(--focus); color: var(--focus-text); }
+
+  #list { list-style: none; max-height: 60vh; overflow: auto; }
+  #list li { display: flex; align-items: center; gap: 12px; padding-left: 12px; border-bottom: 1px solid var(--grid); }
+  #list li.on { background: var(--plaque); color: var(--plaque-text); border-radius: 8px; }
+  #list button { flex: 1; display: grid; grid-template-columns: 1fr auto; gap: 0 10px; border: 0; padding: 9px 12px 9px 0; text-align: left; }
+  #list small { font-size: 14px; }
+  .seg { display: inline-flex; padding: 3px; border-radius: 9px; background: var(--bar); }
+  .seg button { border: 0; border-radius: 7px; min-height: 40px; padding: 6px 14px; }
+  .seg button[aria-pressed=true] { background: var(--plaque); color: var(--plaque-text); font-weight: 600; }
+  #whole, #part { display: block; width: 100%; touch-action: pan-y; }
+  #whole { height: 56px; cursor: pointer; }
+  #part { height: 300px; cursor: grab; }
+  #place { display: block; width: 100%; min-height: 32px; margin: 0; accent-color: var(--frame); }
+  #picture { display: block; width: 100%; max-width: 640px; image-rendering: pixelated; border-radius: 8px; }
+  code { padding: 2px 6px; border-radius: 4px; background: var(--bar); overflow-wrap: anywhere; }
+  @media (max-width: 700px) {
+    header { padding: 10px 12px 0; gap: 8px 12px; }
+    header form { margin: 0; padding: 0; order: 1; flex-wrap: nowrap; }
+    h1 { font-size: 17px; }
+    header #theme { margin-left: auto; width: 104px; padding: 6px 4px; font-size: 14px; }
+    header #connect { padding: 8px 10px; }
+    nav { order: 9; width: 100%; }
+    nav button { flex: 1; padding: 12px 4px; }
+    main { padding: 0 12px 24px; }
+    #keys button { font-size: 13px; }
+    #part { height: 240px; }
+  }
 </style>
-<h1>open-dsoPro</h1>
-<form id="form">
-  <label>Адрес ESP32 <input id="host" size="16" required spellcheck="false" autocomplete="off"></label>
-  <button id="connect">Подключить</button>
-</form>
-<div id="status" role="status">Прибор должен быть включён, scope.py и OpenOCD закрыты</div>
-<canvas id="screen" width="960" height="720" role="img" aria-label="Экран прибора"></canvas>
-<div class="tools">
-  <button id="shot" disabled>Снимок</button>
-  <label><input type="checkbox" id="live" checked> обновлять постоянно</label>
-  <button id="save" disabled>Сохранить PNG</button>
-  <span id="speed" class="hint"></span>
-</div>
-<fieldset id="keys" disabled></fieldset>
-<p class="hint">Кнопку можно держать, как на приборе. С клавиатуры: стрелки, Enter, M, R, A, C, X, T, H (50%).
-  Два сразу: зажать, например, T и нажимать стрелки. Кривую страница рисует сама и захват не перезапускает.
-  Меню и файлы видны снимками, на быстрых развёртках каждый снимок перезапускает захват.</p>
+<header>
+  <h1>open-dsoPro</h1>
+  <nav role="tablist" aria-label="Разделы">
+    <button role="tab" id="tab-screen" aria-controls="page-screen" aria-selected="true">Экран</button>
+    <button role="tab" id="tab-files" aria-controls="page-files" aria-selected="false">Файлы</button>
+    <button role="tab" id="tab-firmware" aria-controls="page-firmware" aria-selected="false">Прошивка</button>
+  </nav>
+  <form id="form" class="row">
+    <label id="address">Адрес ESP32 <input id="host" size="13" required spellcheck="false" autocomplete="off"></label>
+    <button id="connect" class="main">Подключить</button>
+  </form>
+  <select id="theme" aria-label="Тема страницы">
+    <option value="">Тема: авто</option>
+    <option value="light">Светлая</option>
+    <option value="dark">Тёмная</option>
+  </select>
+</header>
+<main>
+  <div id="status" role="status">Прибор должен быть включён, scope.py и OpenOCD закрыты</div>
+
+  <section id="page-screen" role="tabpanel" aria-labelledby="tab-screen" class="cols">
+    <canvas id="screen" width="960" height="720" role="img" aria-label="Экран прибора" style="flex: 999 1 540px; max-width: 780px"></canvas>
+    <div class="stack" style="flex: 1 1 320px">
+      <fieldset id="keys" disabled></fieldset>
+      <div class="row">
+        <button id="shot" disabled>Снимок</button>
+        <button id="save" disabled>Сохранить PNG</button>
+        <label class="row"><input type="checkbox" id="live" checked> Обновлять постоянно</label>
+      </div>
+      <p id="speed" class="hint"></p>
+      <p class="hint">Кнопку можно держать, как на приборе. С клавиатуры: стрелки, Enter, M, R, A, C, X, T, H (50%).
+        Два сразу: зажать, например, T и нажимать стрелки. Кривую страница рисует сама и захват не перезапускает.
+        Меню и файлы видны снимками, на быстрых развёртках каждый снимок перезапускает захват.</p>
+    </div>
+  </section>
+
+  <section id="page-files" role="tabpanel" aria-labelledby="tab-files" class="cols" hidden>
+    <div class="stack" style="flex: 1 1 320px">
+      <div class="row apart"><h2>Файлы</h2><button id="reload" disabled>Обновить</button></div>
+      <p id="fileStatus" class="hint" role="status">Сначала подключитесь к прибору</p>
+      <ul id="list"></ul>
+      <div class="row">
+        <button id="all" disabled>Отметить все</button>
+        <button id="download" disabled>Скачать отмеченные</button>
+        <button id="remove" class="danger" disabled>Удалить отмеченные</button>
+      </div>
+    </div>
+    <div id="viewer" class="stack" style="flex: 999 1 560px" hidden>
+      <div class="row apart">
+        <h2 id="name"></h2>
+        <div class="row">
+          <div id="kinds" class="seg" role="group" aria-label="Что показать"></div>
+          <button id="removeOne" class="danger">Удалить</button>
+        </div>
+      </div>
+      <p id="about" class="hint" role="status"></p>
+      <div id="record" class="stack">
+        <div>
+          <canvas id="whole" role="img" aria-label="Вся запись, рамкой отмечена видимая часть"></canvas>
+          <input id="place" type="range" min="0" max="1000" aria-label="Место в записи">
+          <canvas id="part" role="img" aria-label="Видимая часть записи"></canvas>
+        </div>
+        <div class="row apart">
+          <div class="row"><button id="fit">Вся запись</button><button id="out" aria-label="Мельче">−</button><button id="in" aria-label="Крупнее">+</button></div>
+          <span id="cursor" class="hint"></span>
+        </div>
+        <h3>Сохранить таблицей</h3>
+        <div class="row">
+          <div id="spans" class="seg" role="group" aria-label="Что сохранить"></div>
+          <div id="formats" class="seg" role="group" aria-label="Формат чисел"></div>
+        </div>
+        <p id="sample" class="hint"></p>
+        <div class="row"><button id="csv" class="main">Скачать CSV</button><button id="gz">Скачать .gz</button></div>
+      </div>
+      <div id="shotBox" class="stack"><img id="picture" alt="Снимок экрана прибора"><div class="row"><button id="png" class="main">Скачать PNG</button></div></div>
+    </div>
+  </section>
+
+  <section id="page-firmware" role="tabpanel" aria-labelledby="tab-firmware" class="stack" style="max-width: 720px" hidden>
+    <h2>Прошивка</h2>
+    <p>Со страницы прибор пока не прошивается, нужен компьютер с папкой проекта.</p>
+    <h3>Обновить open-dsoPro</h3>
+    <p>Отключите прибор на этой странице: ESP32 работает только с одной программой. Затем в папке проекта: <code>pio run -e dsopro -t esp32</code>.
+      Записанное сверяется, файлы, настройки и калибровка остаются.</p>
+    <h3>Поставить поверх стока</h3>
+    <p>Стоковая прошивка при этом стирается, поэтому сначала сохраняют её ключ активации. Порядок действий описан в <code>docs/ru/flashing.md</code>.</p>
+  </section>
+</main>
 <!-- main.ts -->
 </html>

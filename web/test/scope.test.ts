@@ -1,6 +1,9 @@
 // Код страницы против настоящей прошивки в симуляторе. Сначала собрать его: pio run -s -e sim
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
+import { gunzipSync } from 'node:zlib';
+import { niceStep } from '../src/plot.ts';
+import { parseRecording, seconds, toCsv, unpackRecording, volts } from '../src/raw.ts';
 import { Dap } from '../src/dap.ts';
 import { type Key, Scope, unpack } from '../src/scope.ts';
 import { start, type Fake } from './dap-sim.ts';
@@ -100,6 +103,52 @@ test('кривая: захват не перезапускается, меню �
   assert.deepEqual((await read()).beam, (await read()).beam);
 }));
 
+test('файлы: список, скачивание, удаление', () => session(async (scope, _dap, fake) => {
+  assert.deepEqual((await scope.files()).list, []);
+  for (let i = 1; i <= 2; i++) {                             // долгое 1X/10X, затем Both
+    // На занятом компьютере продление нажатия может опоздать, и прибор отпустит кнопку сам: тогда нажимаем снова.
+    for (let k = 0; (await scope.info()).get('menu') !== '1'; k++) {
+      assert.ok(k < 5, 'вопрос о сохранении не появился');
+      scope.keys.down('probe'); await sleep(1000); scope.keys.up('probe');
+      while (!scope.keys.quiet) await sleep(10);
+    }
+    await tap(scope, 'down'); await tap(scope, 'down'); await tap(scope, 'ok');
+    for (let k = 0; (await scope.files()).list.length < i * 2; k++) { assert.ok(k < 100, 'файл не записался'); await sleep(50); }
+  }
+  const { list, free } = await scope.files();
+  assert.deepEqual(list.map(f => `${f.number}.${f.ext}`), ['2.gz', '2.png', '1.gz', '1.png']);
+  assert.ok(free! > 500 && free! < 1200, String(free));
+
+  let n = 0;
+  fake.fail = d => d[2] > 100 && ++n % 11 === 0 ? 40 : 0;    // связь сбоит, файлы целы; кривая в это время тоже нужна
+  const [raw, png, frame] = await Promise.all([scope.file(list[2]), scope.file(list[3]), scope.curve()]);
+  fake.fail = null;
+  assert.equal(raw.length, list[2].size);
+  assert.equal(gunzipSync(raw).subarray(0, 5).toString('latin1'), 'DSOR\x01');
+  const wave = await unpackRecording(raw);                   // тот же файл глазами страницы: синус симулятора, 1 кГц
+  const top = Math.max(...wave.hi), bottom = Math.min(...wave.lo);
+  assert.ok(wave.triggered && !wave.lost && top - bottom > 3.6 && top - bottom < 4.6, `${bottom} … ${top}`);
+  const periods: number[] = [];
+  let armed = false;                                         // переход считаем после захода ниже −0,5 В: у нуля шум
+  wave.lo.forEach((v, i) => { if (v < -.5) armed = true; else if (armed && v >= 0) { armed = false; periods.push(i); } });
+  assert.ok(Math.abs((periods.at(-1)! - periods[0]) * wave.step / (periods.length - 1) - 1e-3) < 2e-5);
+  assert.ok(wave.start < 0 && wave.start + wave.lo.length * wave.step > 0);
+  assert.equal(Buffer.from(png).subarray(1, 4).toString(), 'PNG');
+  assert.equal(Buffer.from(png).subarray(-8, -4).toString(), 'IEND');
+  assert.ok(frame !== 'old');
+
+  await scope.remove(list[3]);
+  assert.deepEqual((await scope.files()).list, list.slice(0, 3));
+  await assert.rejects(scope.remove(list[3]), /уже нет/);
+  await assert.rejects(scope.file(list[3]), /уже нет/);
+  let once = true;
+  fake.fail = d => d[2] > 100 && once ? (once = false, d[2] - 1) : 0;   // удалено, но подтверждение оборвалось
+  await scope.remove(list[2]);
+  fake.fail = null;
+  assert.deepEqual((await scope.files()).list, list.slice(0, 2));
+  assert.deepEqual(gunzipSync(await scope.file(list[0])).subarray(0, 4).toString(), 'DSOR');
+}));
+
 test('кривая переживает сбои SWD', () => session(async (scope, _dap, fake) => {
   await tap(scope, 'run');
   const good = await scope.curve();
@@ -155,4 +204,39 @@ test('испорченный снимок', () => {
   assert.throws(() => unpack(new Uint8Array([0, 0, 0, 65])), /испорчен/);
   assert.equal(unpack(new Uint8Array([0, 0, 0, 64, 1, 240, 0, 0x34, 0x12]))[320 * 240 - 1], 0x1234);
 });
+});
+
+/** Файл записи без сжатия: заголовок по docs/ru/raw-format.md и тело. */
+function recordingFile(store: number, n: number, body: number[]) {
+  const d = new Uint8Array(64 + body.length), v = new DataView(d.buffer);
+  d.set([...'DSOR'].map(c => c.charCodeAt(0)));
+  d.set([1, store, 0b011], 4);
+  v.setUint32(8, n, true);
+  v.setUint32(12, 120, true);                                // 1 мкс на точку
+  v.setUint32(20, 120_000_000, true);
+  v.setBigInt64(24, 98304n, true);                           // триггер на точке 1,5
+  v.setInt32(36, 20_000, true);
+  v.setInt16(40, 100, true);
+  d.set(body, 64);
+  return d;
+}
+
+test('запись сигнала: обычная, Peak, HD, таблица', async () => {
+  const near = (a: ArrayLike<number>, b: number[]) => { assert.equal(a.length, b.length); b.forEach((v, i) => assert.ok(Math.abs(a[i] - v) < 1e-9, `${[...Array.from(a)]}`)); };
+  const plain = parseRecording(recordingFile(0, 3, [100, 50, 206]));   // коды 100, 150, 100: разность по модулю 256
+  near(plain.lo, [0, 1, 0]);
+  assert.ok(plain.triggered && plain.x10 && !plain.ac && plain.hi === plain.lo && Math.abs(plain.start + 1.5e-6) < 1e-15);
+  const peak = parseRecording(recordingFile(2, 2, [90, 10, 20, 0]));
+  near(peak.lo, [-.2, 0]);
+  near(peak.hi, [.2, 0]);
+  near(parseRecording(recordingFile(3, 2, [0x48, 0xF8, 0x06, 0xFF])).lo, [.01, 0]);   // 0x648 = 100,5 × 16, затем −8
+
+  assert.equal(toCsv(plain, 1, 3, false), 'time_s,volts\r\n-0.0000005000,1.0000\r\n0.0000005000,0.0000\r\n');
+  assert.equal(toCsv(peak, 0, 1, true), '\uFEFFВремя, с;Наименьшее, В;Наибольшее, В\r\n-0,0000015000;-0,2000;0,2000\r\n');
+
+  assert.throws(() => parseRecording(recordingFile(0, 4, [1, 2, 3])), /длина/);
+  assert.throws(() => parseRecording(new Uint8Array(100)), /не запись/);
+  await assert.rejects(unpackRecording(new Uint8Array([1, 2, 3])), /не распаковывается/);
+  assert.deepEqual([seconds(1.5e-3), seconds(-2e-7), seconds(0), volts(.25), volts(-12)], ['1,5 мс', '−200 нс', '0', '250 мВ', '−12 В']);
+  assert.deepEqual([niceStep(10, 5), niceStep(7, 5), niceStep(.9, 1)].map(v => +v.toPrecision(3)), [2, 2, 1]);
 });

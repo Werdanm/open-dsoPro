@@ -3258,6 +3258,42 @@ static void fileList() {
     for (int i = 0; i < 20; ++i) { app.press(KeyDown); runFor(app, 20); }
     CHECK(app.running() && app.shown().length > before && app.acquisition().stats().scanGaps == 0);
 }
+// Удаление с ПК: только названный файл, захват после него идёт дальше, ленту не рвёт, список на экране обновляется.
+static void pcDeletesFiles() {
+    const auto ask = [](App& app, uint32_t key) {
+        remoteBox.arg = key;
+        remoteBox.cmd = uint32_t(remote::Cmd::Delete);
+        remote::service(app, [](remote::Text&) {});
+        CHECK(remoteBox.full == 2 && remoteBox.kind == uint32_t(remote::Kind::Text));
+        const std::string r(reinterpret_cast<const char*>(const_cast<const uint8_t*>(remoteBox.data)), remoteBox.bytes);
+        remoteBox.full = 0;
+        return r;
+    };
+    App& app = freshApp("sine", true, 12);
+    for (uint32_t i = 1; i <= 3; ++i) { CHECK(store(fileKey(i, FileKind::Raw), noise(9000, i))); CHECK(store(fileKey(i, FileKind::Png), noise(300, i))); }
+    runFor(app, 300);
+    CHECK(ask(app, fileKey(2, FileKind::Raw)) == "deleted=1\n");
+    CHECK(load(fileKey(2, FileKind::Raw)).empty() && load(fileKey(2, FileKind::Png)) == noise(300, 2) && load(fileKey(3, FileKind::Raw)) == noise(9000, 3));
+    CHECK(ask(app, fileKey(2, FileKind::Raw)) == "error=missing\n" && ask(app, 0) == "error=missing\n");
+    const uint32_t before = app.acquisition().stats().records;
+    runFor(app, 500);
+    CHECK(app.running() && app.acquisition().stats().records > before + 3 && app.acquisition().stats().lostRecords == 0);
+    app.press(KeyMenu);
+    while (app.menu().item(app.menu().row) != MenuItem::OpenFiles) app.press(KeyDown);
+    app.press(KeyOk);
+    CHECK(app.menu().files == 5 && app.selected() == fileKey(3, FileKind::Raw));
+    CHECK(ask(app, app.selected()) == "deleted=1\n");
+    CHECK(app.menu().page == MenuPage::Files && app.menu().files == 4 && app.selected() == fileKey(3, FileKind::Png));
+    app.press(KeyOk);                                         // меню файла, который сейчас исчезнет
+    CHECK(app.menu().page == MenuPage::File && ask(app, fileKey(3, FileKind::Png)) == "deleted=1\n" && app.menu().page == MenuPage::Files);
+    while (app.menu().open()) app.press(KeyMenu);
+    toTimebase(app, kSlowestTriggered + 1);
+    runFor(app, 2000);
+    const uint32_t length = app.shown().length;
+    CHECK(ask(app, fileKey(1, FileKind::Raw)) == "error=roll\n" && !load(fileKey(1, FileKind::Raw)).empty());
+    runFor(app, 500);
+    CHECK(app.shown().length > length && app.acquisition().stats().scanGaps == 0);
+}
 static void unsavedRecordIsAsked() {
     App& app = freshApp("square", true, 12);
     toTimebase(app, 8);
@@ -6539,7 +6575,7 @@ int main(int argc, char** argv) {
         {"averagedDotsStayDots", averagedDotsStayDots}, {"messagesAreLarge", messagesAreLarge}, {"rareEventStaysInPlace", rareEventStaysInPlace},
         {"fadeTakesItsTime", fadeTakesItsTime}, {"unevenEventIsNotLost", unevenEventIsNotLost},
         {"partialFrameIsWhole", partialFrameIsWhole}, {"closedMenuLeavesNothing", closedMenuLeavesNothing}, {"beamAloneIsCheap", beamAloneIsCheap}, {"quietWaitIsNotRedrawn", quietWaitIsNotRedrawn}, {"stopAfterSilenceIsAlive", stopAfterSilenceIsAlive}, {"persistenceMeasuresTheLast", persistenceMeasuresTheLast}, {"stillPartSeesEverything", stillPartSeesEverything}, {"settingsBeforeWaiting", settingsBeforeWaiting},
-        {"curveIsTheScreen", curveIsTheScreen}, {"curveSparesTheCapture", curveSparesTheCapture},
+        {"pcDeletesFiles", pcDeletesFiles}, {"curveIsTheScreen", curveIsTheScreen}, {"curveSparesTheCapture", curveSparesTheCapture},
         {"randomKeysAreSafe", randomKeysAreSafe}};
     for (const T& t : tests) {
         if (argc > 1 && !std::strstr(argv[1], t.name)) continue;   // можно назвать нужные тесты

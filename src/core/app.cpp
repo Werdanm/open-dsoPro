@@ -1471,12 +1471,9 @@ void App::menuAction(MenuItem item, int dir) {
         case I::OpenFile: if (!dir) openFile(file_.key); return;
         case I::DeleteFile:
             if (dir) return;
-            // Сектор стирается от 45 мс до 400, выборки за это время некому забирать.
             if (rolling()) { toast(tr("Press STOP first", "Сначала нажмите STOP"_ru)); return; }
             if (!confirm(item, tr("OK again: delete", "OK ещё раз: удалить"_ru))) return;
-            if (running_) { acq_.stop(); startAfterDraw_ = true; acq_.resetWatch(); }
-            toast(files::erase(file_.key) ? tr("Deleted", "Удалено"_ru) : tr("NOT DELETED: bad flash", "НЕ УДАЛЕНО: сбой флеш"_ru));
-            openFiles(file_.key);
+            toast(removeFile(file_.key) ? tr("NOT DELETED: bad flash", "НЕ УДАЛЕНО: сбой флеш"_ru) : tr("Deleted", "Удалено"_ru));
             return;
         case I::SavePng: case I::SaveRaw: case I::SaveBoth:
             if (dir) return;
@@ -1834,10 +1831,23 @@ void App::openFiles(uint32_t near) {
     files::feed = keepFeeding();
     menu_.files = files::list(near == ~0u ? near : near + 1, true, list_, Menu::kRows - 1);
     if (!menu_.files) menu_.files = files::list(~0u, true, list_, Menu::kRows - 1);
-    freeKb_ = files::freeSectors() * (files::kData / 1000);
+    freeKb_ = files::freeKb();
     files::feed = nullptr;
     menu_.go(MenuPage::Files);
     dirty_ |= PMenuAll;
+}
+
+const char* App::removeFile(uint32_t key) {
+    if (rolling()) return "roll";
+    // Сектор стирается от 45 мс до 400, выборки за это время некому забирать.
+    if (running_) { acq_.stop(); startAfterDraw_ = true; acq_.resetWatch(); }
+    FileInfo f;
+    const bool found = files::list(key + 1, true, &f, 1) && f.key == key;
+    const bool gone = found && files::erase(key);
+    // Удалить могли и с ПК, пока на экране список или меню этого файла.
+    if (menu_.page == MenuPage::Files) openFiles(selected() ? selected() : ~0u);
+    else if (menu_.page == MenuPage::File && file_.key == key) openFiles(key);
+    return gone ? nullptr : found ? "flash" : "missing";
 }
 
 void App::fileKeys(Key k) {

@@ -8,8 +8,9 @@ namespace dso { class App; class Acquisition; struct TextItem; }
 
 namespace remote {
 
-enum class Cmd : uint32_t { None, Info, Shot, Record, Flash, Files, Get, Put, Curve };
+enum class Cmd : uint32_t { None, Info, Shot, Record, Flash, Files, Get, Put, Curve, Delete };
 // Info: arg 0 = прибор, 1 = плата. Get: arg = ключ файла. Put: arg = размер записи, которую пришлёт ПК.
+// Files: строки «номер.png=размер», новые первыми, в конце free=килобайт. Delete: arg = ключ файла, в ответе deleted=1 или error=.
 enum class Kind : uint32_t { Text = 1, Samples = 4, Bytes, End, Need, Picture, Columns };   // 2 и 3 были у несжатых снимков
 // Need: прибор просит байты [x, x + w). ПК кладёт их в data и обнуляет full.
 // Picture: снимок. Каждый обмен с ПК по Wi-Fi ждёт сеть, поэтому куски отдаются только полными, а картинка

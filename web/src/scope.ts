@@ -9,8 +9,8 @@ const kTicks = 8, kCmd = 12, kArg = 16, kKeyMask = 20, kKeyMs = 24, kStage = 28,
 const kHead = (kData - kFull) / 4, kDataWords = 640 / 4;
 const kRunning = 8;                                          // board::Stage: запуск закончен
 const kTicksPerMs = 120_000 / 4096;
-const Cmd = { Info: 1, Shot: 2, Curve: 8 } as const;
-const Kind = { Text: 1, OldPixels: 2, OldFill: 3, Picture: 8, Columns: 9 } as const;
+const Cmd = { Info: 1, Shot: 2, Files: 5, Get: 6, Curve: 8, Delete: 9 } as const;
+const Kind = { Text: 1, OldPixels: 2, OldFill: 3, Bytes: 5, Picture: 8, Columns: 9 } as const;
 
 export const kWidth = 320, kHeight = 240;
 export const kKeys = ['acdc', 'up', 'menu', 'run', 'left', 'ok', 'right', 'auto', 'probe', 'down', 'trig', 'half'] as const;
@@ -18,9 +18,12 @@ export type Key = typeof kKeys[number];
 
 const sleep = (ms: number) => new Promise<void>(ok => setTimeout(ok, ms));
 
-class BadShot extends Error {}
+class BadShot extends Error {}                                // пришло не всё, стоит спросить ещё раз
 
-function join(parts: Uint8Array[]): Uint8Array {
+export type StoredFile = { number: number; ext: 'png' | 'gz'; size: number };
+const fileKey = (f: StoredFile) => f.number << 2 | (f.ext === 'png' ? 1 : 2);   // fileKey и FileKind в src/core/files.hpp
+
+function join(parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
   const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
   parts.reduce((at, p) => { all.set(p, at); return at + p.length; }, 0);
   return all;
@@ -55,6 +58,7 @@ export class Scope {
   readonly keys: Keys;
   private readonly dap: Dap;
   private readonly box: number;
+  private last: Promise<unknown> = Promise.resolve();        // команды прибору идут по одной, вместе с повторами после сбоя
   private curveParts = 4;                                    // кусков в прошлом ответе curve()
 
   private constructor(dap: Dap, box: number) {
@@ -126,57 +130,95 @@ export class Scope {
   }
 
   /** Куски ответа. expect: сколько их будет, если известно. */
-  private async ask(cmd: number, expect?: number): Promise<{ kind: number; y: number; data: Uint8Array }[]> {
+  private async ask(cmd: number, expect?: number, arg = 0): Promise<{ kind: number; x: number; y: number; data: Uint8Array }[]> {
     const taken: Op = { write: this.box + kFull, values: [0] };
-    const parts = await this.dap.stream([taken, { write: this.box + kArg, values: [0] }, { write: this.box + kCmd, values: [cmd] }],
+    const parts = await this.dap.stream([taken, { write: this.box + kArg, values: [arg] }, { write: this.box + kCmd, values: [cmd] }],
                                         this.box + kFull, kHead - 1 + kDataWords, expect);
-    return parts.map(m => ({ kind: m[0], y: m[2], data: new Uint8Array(m.buffer, (kHead - 1) * 4, Math.min(m[5], kDataWords * 4)) }));
+    return parts.map(m => ({ kind: m[0], x: m[1], y: m[2], data: new Uint8Array(m.buffer, (kHead - 1) * 4, Math.min(m[5], kDataWords * 4)) }));
   }
 
-  async info(): Promise<Map<string, string>> {
-    let text = '';
-    for (const { kind, data } of await this.ask(Cmd.Info, 1)) if (kind === Kind.Text) text += new TextDecoder().decode(data);
-    return new Map(text.trim().split('\n').map(line => line.split('=', 2) as [string, string]));
+  /** Одна команда целиком. После сбоя связи повторяем её до трёх раз: work знает, какая это попытка. */
+  private command<T>(work: (attempt: number) => Promise<T>): Promise<T> {
+    const result = this.last.then(async () => {
+      for (let attempt = 0; ; attempt++) {
+        try { return await work(attempt); } catch (e) {
+          if (attempt === 2 || !(e instanceof TransferError || e instanceof BadShot)) throw e;
+          await this.drain();
+        }
+      }
+    });
+    this.last = result.catch(() => {});
+    return result;
+  }
+
+  private async words(cmd: number, expect?: number, arg = 0): Promise<Map<string, string>> {
+    const parts = await this.ask(cmd, expect, arg), text = new TextDecoder().decode(join(parts.filter(p => p.kind === Kind.Text).map(p => p.data)));
+    return new Map(text.split('\n').filter(Boolean).map(line => line.split('=', 2) as [string, string]));
+  }
+
+  info() { return this.command(() => this.words(Cmd.Info, 1)); }
+
+  /** Файлы на приборе, новые первыми. free: свободно килобайт, старая прошивка этого не говорит. */
+  files(): Promise<{ list: StoredFile[]; free: number | null }> {
+    return this.command(async () => {
+      const list: StoredFile[] = [];
+      let free: number | null = null;
+      for (const [name, value] of await this.words(Cmd.Files)) {
+        const m = /^(\d+)\.(png|gz)$/.exec(name);
+        if (m) list.push({ number: +m[1], ext: m[2] as StoredFile['ext'], size: +value });
+        else if (name === 'free') free = +value;
+      }
+      return { list, free };
+    });
+  }
+
+  file(f: StoredFile): Promise<Uint8Array<ArrayBuffer>> {
+    return this.command(async () => {
+      const parts = (await this.ask(Cmd.Get, undefined, fileKey(f))).filter(p => p.kind === Kind.Bytes);
+      if (!parts.length) throw new Error(`Файла ${f.number}.${f.ext} на приборе уже нет, или он повреждён`);
+      const all = join(parts.map(p => p.data));
+      let at = 0;
+      for (const p of parts) { if (p.x !== at) throw new BadShot('Потерян кусок файла'); at += p.data.length; }
+      if (at !== parts[0].y) throw new BadShot('Файл пришёл не целиком');
+      return all;
+    });
+  }
+
+  remove(f: StoredFile): Promise<void> {
+    return this.command(async attempt => {
+      const reply = await this.words(Cmd.Delete, 1, fileKey(f)), why = reply.get('error');
+      if (reply.has('deleted') || why === 'missing' && attempt) return;   // удалила прошлая попытка, ответ потерялся
+      throw new Error(why === 'roll' ? 'Идёт лента, удаление её порвало бы. Сначала нажмите RUN/STOP'
+        : why === 'missing' ? `Файла ${f.number}.${f.ext} на приборе уже нет`
+        : why ? `Файл ${f.number}.${f.ext} не удалён: сбой флеш` : 'Прошивка в приборе старая: удалять файлы отсюда не умеет');
+    });
   }
 
   /** Экран прибора: 320×240 точек RGB565 по строкам. */
-  async shot(): Promise<Uint16Array> {
-    for (let left = 2; ; left--) {
-      try {
-        const parts: Uint8Array[] = [];
-        for (const { kind, data } of await this.ask(Cmd.Shot)) {
-          if (kind === Kind.OldPixels || kind === Kind.OldFill) throw new Error('Прошивка в приборе старая и отдаёт снимки несжатыми: прошейте свежую');
-          if (kind === Kind.Picture) parts.push(data);
-        }
-        return unpack(join(parts));
-      } catch (e) {
-        if (!left || !(e instanceof TransferError || e instanceof BadShot)) throw e;
-        await this.drain();
-      }
-    }
+  shot(): Promise<Uint16Array> {
+    return this.command(async () => {
+      const parts = await this.ask(Cmd.Shot);
+      if (parts.some(p => p.kind === Kind.OldPixels || p.kind === Kind.OldFill)) throw new Error('Прошивка в приборе старая и отдаёт снимки несжатыми: прошейте свежую');
+      return unpack(join(parts.filter(p => p.kind === Kind.Picture).map(p => p.data)));
+    });
   }
 
   /**
    * Из чего сейчас состоит экран: захват при этом не останавливается. 'shot' = открыто меню или картинка, нужен снимок,
    * 'old' = прошивка так не умеет.
    */
-  async curve(): Promise<Frame | 'shot' | 'old'> {
-    for (let left = 2; ; left--) {
-      try {
-        const parts = await this.ask(Cmd.Curve, this.curveParts);
-        this.curveParts = parts.length;
-        const text = join(parts.filter(p => p.kind === Kind.Text).map(p => p.data));
-        if (!text.length) return 'old';
-        const columns = (y: number) => new Uint16Array(join(parts.filter(p => p.kind === Kind.Columns && p.y === y).map(p => p.data)).buffer);
-        const beam = columns(0), ref = columns(1), frame = parse(text, beam, ref.length ? ref : null);
-        if (frame.fields.get('drawn') === '0') return 'shot';
-        if (beam.length !== kColumns * 2 || ref.length && ref.length !== beam.length || !frame.fields.has('end')) throw new BadShot('Кривая пришла не целиком');
-        return frame;
-      } catch (e) {
-        if (!left || !(e instanceof TransferError || e instanceof BadShot)) throw e;
-        await this.drain();
-      }
-    }
+  curve(): Promise<Frame | 'shot' | 'old'> {
+    return this.command(async () => {
+      const parts = await this.ask(Cmd.Curve, this.curveParts);
+      this.curveParts = parts.length;
+      const text = join(parts.filter(p => p.kind === Kind.Text).map(p => p.data));
+      if (!text.length) return 'old';
+      const columns = (y: number) => new Uint16Array(join(parts.filter(p => p.kind === Kind.Columns && p.y === y).map(p => p.data)).buffer);
+      const beam = columns(0), ref = columns(1), frame = parse(text, beam, ref.length ? ref : null);
+      if (frame.fields.get('drawn') === '0') return 'shot';
+      if (beam.length !== kColumns * 2 || ref.length && ref.length !== beam.length || !frame.fields.has('end')) throw new BadShot('Кривая пришла не целиком');
+      return frame;
+    });
   }
 }
 

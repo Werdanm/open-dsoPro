@@ -34,6 +34,7 @@ extern Acquisition* feed;                   // этот захват идёт, �
 int list(uint32_t from, bool down, FileInfo* out, int n);
 uint32_t nextNumber();                      // для нового файла; 0 = номера кончились
 uint32_t freeSectors();
+inline uint32_t freeKb() { return freeSectors() * (kData / 1000); }
 bool erase(uint32_t key);
 }  // namespace files
 
