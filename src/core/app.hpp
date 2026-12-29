@@ -164,6 +164,7 @@ private:
     bool padLent() const { return heldKey_ && heldShown_; }
     void lendPad();                         // крестовина переходит к зажатой кнопке
     void releaseHeld();
+    void letGo();                           // кнопку отпустили: сделать, что она должна
     void hint(Pop p);                       // плашка до отпускания или другой кнопки
     void cancelAuto();                      // прервать AUTO или подстройку нуля
     void forgetKeys();                      // нажатое до этой минуты не считается
@@ -340,6 +341,7 @@ private:
     uint64_t shotAt_ = 0;                   // когда попросили снимок, 0 = не просили
     bool cpu20_ = false;
     Topic topic_ = Topic::Trace;
+    uint16_t goneAt_ = 0;                   // с какой миллисекунды (младшие биты) разомкнут контакт зажатой кнопки, 0 = замкнут
     uint32_t livePeriod_ = 0;
     Measurement quick_;                     // короткий быстрый захват перед медленным; valid: сигнал для него слишком быстрый
     bool borrowed_ = false;                 // частота и заполнение на экране из quick_, а не из записи

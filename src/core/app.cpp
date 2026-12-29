@@ -29,6 +29,9 @@ constexpr uint32_t kCalmPeriod = 12;                      // 10 млн/с
 constexpr bool hasLong(Key k) { return k == KeyOk; }
 constexpr bool lendsPad(Key k) { return k == KeyTrig || k == KeyHalf || k == KeyAuto || k == KeyProbe || k == KeyMenu; }   // пока зажата, у стрелок другая работа
 constexpr int kLongMs = 600, kLongTrigMs = 800;
+// Палец, занятый стрелкой, нажимает слабее, и контакт на миг размыкается. Отпусканием считаем только долгий разрыв.
+// Короткое нажатие этого не ждёт: иначе частые нажатия подряд сливались бы в одно.
+constexpr int kGoneMs = 100;
 constexpr int kLendMs = 200;                              // короткое нажатие подсветку не трогает
 template <class T> T step(T v, int dir, int count) { return T((int(v) + (dir < 0 ? count - 1 : 1)) % count); }
 constexpr int nextCell(int v, int dir, int cell) {        // ближайшая линия сетки в ту сторону
@@ -1203,6 +1206,14 @@ void App::releaseHeld() {
     dirty_ |= PTime | PVolt | PMemory | PTrigger;
     fieldDirty_ = true;
 }
+void App::letGo() {
+    const Key k = Key(heldKey_);
+    const bool used = heldUsed_, held = heldLong_;
+    releaseHeld();
+    if (used) padStale_ = true;
+    else if (held) longPress(k);
+    else press(k);
+}
 void App::forgetKeys() {
     keys_ = hal::keys();
     longDone_ = padStale_ = true;
@@ -1220,6 +1231,21 @@ void App::pollKeys() {
         for (const uint64_t from = hal::now(); hal::now() - from < 100 * hal::kCyclesPerUs;) {}
         if (hal::keys() != stable) stable = keys_;
     }
+    if (const uint16_t bit = heldKey_ ? uint16_t(1u << (heldKey_ - 1)) : 0; stable & bit) {
+        goneAt_ = 0;
+    } else if (bit) {
+        constexpr uint16_t kPad = 1u << (KeyUp - 1) | 1u << (KeyDown - 1) | 1u << (KeyLeft - 1) | 1u << (KeyRight - 1);
+        const bool other = stable & ~keys_ & ~kPad;       // нажали другую кнопку: эту точно отпустили, ждать нечего
+        const uint16_t ms = uint16_t(t / kMs) | 1;
+        const bool tap = !goneAt_ && !heldUsed_ && uint32_t(t) - heldAt_ <= kLendMs * kMs;
+        if (!goneAt_) goneAt_ = ms;
+        if (other || tap || uint16_t(ms - goneAt_) >= kGoneMs) {
+            keys_ &= uint16_t(~bit);
+            letGo();
+        } else {
+            stable |= bit;
+        }
+    }
     const uint16_t fresh = stable & ~keys_, gone = keys_ & ~stable;
     keys_ = stable;
     // Сначала они: стрелку могли нажать в тот же опрос, и она уже должна знать, что крутить.
@@ -1227,6 +1253,7 @@ void App::pollKeys() {
         if (!heldKey_ && (fresh >> (k - 1) & 1)) {        // вторая при зажатой первой не считается
             heldKey_ = k;
             heldAt_ = uint32_t(t);
+            goneAt_ = 0;
             heldShown_ = heldUsed_ = heldLong_ = false;
         }
     for (int i = 0; i < 12; ++i) {
@@ -1247,14 +1274,7 @@ void App::pollKeys() {
             }
         }
         if (lendsPad(k)) {
-            if (k != heldKey_) continue;
-            if (gone >> i & 1) {
-                const bool used = heldUsed_, held = heldLong_;
-                releaseHeld();
-                if (used) padStale_ = true;
-                else if (held) longPress(k);
-                else press(k);
-            } else {
+            if (k == heldKey_ && !goneAt_) {
                 if (lend && settled && !heldShown_) {
                     lendPad();
                     if (!heldUsed_) hint(Pop::Lend);

@@ -124,7 +124,7 @@ int headless(const std::string& keys, const std::string& shot) {
         if (!code) { std::fprintf(stderr, "unknown key: %s\n", k.c_str()); return 2; }
         if (with) { setKey(with, true); runMs(40); }
         while (times-- > 0) { setKey(code, true); runMs(hold ? 900 : 40); setKey(code, false); runMs(40); }
-        if (with) { setKey(with, false); runMs(40); }
+        if (with) { setKey(with, false); runMs(150); }
     }
     runMs(700);
     for (int i = 0; i < 200'000 && app.drawing(); ++i) app.tick();   // снимок целого кадра

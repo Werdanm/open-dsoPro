@@ -296,7 +296,7 @@ class Scope:
         for _ in range(times):
             ms = 950 if long else 80            # меню TRIG открывается после 800 мс
             self.set('keyMask', 1 << KEYS.index(name), ms)      # keyMs идёт следом за keyMask
-            self.wait(ms + 80)
+            self.wait(ms + (200 if long else 80))       # отпускание после удержания засчитывается через 100 мс
 
     def ask(self, cmd, arg=0):
         """Куски ответа по одному: (kind, x, y, w, h, данные)."""

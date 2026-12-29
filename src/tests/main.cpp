@@ -663,7 +663,7 @@ static void keysShortLongRepeat() {
     App& app = freshApp("sine");
     auto hold = [&](Key k, double ms) {
         sim::keysDown = uint16_t(1u << (k - 1)); runFor(app, ms);
-        sim::keysDown = 0; runFor(app, 40);
+        sim::keysDown = 0; runFor(app, ms > 200 ? 150 : 40);   // после удержания отпускание засчитывается не сразу
     };
     hold(KeyTrig, 50);
     CHECK(app.mode() == TrigMode::Normal && !app.menu().open());
@@ -716,11 +716,11 @@ static void heldKeyLendsThePad() {
     CHECK(app.scene().groundY < ground - 10 && zeroLit());
     keys(bit(KeyUp), 1000);                                // 50% отпустили раньше стрелки: чувствительность не прыгает
     CHECK(app.range() == range && !zeroLit());
-    keys(0, 50);
+    keys(0, 150);
     keys(half | bit(KeyLeft), 50); keys(half, 50); keys(0, 200);
     CHECK(app.trigX() < x && app.scene().groundY < ground && app.levelUv() > level);
     CHECK(app.timebase() == tb && app.range() == range);
-    keys(bit(KeyUp), 50); keys(0, 50);
+    keys(bit(KeyUp), 50); keys(0, 150);
     CHECK(app.range() == range + 1);                       // без зажатой кнопки всё по-старому
 
     keys(half, 2500);                                      // дольше, чем живёт обычное окно
@@ -752,10 +752,10 @@ static void heldKeyLendsThePad() {
 
     keys(half, 300); keys(half | trig, 100); keys(half, 100);   // вторая кнопка не считается
     CHECK(app.mode() == TrigMode::Auto);
-    keys(0, 100);
-    keys(bit(KeyMenu), 50); keys(0, 50);
+    keys(0, 150);
+    keys(bit(KeyMenu), 50); keys(0, 150);
     const int row = app.menu().row;
-    keys(trig, 50); keys(trig | bit(KeyDown), 50); keys(0, 50);     // в меню стрелки остаются за ним
+    keys(trig, 50); keys(trig | bit(KeyDown), 50); keys(0, 150);     // в меню стрелки остаются за ним
     CHECK(app.menu().open() && app.menu().row == row + 1);
     CHECK(app.mode() == TrigMode::Auto);                   // и TRIG после них ничего не делает
 }
@@ -775,13 +775,13 @@ static void otherKeyCancelsHeld() {
         CHECK(app.popup() && app.popup()->small);
         keys(bit(held) | bit(KeyOk), 900);                 // OK только отменяет, и долгого у него тут нет
         CHECK(!app.popup());
-        keys(bit(held), 50); keys(0, 100);
+        keys(bit(held), 50); keys(0, 150);
         CHECK(app.focus() == Focus::Position && app.scene().groundY == ground && app.mode() == TrigMode::Auto && app.x10() == x10);
         CHECK(!app.menu().open() && app.running());
     }
-    keys(bit(KeyHalf), 1000); keys(bit(KeyHalf) | bit(KeyCoupling), 50); keys(0, 100);
+    keys(bit(KeyHalf), 1000); keys(bit(KeyHalf) | bit(KeyCoupling), 50); keys(0, 150);
     CHECK(app.scene().groundY == ground);
-    keys(bit(KeyTrig), 50); keys(bit(KeyTrig) | bit(KeyCoupling), 50); keys(bit(KeyCoupling), 50); keys(0, 100);
+    keys(bit(KeyTrig), 50); keys(bit(KeyTrig) | bit(KeyCoupling), 50); keys(bit(KeyCoupling), 50); keys(0, 150);
     CHECK(app.mode() == TrigMode::Normal);                 // быстро и внахлёст: сработали обе
     app.press(KeyTrig); app.press(KeyTrig);
     CHECK(app.mode() == TrigMode::Auto);
@@ -789,7 +789,7 @@ static void otherKeyCancelsHeld() {
     for (int stopped = 0; stopped < 2; ++stopped) {
         sim::setSignal([](double) { return 0.0; });
         if (stopped) { app.press(KeyTrig); app.press(KeyTrig); runFor(app, 300); app.press(KeyRun); runFor(app, 700); CHECK(!app.running()); }
-        keys(bit(KeyTrig), 300); keys(bit(KeyTrig) | bit(KeyRun), 50); keys(bit(KeyTrig), 1000); keys(0, 100);
+        keys(bit(KeyTrig), 300); keys(bit(KeyTrig) | bit(KeyRun), 50); keys(bit(KeyTrig), 1000); keys(0, 150);
         CHECK(app.mode() == TrigMode::Single && app.running() && !app.menu().open());
     }
     app.press(KeyTrig);
@@ -799,10 +799,10 @@ static void otherKeyCancelsHeld() {
     app.press(KeyOk); app.press(KeyOk);
     for (int i = 0; i < 25; ++i) app.press(KeyRight);
     CHECK(app.timebase() > kSlowestTriggered);
-    keys(bit(KeyTrig), 50); keys(0, 50);
+    keys(bit(KeyTrig), 50); keys(0, 150);
     keys(bit(KeyTrig), 1000);
     CHECK(app.popup() && app.popup()->small);
-    keys(0, 100);
+    keys(0, 150);
     CHECK(app.menu().open());
 }
 // С зажатой MENU стрелки уточняют то, что меняли последним.
@@ -824,7 +824,7 @@ static void menuKeyRefinesTheLast() {
             sim::keysDown = uint16_t(bit(with) | bit(k)); runFor(app, ms);
             CHECK(app.message() || (fits() && app.popup()->small == !large));
             sim::keysDown = bit(with); runFor(app, 50);
-            sim::keysDown = 0; runFor(app, 50);
+            sim::keysDown = 0; runFor(app, 150);
             CHECK(!app.menu().open());
         };
         const auto titled = [&](MenuItem i) { return app.popup() && !std::strcmp(app.popup()->caption, Menu::label(i)); };
@@ -905,9 +905,9 @@ static void menuKeyRefinesTheLast() {
         for (double ms : {50.0, 400.0, 2000.0}) {
             sim::keysDown = bit(KeyMenu); runFor(app, ms);
             CHECK(!app.menu().open());
-            sim::keysDown = 0; runFor(app, 50);
+            sim::keysDown = 0; runFor(app, 150);
             CHECK(app.menu().page == MenuPage::Root && !app.popup());
-            sim::keysDown = bit(KeyMenu); runFor(app, ms); sim::keysDown = 0; runFor(app, 50);
+            sim::keysDown = bit(KeyMenu); runFor(app, ms); sim::keysDown = 0; runFor(app, 150);
             CHECK(!app.menu().open());
         }
         // Этим путём самопроверку открывает scope.py phase.
@@ -917,6 +917,54 @@ static void menuKeyRefinesTheLast() {
         CHECK(app.menu().item(app.menu().row) == MenuItem::SelfTest);
     }
 }
+// Контакт зажатой кнопки ненадолго размыкается: это не отпускание.
+static void heldKeySurvivesBounce() {
+    const auto bit = [](Key k) { return uint16_t(1u << (k - 1)); };
+    App& app = freshApp("sine", true, 12);
+    const auto keys = [&](int mask, double ms) { sim::keysDown = uint16_t(mask); runFor(app, ms); };
+    runFor(app, 300);
+    const int menu = bit(KeyMenu), trig = bit(KeyTrig), tb = app.timebase();
+    for (double gap : {12.0, 40.0, 80.0}) {
+        keys(menu, 400);
+        for (int i = 0; i < 5; ++i) { keys(0, gap); CHECK(!app.menu().open()); keys(menu, 30); }
+        const Curve was = app.settings().curve;
+        keys(menu | bit(KeyUp), 40);
+        keys(bit(KeyUp), gap);                             // контакт пропал как раз под стрелкой
+        keys(menu | bit(KeyUp), 40); keys(menu, 60);
+        CHECK(app.settings().curve != was && app.timebase() == tb && !app.menu().open());
+        keys(0, gap); keys(menu | bit(KeyUp), 50); keys(menu, 50);   // и перед ней
+        CHECK(app.settings().curve != was && app.timebase() == tb);
+        keys(0, 200);
+        CHECK(!app.menu().open());                         // стрелка была: отпускание ничего не делает
+    }
+    keys(menu, 400); keys(0, 60);
+    CHECK(!app.menu().open());
+    keys(0, 90);
+    CHECK(app.menu().open());                              // настоящее отпускание
+    keys(menu, 50); keys(0, 60);
+    CHECK(!app.menu().open());                             // короткое срабатывает быстрее
+    keys(menu, 50); keys(menu | bit(KeyUp), 40); keys(bit(KeyUp), 40); keys(menu | bit(KeyUp), 40); keys(menu, 20); keys(0, 150);
+    CHECK(!app.menu().open() && app.timebase() == tb);     // быстро со стрелкой: она уже была, ждём и тут
+    keys(trig, 50); keys(0, 60);
+    CHECK(app.mode() == TrigMode::Normal);
+    keys(trig, 60); keys(0, 60);
+    CHECK(app.mode() == TrigMode::Single);
+    // Другая кнопка сразу после отпускания или в тот же миг не пропадает и не принимается за сочетание.
+    for (double gap : {0.0, 20.0}) {
+        keys(trig, 60);
+        if (gap > 0) keys(0, gap);
+        keys(menu, 60); keys(0, 60);
+        CHECK(app.menu().open());
+        app.press(KeyMenu);
+        CHECK(!app.menu().open());
+    }
+    CHECK(app.mode() == TrigMode::Normal);
+    while (app.mode() != TrigMode::Auto) app.press(KeyTrig);
+    keys(trig, 300); keys(trig | bit(KeyUp), 50); keys(trig, 50); keys(0, 20);
+    const bool running = app.running();
+    keys(bit(KeyRun), 50); keys(0, 100);
+    CHECK(app.running() != running && app.mode() == TrigMode::Auto);
+}
 // X1/X10 со стрелкой вверх запоминает опорную кривую заново, вниз убирает.
 static void probeKeyTakesReference() {
     const auto bit = [](Key k) { return uint16_t(1u << (k - 1)); };
@@ -924,7 +972,7 @@ static void probeKeyTakesReference() {
     const auto chord = [&](Key k) {
         sim::keysDown = bit(KeyProbe); runFor(app, 50);
         sim::keysDown = uint16_t(bit(KeyProbe) | bit(k)); runFor(app, 700);
-        sim::keysDown = 0; runFor(app, 50);
+        sim::keysDown = 0; runFor(app, 150);
         CHECK(!app.x10() && !app.menu().open());
     };
     const auto on = [&] { return app.reference().on; };
@@ -953,11 +1001,11 @@ static void probeKeyTakesReference() {
     CHECK(on() && app.timebase() == tb + 1 && app.settings().acquire == Acquire::Auto);
     chord(KeyDown);
     CHECK(!on());
-    sim::keysDown = bit(KeyProbe); runFor(app, 50); sim::keysDown = 0; runFor(app, 50);
+    sim::keysDown = bit(KeyProbe); runFor(app, 50); sim::keysDown = 0; runFor(app, 150);
     CHECK(app.x10());
     sim::keysDown = bit(KeyProbe); runFor(app, 1000);
     CHECK(app.popup() && app.popup()->small && !app.menu().open());
-    sim::keysDown = 0; runFor(app, 100);
+    sim::keysDown = 0; runFor(app, 150);
     CHECK(app.menu().page == MenuPage::Save);
 }
 // Прерванное AUTO возвращает всё, как было, и только потом срабатывает сама кнопка.
@@ -988,7 +1036,7 @@ static void heldKeyFineTunes() {
         sim::keysDown = bit(with); runFor(app, 50);
         sim::keysDown = uint16_t(bit(with) | bit(k)); runFor(app, ms);
         sim::keysDown = bit(with); runFor(app, 50);
-        sim::keysDown = 0; runFor(app, 50);
+        sim::keysDown = 0; runFor(app, 150);
     };
     const Settings& set = app.settings();
     runFor(app, 300);
@@ -1084,7 +1132,7 @@ static void heldKeyFineTunes() {
             runFor(app, 600);
             CHECK(app.popup() && app.popup()->small && fits());
             sim::keysDown = uint16_t(bit(k) | bit(KeyOk)); runFor(app, 50);
-            sim::keysDown = 0; runFor(app, 50);
+            sim::keysDown = 0; runFor(app, 150);
         }
         setItem(app, MenuPage::System, MenuItem::Language, 1);
     }
@@ -6364,7 +6412,7 @@ int main(int argc, char** argv) {
         {"hdReducesNoise", hdReducesNoise}, {"triggerPointInAllStores", triggerPointInAllStores},
         {"dwellBrightness", dwellBrightness}, {"phosphorKeepsRareEvents", phosphorKeepsRareEvents},
         {"untriggeredDoesNotSmear", untriggeredDoesNotSmear}, {"lostPcDoesNotHang", lostPcDoesNotHang},
-        {"heldKeyLendsThePad", heldKeyLendsThePad}, {"heldKeyFineTunes", heldKeyFineTunes}, {"otherKeyCancelsHeld", otherKeyCancelsHeld}, {"menuKeyRefinesTheLast", menuKeyRefinesTheLast}, {"probeKeyTakesReference", probeKeyTakesReference}, {"cancelledAutoRestores", cancelledAutoRestores}, {"autoKeepsTheOffset", autoKeepsTheOffset},
+        {"heldKeyLendsThePad", heldKeyLendsThePad}, {"heldKeyFineTunes", heldKeyFineTunes}, {"otherKeyCancelsHeld", otherKeyCancelsHeld}, {"menuKeyRefinesTheLast", menuKeyRefinesTheLast}, {"heldKeySurvivesBounce", heldKeySurvivesBounce}, {"probeKeyTakesReference", probeKeyTakesReference}, {"cancelledAutoRestores", cancelledAutoRestores}, {"autoKeepsTheOffset", autoKeepsTheOffset},
         {"keysShortLongRepeat", keysShortLongRepeat}, {"stoppedRecordCanBeBrowsed", stoppedRecordCanBeBrowsed},
         {"shortPressIsNeverMissed", shortPressIsNeverMissed},
         {"stopNeverHangs", stopNeverHangs}, {"singleKeepsTheEvent", singleKeepsTheEvent},

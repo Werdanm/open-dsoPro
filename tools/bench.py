@@ -117,7 +117,7 @@ class Bench:
                 self.hold(name, 5000)                                # с запасом: симулятор за время ожидания уходит вперёд
                 self.scope.wait(first)
             self.hold(name, 80, key)
-            self.scope.wait(160)
+            self.scope.wait(300 if first else 160)                   # после удержания отпускание засчитывается через 100 мс
 
     def menu(self, page, *changes):
         """changes: (строка раздела, кнопки). Меню всегда открывается с первой строки."""
