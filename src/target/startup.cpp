@@ -3,6 +3,7 @@
 
 #include "core/hal.hpp"
 #include "core/remote.hpp"
+#include "core/version.hpp"
 #include "target/board.hpp"
 #include "target/regs.hpp"
 
@@ -10,7 +11,7 @@ namespace { constexpr uint32_t kPaint = 0xA5C3A5C3; }
 
 extern "C" {
 extern volatile remote::Box remoteBox;
-extern uint32_t _estack, _sidata, _sdata, _edata, _sbss, _ebss;
+extern uint32_t _estack, _sidata, _sdata, _edata, _sbss, _ebss, _image_end;
 extern void (*__init_array_start[])();
 extern void (*__init_array_end[])();
 int main();
@@ -93,3 +94,10 @@ constexpr Vectors makeVectors() {
     return v;
 }
 extern "C" __attribute__((section(".isr_vector"), used)) constinit const Vectors vectors = makeVectors();
+
+// Паспорт прошивки сразу после векторов. По нему страница в браузере узнаёт версию и целый ли файл: web/src/flash.ts.
+struct ImageInfo { char magic[8]; const void* end; char version[8]; };
+static_assert(sizeof(ImageInfo) == 20 && sizeof dso::kVersion == 8);
+extern "C" __attribute__((section(".image_info"), used)) constinit const ImageInfo imageInfo = {
+    {'d', 'o', 'p', 'o', 'i', 'm', 'a', 'g'}, &_image_end,
+    {dso::kVersion[0], dso::kVersion[1], dso::kVersion[2], dso::kVersion[3], dso::kVersion[4], dso::kVersion[5], dso::kVersion[6], dso::kVersion[7]}};

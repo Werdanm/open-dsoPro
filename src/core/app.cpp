@@ -1,4 +1,5 @@
 #include "core/app.hpp"
+#include "core/version.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -1532,7 +1533,7 @@ void App::menuValue(MenuItem item, char* out) const {
         case I::Language: put(out, tr("English", "Русский"_ru)); break;
         case I::Zero: case I::Defaults: case I::SelfTest: case I::OpenFile: case I::DeleteFile: put(out, "\x06"); break;
         case I::SaveRaw: case I::SaveBoth: if (!running_ && !haveRecord()) put(out, tr("no record", "нет записи"_ru)); break;
-        case I::Version: put(out, "0.2"); break;
+        case I::Version: put(out, kVersion); break;
         default: break;
     }
 }

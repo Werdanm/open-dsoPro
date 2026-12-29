@@ -2,10 +2,11 @@
 // (стандартный набор команд отладчика), ответ приходит таким же кадром. Дальше ESP32 говорит с процессором по SWD.
 // Каждый обмен ждёт сеть, поэтому обращения к памяти собираются в один кадр.
 
-export type Op = { write: number; values: number[] } | { read: number; count: number };
+// halves: слово пишется двумя половинами по 16 бит, иначе внутренняя flash не принимает.
+export type Op = { write: number; values: number[]; halves?: boolean } | { read: number; count: number };
 
 const TAR = 0x05, DRW_WRITE = 0x0D, DRW_READ = 0x0F;        // регистры доступа к памяти: адрес, запись, чтение
-const CSW = 0x01, kStay = 0x2300_0002, kGrow = 0x2300_0012;  // слова по 32 бита; адрес стоит на месте или растёт сам
+const CSW = 0x01, kStay = 0x2300_0002, kGrow = 0x2300_0012, kHalves = 0x2300_0021;  // слова по 32 бита; адрес стоит на месте или растёт сам
 const kMatchMask = 0x20, kMatchDrw = 0x1F, kMismatch = 0x10; // ESP32 сама перечитывает слово, пока оно не станет нужным
 const kMatchTries = 100;                                     // несколько миллисекунд
 const kBuffer = 1400, kFrame = 11;                           // отправленное вперёд должно влезть в буфер DAP, 1500 байт; 11 на заголовки
@@ -127,6 +128,8 @@ export class Dap {
     const bytes: number[] = [], ends: number[] = [];
     let transfers = 0, reads = 0;
     for (const op of ops) {
+      const halves = 'write' in op && op.halves;
+      if (halves) { bytes.push(CSW, ...u32(kHalves)); transfers++; }
       const at = 'read' in op ? op.read : op.write, count = 'read' in op ? op.count : op.values.length;
       for (let i = 0; i < count; i++) {
         const a = at + i * 4;
@@ -134,6 +137,7 @@ export class Dap {
         if ('read' in op) { bytes.push(DRW_READ); reads++; } else bytes.push(DRW_WRITE, ...u32(op.values[i]));
         transfers++;
       }
+      if (halves) { bytes.push(CSW, ...u32(kGrow)); transfers++; }
       ends.push(transfers);
     }
     if (transfers > 255 || reads > kMostWords) throw new Error('Слишком большой обмен');

@@ -5,6 +5,7 @@ import { gunzipSync } from 'node:zlib';
 import { niceStep } from '../src/plot.ts';
 import { parseRecording, seconds, toCsv, unpackRecording, volts } from '../src/raw.ts';
 import { Dap } from '../src/dap.ts';
+import { installed, parseImage, update } from '../src/flash.ts';
 import { type Key, Scope, unpack } from '../src/scope.ts';
 import { start, type Fake } from './dap-sim.ts';
 
@@ -149,6 +150,41 @@ test('файлы: список, скачивание, удаление', () => s
   assert.deepEqual(gunzipSync(await scope.file(list[0])).subarray(0, 4).toString(), 'DSOR');
 }));
 
+test('прошивка: запись, сбои связи, прерванное обновление, чужая прошивка', () => session(async (scope, dap, fake) => {
+  const { chip } = fake, old = firmwareFile(60_000, '0.3', 1), next = parseImage(firmwareFile(70_004, '0.4', 2));
+  const run = (image = next, ours = false, progress = (_: number) => {}) => update(dap, image, ours, progress);
+  chip.flash.set(old);
+  assert.equal((await installed(dap))?.version, '0.3');
+  await scope.stop();
+  await assert.rejects(scope.info(), /занят/);
+
+  let n = 0;
+  fake.fail = d => d[2] > 200 && ++n % 7 === 0 ? 150 : 0;    // связь рвётся посреди записи и чтения
+  const seen: number[] = [];
+  await run(next, true, share => seen.push(share));
+  fake.fail = null;
+  assert.ok(Buffer.from(chip.flash).subarray(0, 70_004).equals(next.data) && !chip.halted && chip.power);
+  assert.ok(chip.erased[0] === 0 && chip.erased.at(-1) === 0 && chip.erased.lastIndexOf(34) < chip.erased.lastIndexOf(0));
+  assert.ok(seen[0] === 0 && seen.at(-1) === 1 && seen.every((v, i) => !i || v >= seen[i - 1]));
+  assert.deepEqual(await installed(dap), { version: '0.4', id: next.id });
+
+  let left = 60;                                             // связь пропала совсем на середине
+  fake.fail = () => --left < 0 ? -1 : 0;
+  await assert.rejects(run(parseImage(old)), /ещё раз/);
+  fake.fail = null;
+  assert.ok(chip.flash.subarray(0, 2048).every(b => b === 0xFF), 'недописанная прошивка запустилась бы');
+  await dap.connect();
+  await run();                                               // прошивки уже нет, узнаём по пустому началу
+  assert.ok(Buffer.from(chip.flash).subarray(0, 70_004).equals(next.data) && chip.power);
+
+  chip.flash.fill(0x55);                                     // чужое не трогаем
+  chip.erased = [];
+  await assert.rejects(run(), /не open-dsoPro/);
+  chip.protect = true;
+  await assert.rejects(run(), /сток/);
+  assert.ok(!chip.erased.length && !chip.halted && chip.flash.every(b => b === 0x55));
+}));
+
 test('кривая переживает сбои SWD', () => session(async (scope, _dap, fake) => {
   await tap(scope, 'run');
   const good = await scope.curve();
@@ -239,4 +275,28 @@ test('запись сигнала: обычная, Peak, HD, таблица', as
   await assert.rejects(unpackRecording(new Uint8Array([1, 2, 3])), /не распаковывается/);
   assert.deepEqual([seconds(1.5e-3), seconds(-2e-7), seconds(0), volts(.25), volts(-12)], ['1,5 мс', '−200 нс', '0', '250 мВ', '−12 В']);
   assert.deepEqual([niceStep(10, 5), niceStep(7, 5), niceStep(.9, 1)].map(v => +v.toPrecision(3)), [2, 2, 1]);
+});
+
+/** Похоже на firmware.bin: векторы, паспорт, шум. */
+function firmwareFile(size: number, version: string, seed: number) {
+  const d = Buffer.alloc(size);
+  for (let i = 0; i < size; i++) d[i] = (seed = seed * 48271 % 2147483647) >> 8;
+  d.writeUInt32LE(0x2000_C000, 0);
+  d.writeUInt32LE(0x0800_0201, 4);
+  d.write('dopoimag', 0x130, 'latin1');
+  d.writeUInt32LE(0x0800_0000 + size, 0x138);
+  d.fill(0, 0x13C, 0x144).write(version, 0x13C, 'latin1');
+  return new Uint8Array(d);
+}
+
+test('файл прошивки: целый, обрезанный, чужой', () => {
+  const good = firmwareFile(5000, '0.3', 1);
+  assert.equal(parseImage(good).version, '0.3');
+  assert.throws(() => parseImage(good.subarray(0, 4000)), /не целый/);
+  assert.throws(() => parseImage(new Uint8Array(5000)), /не прошивка/);
+  const chars = new TextEncoder().encode('не прошивка');
+  assert.throws(() => parseImage(chars), /firmware.bin/);
+  const wrong = good.slice();
+  wrong[3] = 0x10;                                           // стек не в RAM
+  assert.throws(() => parseImage(wrong), /не прошивка/);
 });

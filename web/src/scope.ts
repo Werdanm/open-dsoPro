@@ -59,6 +59,7 @@ export class Scope {
   private readonly dap: Dap;
   private readonly box: number;
   private last: Promise<unknown> = Promise.resolve();        // команды прибору идут по одной, вместе с повторами после сбоя
+  private stopped = false;
   private curveParts = 4;                                    // кусков в прошлом ответе curve()
 
   private constructor(dap: Dap, box: number) {
@@ -140,6 +141,7 @@ export class Scope {
   /** Одна команда целиком. После сбоя связи повторяем её до трёх раз: work знает, какая это попытка. */
   private command<T>(work: (attempt: number) => Promise<T>): Promise<T> {
     const result = this.last.then(async () => {
+      if (this.stopped) throw new Error('Прибор занят обновлением прошивки');
       for (let attempt = 0; ; attempt++) {
         try { return await work(attempt); } catch (e) {
           if (attempt === 2 || !(e instanceof TransferError || e instanceof BadShot)) throw e;
@@ -149,6 +151,13 @@ export class Scope {
     });
     this.last = result.catch(() => {});
     return result;
+  }
+
+  /** Больше не давать прибору команд и дождаться конца начатой. */
+  async stop() {
+    this.stopped = true;
+    while (!this.keys.quiet) await sleep(10);
+    await this.last;
   }
 
   private async words(cmd: number, expect?: number, arg = 0): Promise<Map<string, string>> {

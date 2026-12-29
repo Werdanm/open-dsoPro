@@ -1,6 +1,7 @@
 // Страница: экран прибора и его кнопки.
 import { Dap } from './dap.ts';
 import { type Key, kHeight, kKeys, kWidth, Scope } from './scope.ts';
+import { type Image, installed, parseImage, update } from './flash.ts';
 import { FilePanel, save as saveFile } from './files.ts';
 import { Painter } from './screen.ts';
 
@@ -69,19 +70,25 @@ function drop(message: string, bad = false) {
   old?.dap.close();
 }
 
-async function open() {
+async function dial() {
+  const address = host.value.trim();
+  if (!/^[\w.-]+$/.test(address)) throw new Error('Это не имя и не IP-адрес');
+  const dap = await Dap.open(address);
+  try { await dap.connect(); } catch (e) { dap.close(); throw e; }
+  try { localStorage.setItem(kHostKey, address); } catch { /* хранилище запрещено: адрес просто не запомнится */ }
+  return dap;
+}
+
+/** ready: связь уже есть, прибор только что прошит. */
+async function open(ready?: Dap): Promise<boolean> {
   connect.disabled = true;
   say('Подключаюсь…');
-  let dap: Dap | undefined;
+  let dap = ready;
   try {
-    const address = host.value.trim();
-    if (!/^[\w.-]+$/.test(address)) throw new Error('Это не имя и не IP-адрес');
-    dap = await Dap.open(address);
-    await dap.connect();
+    dap ??= await dial();
     say('Ищу прошивку в памяти прибора…');
     const scope = await Scope.find(dap);
     if (!dap.isOpen) throw new Error('Соединение с ESP32 оборвалось');
-    try { localStorage.setItem(kHostKey, address); } catch { /* хранилище запрещено: адрес просто не запомнится */ }
     const mine = { dap, scope };
     scope.keys.onerror = e => { if (link === mine) drop(e.message, true); };
     dap.onclose = () => { if (link === mine) drop('Соединение с ESP32 оборвалось', true); };
@@ -89,9 +96,12 @@ async function open() {
     say('Подключено');
     wanted = true;
     void watch(mine);
+    if (tab === 'firmware') void showCurrent();
+    return true;
   } catch (e) {
     dap?.close();
     say((e as Error).message, true);
+    return false;
   } finally {
     connect.disabled = false;
   }
@@ -195,8 +205,92 @@ function openTab(next: typeof tab) {
     $(`page-${t}`).hidden = t !== tab;
   }
   files.setVisible(tab === 'files');
+  if (tab === 'firmware') void showCurrent();
 }
 for (const t of kTabs) $(`tab-${t}`).onclick = e => { openTab(t); (e.currentTarget as HTMLElement).blur(); };
+
+// ---------------------------------------------------------------- прошивка
+
+const updateButton = $<HTMLButtonElement>('update'), pick = $<HTMLButtonElement>('pick'), file = $<HTMLInputElement>('file');
+const progress = $<HTMLProgressElement>('progress'), flashStatus = $('flashStatus');
+let image: Image | null = null, flashing = false;
+const tell = (text: string, bad = false) => { flashStatus.textContent = text; flashStatus.classList.toggle('bad', bad); };
+const title = (b: { version: string; id: string }) => `${b.version}, сборка ${b.id}`;
+
+function choose(next: Image, from: string) {
+  image = next;
+  $('choice').textContent = `Будет записана версия ${title(next)}, ${from}.`;
+  updateButton.disabled = flashing;
+}
+
+async function showCurrent() {
+  const mine = link, current = $('current');
+  if (flashing) return;
+  if (!mine) { current.textContent = 'Чтобы узнать версию в приборе, подключитесь к нему.'; return; }
+  current.textContent = 'Читаю версию в приборе…';
+  try {
+    const build = await installed(mine.dap);
+    if (link === mine) current.textContent = build ? `В приборе версия ${title(build)}.${build.id === image?.id ? ' Это та же самая сборка.' : ''}` : 'В приборе версия старше 0.3, её номер страница узнать не может.';
+  } catch (e) { if (link === mine) current.textContent = (e as Error).message; }
+}
+
+async function flash(next: Image) {
+  if (flashing) return;
+  const old = link;
+  let charge = '';
+  updateButton.blur();
+  if (old) {
+    const battery = Number((await old.scope.info().catch(() => null))?.get('battery') ?? -1);
+    if (battery >= 0 && battery < 20) charge = ` Заряд всего ${battery} %, лучше сначала зарядить прибор.`;
+  }
+  if (!confirm(`Записать в прибор версию ${title(next)}?${charge} Не выключайте прибор, пока запись не закончится.`)) return;
+  flashing = true;
+  updateButton.disabled = pick.disabled = connect.disabled = host.disabled = true;
+  let dap: Dap | undefined;
+  try {
+    tell('Подключаюсь…');
+    if (old) {
+      releaseAll();
+      setLink(null);
+      dap = old.dap;
+      dap.onclose = null;
+      await old.scope.stop();
+    } else dap = await dial();
+    say('Идёт обновление прошивки');
+    progress.hidden = false;
+    const from = performance.now();
+    await update(dap, next, !!old, share => { progress.value = share; tell(share < 1 ? `Записываю и сверяю: ${Math.floor(share * 100)} %` : 'Записано, прибор запускается…'); });
+    const took = ((performance.now() - from) / 1000).toFixed(0);
+    tell(await open(dap) ? `Готово за ${took} с: записано, сверено, прибор запустился с версией ${title(next)}.` : 'Прошивка записана и сверена, но прибор не ответил. Выключите и включите его, затем подключитесь.', !link);
+  } catch (e) {
+    dap?.close();
+    tell((e as Error).message, true);
+    say('Не подключено');
+  } finally {
+    flashing = false;
+    progress.hidden = true;
+    updateButton.disabled = pick.disabled = connect.disabled = host.disabled = false;
+    void showCurrent();
+  }
+}
+
+updateButton.onclick = () => { if (image) void flash(image); };
+pick.onclick = () => { pick.blur(); file.click(); };
+file.onchange = async () => {
+  const chosen = file.files?.[0];
+  file.value = '';
+  if (!chosen) return;
+  try { choose(parseImage(new Uint8Array(await chosen.arrayBuffer())), `файл ${chosen.name}`); tell(''); } catch (e) { tell((e as Error).message, true); }
+  void showCurrent();
+};
+addEventListener('beforeunload', e => { if (flashing) e.preventDefault(); });
+
+// build.mjs кладёт в страницу собранную рядом прошивку: сжатую, в base64.
+const packed = document.getElementById('image')?.textContent;
+if (packed) void (async () => {
+  const gz = Uint8Array.from(atob(packed.trim()), c => c.charCodeAt(0));
+  choose(parseImage(new Uint8Array(await new Response(new Blob([gz]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer())), 'она вложена в эту страницу');
+})().catch(e => tell((e as Error).message, true));
 
 function setTheme(value: string) {
   theme.value = value;
@@ -216,6 +310,7 @@ addEventListener('pagehide', () => link?.dap.close());
 
 form.onsubmit = e => {
   e.preventDefault();
+  if (flashing) return;
   if (link) drop('Отключено'); else void open();
 };
 shot.onclick = () => { live.checked = false; wanted = asked = true; shot.blur(); };   // иначе кривая тут же закрыла бы его

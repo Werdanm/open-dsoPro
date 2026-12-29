@@ -7,7 +7,7 @@ MEMORY {
 _estack = ORIGIN(RAM) + LENGTH(RAM);
 _stack_size = 4K;
 SECTIONS {
-  .isr_vector : { KEEP(*(.isr_vector)) } > FLASH
+  .isr_vector : { KEEP(*(.isr_vector)) KEEP(*(.image_info)) } > FLASH
   .text : { *(.text*) *(.rodata*) KEEP(*(.init)) KEEP(*(.fini)) . = ALIGN(4); } > FLASH
   .ARM.exidx : { *(.ARM.exidx*) } > FLASH
   .init_array : {
@@ -18,6 +18,7 @@ SECTIONS {
   } > FLASH
   _sidata = LOADADDR(.data);
   .data : { . = ALIGN(4); _sdata = .; *(.data*) . = ALIGN(4); _edata = .; } > RAM AT > FLASH
+  _image_end = LOADADDR(.data) + SIZEOF(.data);
   .bss (NOLOAD) : { . = ALIGN(4); _sbss = .; *(.bss*) *(COMMON) . = ALIGN(4); _ebss = .; end = .; } > RAM
   ASSERT(_ebss + _stack_size <= _estack, "RAM is full: less than 4 KB left for the stack")
 }
