@@ -55,12 +55,15 @@ void textColumn(uint16_t* buf, int y0, int h, int x, const TextItem& t);
 // Для нескольких слов на экране это дешевле, чем держать во флеш ещё один шрифт.
 void stretchedColumn(uint16_t* buf, int y0, int h, int x, int left, int top, int cell, uint16_t color, const char* text);
 
-// Окно посреди поля с новым значением. Рисует его drawField поверх графика.
+// Окно посреди поля с новым значением или, если hint, маленькая плашка вверху: что будет, когда кнопку отпустят.
+// Рисует их drawField поверх графика. Ради плашки полный кадр не нужен, выводится только её место.
 struct Popup {
     static constexpr int kValue = 23, kCaption = 12, kMargin = 12;   // ширина букв и поля по бокам
     static constexpr int kH = 2 * kValue + 2 * kCaption + 10;
+    static constexpr int kHintTop = 14, kHintH = 24, kHintMargin = 8;   // строка от верхней рамки поля
     int x = 0, w = 0;
     uint16_t color = 0;
+    bool hint = false;                               // только value, без caption
     const char* caption = "";
     char value[20] = {};
 };

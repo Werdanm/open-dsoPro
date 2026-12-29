@@ -145,10 +145,16 @@ private:
     void selfTest();
     int clampPan(int64_t x) const;
     void steer(Key k, bool repeat);
+    Focus active() const { return !padLent() ? focus_ : heldKey_ == KeyTrig ? Focus::Level : Focus::Position; }   // чем крестовина управляет сейчас
+    bool padLent() const { return heldKey_ && heldShown_; }
+    void lendPad();                         // крестовина переходит к зажатой кнопке
+    void releaseHeld();
+    void forgetKeys();                      // нажатое до этой минуты не считается
+    int inputGroundPx() const { return auto_ == Auto::Fast || auto_ == Auto::Slow ? 0 : groundPx_; }   // какой сдвиг нуля нужен на входе
     void menuKey(Key k);
     void menuAction(MenuItem item, int dir);
     void toast(const char* s);
-    enum class Pop : uint8_t { None, Time, Volt, Level, Type, Mode, Probe, Coupling };
+    enum class Pop : uint8_t { None, Time, Volt, Level, Type, Mode, Probe, Coupling, ReleaseTrig, ReleaseHalf };
     void popup(Pop p);
     void closePopup();
     void layoutPopup();
@@ -289,6 +295,14 @@ private:
     uint64_t lastKeys_ = 0, lastRoll_ = 0, lastRead_ = 0, lastTrig_ = 0, toastUntil_ = 0, stopAt_ = 0, lastFrame_ = 0, lastFade_ = 0, lastBattery_ = 0, plugPoll_ = 0, pressedAt_ = 0, lastRepeat_ = 0;
     uint16_t keys_ = 0;
     bool longDone_ = false;
+    // TRIG или 50%, пока зажаты: стрелки крутят своё, а короткое и долгое действия ждут отпускания.
+    // Порядок и размер полей подобраны без пустот: память почти вся занята.
+    uint8_t heldKey_ = 0;
+    uint32_t heldAt_ = 0;                   // младшие биты hal::now(): до переполнения 35 с, хватит и долгого
+    bool heldShown_ = false;                // крестовина уже перешла к ней, на экране подсвечено
+    bool heldUsed_ = false;                 // стрелку нажимали: отпускание ничего не сделает
+    bool heldLong_ = false;                 // держали достаточно для долгого
+    bool padStale_ = false;                 // кнопку отпустили раньше стрелки: та молчит до нового нажатия
     int battery_ = kNoBattery;              // проценты
     int batteryQ4_ = 0;                     // средний код АЦП × 16, 0 = ещё не меряли
     bool batteryOld_ = false;               // давно не меряли: число на экране серое
@@ -320,10 +334,10 @@ private:
     uint32_t lookKey_ = ~0u;                // с какими настройками решали
     int64_t pulseNs_ = 0;                   // ширина последнего импульса на экране, 0 = не показана
 
-    Auto auto_ = Auto::Off;
     int64_t autoPpUv_ = 0;
     int autoLo_ = 0, autoHi_ = 0;           // размах, по которому настраиваемся
     int autoMin_ = 0, autoMax_ = 0;         // и вместе с редкими выбросами
+    Auto auto_ = Auto::Off;                 // здесь, а не первым: перед int64_t пропали бы 7 байт
     bool autoAll_ = false;                  // выбросы и есть сигнал
     bool autoBack_ = false;                 // автонастройка уже отступала к более грубому пределу
     // Подстройка нуля: шаги 0 и 1 ищут код ЦАП для двух кодов АЦП, шаги 2..6 меряют ноль ступеней.

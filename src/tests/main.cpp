@@ -667,7 +667,10 @@ static void keysShortLongRepeat() {
     };
     hold(KeyTrig, 50);
     CHECK(app.mode() == TrigMode::Normal && !app.menu().open());
-    hold(KeyTrig, 800);                                    // долгое: меню, режим не меняется
+    hold(KeyTrig, 700);                                    // ещё короткое
+    CHECK(app.mode() == TrigMode::Single && !app.menu().open());
+    hold(KeyTrig, 50); hold(KeyTrig, 50);
+    hold(KeyTrig, 900);                                    // долгое: меню, режим не меняется
     CHECK(app.mode() == TrigMode::Normal && app.menu().page == MenuPage::Trigger);
     hold(KeyMenu, 50);
     CHECK(app.menu().page == MenuPage::Root && app.menu().item(app.menu().row) == MenuItem::OpenTrigger);
@@ -682,6 +685,113 @@ static void keysShortLongRepeat() {
     CHECK(app.focus() == Focus::Position);
     hold(KeyOk, 800);
     CHECK(app.focus() == Focus::Cursor);
+}
+static bool textsFit(const App& app);
+static bool wholeFrame(App& app);
+// Пока зажаты TRIG или 50%, стрелки крутят своё, а отпускание после них ничего не делает.
+static void heldKeyLendsThePad() {
+    const auto bit = [](Key k) { return uint16_t(1u << (k - 1)); };
+    App& app = freshApp("sine");
+    const auto keys = [&](int mask, double ms) { sim::keysDown = uint16_t(mask); runFor(app, ms); };
+    const auto levelLit = [&] { return app.scene().levelActive; };
+    const auto zeroLit = [&] { return app.scene().positionActive; };
+    runFor(app, 300);
+    const int tb = app.timebase(), range = app.range(), trig = bit(KeyTrig), half = bit(KeyHalf);
+
+    keys(trig, 100);
+    CHECK(!levelLit());                                    // короткое нажатие подсветкой не мигает
+    keys(trig, 400);
+    CHECK(levelLit() && app.focus() == Focus::Scale);
+    const int64_t level = app.levelUv();
+    keys(trig | bit(KeyUp), 50); keys(trig, 50);
+    CHECK(app.levelUv() > level);
+    keys(trig | bit(KeyRight), 50); keys(trig, 1500);      // после стрелки долгого уже нет
+    CHECK(app.settings().type == TrigType::Fall && !app.popup());
+    keys(0, 200);
+    CHECK(app.mode() == TrigMode::Auto && !app.menu().open() && !levelLit());
+
+    const int ground = app.scene().groundY, x = app.trigX();
+    keys(half, 30);                                        // стрелка сразу, не дожидаясь подсветки
+    keys(half | bit(KeyUp), 700);                          // с автоповтором
+    CHECK(app.scene().groundY < ground - 10 && zeroLit());
+    keys(bit(KeyUp), 1000);                                // 50% отпустили раньше стрелки: чувствительность не прыгает
+    CHECK(app.range() == range && !zeroLit());
+    keys(0, 50);
+    keys(half | bit(KeyLeft), 50); keys(half, 50); keys(0, 200);
+    CHECK(app.trigX() < x && app.scene().groundY < ground && app.levelUv() > level);
+    CHECK(app.timebase() == tb && app.range() == range);
+    keys(bit(KeyUp), 50); keys(0, 50);
+    CHECK(app.range() == range + 1);                       // без зажатой кнопки всё по-старому
+
+    keys(half, 1500);
+    CHECK(app.popup() && app.scene().groundY < ground);    // подсказка висит, центр ждёт отпускания
+    CHECK(textsFit(app));
+    keys(0, 200);
+    CHECK(app.scene().groundY == ground && app.trigX() == x && app.levelUv() == 0 && !app.popup());
+
+    // Плашка мала и ради неё выводится только её место, а не всё поле.
+    app.press(KeyRun);
+    runFor(app, 700);
+    for (const int key : {half, trig}) {
+        keys(key, 500);                                    // подсветка уже нарисована, плашки ещё нет
+        CHECK(!app.popup() && !app.drawing());
+        const uint32_t px = sim::fieldPixels;
+        keys(key, 500);
+        const uint32_t spent = sim::fieldPixels - px;      // до wholeFrame: она рисует сама
+        CHECK(app.popup() && app.popup()->hint && !app.drawing() && wholeFrame(app));
+        CHECK(spent > 0 && spent < uint32_t(kWaveW * kWaveH / 3));
+        keys(key | bit(KeyLeft), 50); keys(0, 1300);       // стрелка отменяет; ждём, пока уйдёт и окно с типом триггера
+        CHECK(!app.popup() && !app.menu().open() && !app.drawing() && wholeFrame(app));
+    }
+    app.press(KeyRun);
+    keys(0, 300);
+
+    keys(half, 300); keys(half | trig, 100); keys(half, 100);   // вторая кнопка не считается
+    CHECK(app.mode() == TrigMode::Auto);
+    keys(0, 100);
+    keys(bit(KeyMenu), 50); keys(0, 50);
+    const int row = app.menu().row;
+    keys(trig, 50); keys(trig | bit(KeyDown), 50); keys(0, 50);     // в меню стрелки остаются за ним
+    CHECK(app.menu().open() && app.menu().row == row + 1);
+}
+// Короткое AUTO не трогает сдвиг нуля и точку срабатывания, долгое ставит их в центр.
+static void autoKeepsTheOffset() {
+    static double base, volts;
+    for (double v : {0.2, 2.5}) for (double b : {-1.0, -0.5, 0.0}) for (int px : {-90, -50, 0, 50, 90}) for (int spoiled = 0; spoiled < 2; ++spoiled) {
+        App& app = freshApp(nullptr, true, 8, 8);
+        base = b; volts = v;
+        sim::setSignal([](double t) { return volts * (base + (std::fmod(t * 1000.123 + 0.3, 1.0) < 0.5)); });
+        // У самого края места на 10 пикселей: неподстроенный ноль туда не поместится, а шум обязан.
+        if (spoiled) { sim::noiseCodes = 2; if (std::abs(px) <= 50) for (int i = 0; i < 5; ++i) sim::gainOffset[i] = i % 2 ? 6 : -6; }
+        app.press(KeyOk);
+        for (int i = 0; i < std::abs(px); ++i) app.press(px > 0 ? KeyUp : KeyDown);
+        for (int i = 0; i < 20; ++i) app.press(KeyLeft);
+        runFor(app, 300);
+        const int x = app.trigX(), ground = app.scene().groundY;
+        app.press(KeyAuto);
+        runFor(app, 1500);
+        const int before = failures;
+        CHECK(app.scene().groundY == ground && ground == kWaveH / 2 - px && app.trigX() == x && x == kWaveW / 2 - 40);
+        const Measurement& m = app.measurement();
+        const double divs = double(m.max - m.min) * kUvPerCode[kRanges[app.range()].gain] / kRanges[app.range()].uvPerDiv;
+        const bool fits = std::abs(px) <= 50 || (px < 0 && b == 0) || (px > 0 && b == -1);   // есть ли место с той стороны, где сигнал
+        if (fits) CHECK(m.periodic && m.min > 0 && m.max < 255 && divs > 0.6);
+        const double perV = 25e6 / kRanges[app.range()].uvPerDiv;
+        CHECK(v * (1 + b) * perV <= 100 - px && -v * b * perV <= 100 + px);   // весь сигнал на экране
+        if (failures != before)
+            std::printf("  %.1f V from %.1f, zero %d, spoiled %d: %.1f div, %d uV/div, codes %d..%d\n", v, b * v, px, spoiled, divs, kRanges[app.range()].uvPerDiv, m.min, m.max);
+        app.longPress(KeyAuto);
+        runFor(app, 1500);
+        CHECK(app.scene().groundY == kWaveH / 2 && app.trigX() == kWaveW / 2 && app.measurement().periodic);
+    }
+    App& app = freshApp("sine");
+    const auto hold = [&](double ms) { sim::keysDown = uint16_t(1u << (KeyAuto - 1)); runFor(app, ms); sim::keysDown = 0; runFor(app, 1500); };
+    app.press(KeyOk);
+    for (int i = 0; i < 30; ++i) app.press(KeyUp);
+    hold(50);
+    CHECK(app.scene().groundY == kWaveH / 2 - 30);
+    hold(700);
+    CHECK(app.scene().groundY == kWaveH / 2);
 }
 static void shortPressIsNeverMissed() {
     // Касание 40 мс в любой момент расчёта и рисования самых длинных записей.
@@ -5882,6 +5992,7 @@ int main(int argc, char** argv) {
         {"hdReducesNoise", hdReducesNoise}, {"triggerPointInAllStores", triggerPointInAllStores},
         {"dwellBrightness", dwellBrightness}, {"phosphorKeepsRareEvents", phosphorKeepsRareEvents},
         {"untriggeredDoesNotSmear", untriggeredDoesNotSmear}, {"lostPcDoesNotHang", lostPcDoesNotHang},
+        {"heldKeyLendsThePad", heldKeyLendsThePad}, {"autoKeepsTheOffset", autoKeepsTheOffset},
         {"keysShortLongRepeat", keysShortLongRepeat}, {"stoppedRecordCanBeBrowsed", stoppedRecordCanBeBrowsed},
         {"shortPressIsNeverMissed", shortPressIsNeverMissed},
         {"stopNeverHangs", stopNeverHangs}, {"singleKeepsTheEvent", singleKeepsTheEvent},

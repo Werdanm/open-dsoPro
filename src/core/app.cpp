@@ -26,7 +26,10 @@ constexpr int kMemX = 130, kMemW = 74;
 
 constexpr bool isPad(Key k) { return k == KeyUp || k == KeyDown || k == KeyLeft || k == KeyRight; }
 constexpr uint32_t kCalmPeriod = 12;                      // 10 млн/с
-constexpr bool hasLong(Key k) { return k == KeyOk || k == KeyTrig || k == KeyHalf || k == KeyMenu || k == KeyProbe; }
+constexpr bool hasLong(Key k) { return k == KeyOk || k == KeyAuto || k == KeyMenu || k == KeyProbe; }
+constexpr bool lendsPad(Key k) { return k == KeyTrig || k == KeyHalf; }   // пока зажата, у стрелок другая работа
+constexpr int kLongMs = 600, kLongTrigMs = 800;
+constexpr int kLendMs = 200;                              // короткое нажатие подсветку не трогает
 template <class T> T step(T v, int dir, int count) { return T((int(v) + (dir < 0 ? count - 1 : 1)) % count); }
 constexpr const char* kTrigIcon[] = {"\x01 ", "\x02 ", "\x01\x02 ", "\x03 ", "\x04 "};
 constexpr const char* modeName(TrigMode m) { return m == TrigMode::Auto ? "AUTO" : m == TrigMode::Normal ? "NORMAL" : "SINGLE"; }
@@ -133,7 +136,7 @@ void App::toggleProbe() {
 }
 
 void App::applyFrontEnd() {
-    hwGroundPx_ = groundPx_;
+    hwGroundPx_ = inputGroundPx();
     hal::setZeroLine(cal_.offset, cal_.scale);
     hal::setGain(kRanges[range_].gain);
     hal::setGroundCode(groundCode());
@@ -428,7 +431,7 @@ bool App::bringBack() {
 
 void App::restart(bool shown) {
     if (shown && (recLive_ || tape())) keepShown();       // до всего, что пишет в общую память
-    if (hwGroundPx_ != groundPx_) applyFrontEnd();        // ленту двигали только на экране, теперь можно и вход
+    if (hwGroundPx_ != inputGroundPx()) applyFrontEnd();  // ленту двигали только на экране, теперь можно и вход
     lookFaster();
     const SamplePlan plan = this->plan();
     const CaptureConfig c = captureConfig(plan);
@@ -751,8 +754,8 @@ void App::autosetStep() {
             autoBack_ = false;
             range_ = 0;
         }
-        applyFrontEnd();
         auto_ = moved ? Auto::Fast : Auto::Time;
+        applyFrontEnd();                                  // размах известен: дальше ноль там, где его оставили
         tb_ = moved ? kAutoFast : kFastest;
     } else {
         const uint64_t window = uint64_t(timebaseNs(tb_)) * kDivsX;
@@ -779,14 +782,33 @@ void App::autosetStep() {
 // в пару кодов меняют выбор. Поэтому на каждой новой ступени размах меряем заново: true значит «ступень сменилась».
 bool App::autosetRange() {
     const int g = zeroCode(), was = range_;
-    const int64_t uv = int64_t(std::max({1, autoHi_ - g, g - autoLo_})) * uvPerCode();
+    // Размах меряем с нулём посередине, иначе на 10 В/дел сдвинутый ноль упёрся бы в край АЦП. А места ищем столько,
+    // сколько есть вокруг сдвинутого: вверх и вниз его разное. Совсем у края оставляем немного на шум.
+    const int up = std::max(1, autoHi_ - g), down = std::max(1, g - autoLo_);
+    const int roomUp = std::max(85 - groundPx_, 10), roomDown = std::max(85 + groundPx_, 10);
+    const auto finest = [&](int upCodes, int downCodes) {
+        const int64_t upUv = int64_t(upCodes) * uvPerCode(), downUv = int64_t(downCodes) * uvPerCode();
+        int found = 0;
+        for (int i = 0; i < kRangeCount; ++i) {
+            const int perCode = uvPerCode(kRanges[i].gain);
+            const int zero = std::clamp(128 + int(int64_t(groundPx_) * uvPerDiv(i) / kDivY / perCode), 8, 247);
+            if (upUv / perCode <= std::max(243 - zero, 4) && downUv / perCode <= std::max(zero - 13, 4) &&
+                upUv * kDivY / uvPerDiv(i) <= roomUp && downUv * kDivY / uvPerDiv(i) <= roomDown) found = i;
+        }
+        return found;
+    };
     int best = 0;
     if (autoLo_ <= 0 || autoHi_ >= 255) {                 // обрезано: настоящий размах отсюда не виден
         best = was;
         while (best > 0 && kRanges[best].gain == kRanges[was].gain) --best;
     } else {
-        for (int i = 0; i < kRangeCount; ++i)
-            if (uv / uvPerCode(kRanges[i].gain) <= 115 && uv * kDivY / uvPerDiv(i) <= 85) best = i;
+        best = finest(up, down);
+        // Несколько кодов это может быть один шум, а у края и он не помещается. Меряем ступенью точнее, прежде чем верить.
+        if (!autoBack_ && kRanges[best].gain == kRanges[was].gain) {
+            const int hope = finest(up <= 8 ? 1 : up, down <= 8 ? 1 : down);
+            for (int i = was + 1; i <= hope; ++i)
+                if (kRanges[i].gain != kRanges[was].gain) { best = i; break; }
+        }
     }
     // Один раз отступив к грубому пределу, к точному не возвращаемся: иначе на границе ходили бы по кругу.
     if (best < was) autoBack_ = true;
@@ -920,8 +942,7 @@ void App::press(Key k, bool repeat) {
             auto_ = Auto::Fast;
             mode_ = TrigMode::Auto;
             set_.type = TrigType::Rise;
-            range_ = groundPx_ = 0;
-            runTrigX_ = kWaveW / 2;
+            range_ = 0;                                   // ноль и точка срабатывания остаются, их сбрасывает долгое
             autoBack_ = autoAll_ = false;
             tb_ = kAutoFast;
             run();
@@ -961,6 +982,12 @@ void App::longPress(Key k) {
             if (running_) applyFrontEnd(); else rebuild();
             settingChanged(true);
             break;
+        case KeyAuto:
+            leaveFile();                                  // до сброса: он возвращает прежний сдвиг
+            groundPx_ = 0;
+            runTrigX_ = kWaveW / 2;
+            press(k);
+            break;
         case KeyMenu: selfTest(); break;
         case KeyProbe: askSave(); break;
         default: break;
@@ -978,8 +1005,7 @@ void App::selfTest() {
     hal::selfTest();
     applyFrontEnd();
     redrawAll();
-    keys_ = hal::keys();
-    longDone_ = true;
+    forgetKeys();
     if (running_) pending_ = true;
 }
 
@@ -987,7 +1013,7 @@ void App::selfTest() {
 void App::steer(Key k, bool repeat) {
     const int dir = (k == KeyUp || k == KeyRight) ? 1 : -1;
     const bool vertical = k == KeyUp || k == KeyDown;
-    switch (focus_) {
+    switch (active()) {
         case Focus::Scale:
             popup(vertical ? Pop::Volt : Pop::Time);      // и на краю: видно, что дальше некуда
             if (vertical) {                               // вверх = чувствительнее
@@ -1065,6 +1091,28 @@ int App::clampPan(int64_t x) const {
     return int(std::clamp<int64_t>(x, kWaveW / 2 - after, kWaveW / 2 + before));
 }
 
+void App::lendPad() {
+    if (heldShown_) return;
+    const Focus was = active();
+    heldShown_ = true;
+    if (active() == was) return;
+    dirty_ |= PTime | PVolt | PMemory | PTrigger;
+    fieldDirty_ = true;
+}
+void App::releaseHeld() {
+    const Focus was = active();
+    heldKey_ = 0;
+    if (pop_ == Pop::ReleaseTrig || pop_ == Pop::ReleaseHalf) closePopup();
+    if (active() == was) return;
+    dirty_ |= PTime | PVolt | PMemory | PTrigger;
+    fieldDirty_ = true;
+}
+void App::forgetKeys() {
+    keys_ = hal::keys();
+    longDone_ = padStale_ = true;
+    releaseHeld();
+}
+
 void App::pollKeys() {
     const uint64_t t = hal::now();
     if (t - lastKeys_ < 10 * kMs) return;
@@ -1078,9 +1126,40 @@ void App::pollKeys() {
     }
     const uint16_t fresh = stable & ~keys_, gone = keys_ & ~stable;
     keys_ = stable;
+    // Сначала они: стрелку могли нажать в тот же опрос, и она уже должна знать, что крутить.
+    for (const Key k : {KeyTrig, KeyHalf})
+        if (!heldKey_ && (fresh >> (k - 1) & 1)) {        // вторая при зажатой первой не считается
+            heldKey_ = k;
+            heldAt_ = uint32_t(t);
+            heldShown_ = heldUsed_ = heldLong_ = false;
+        }
     for (int i = 0; i < 12; ++i) {
         const Key k = Key(i + 1);
+        const bool lend = heldKey_ && !menu_.open() && !picture_;
+        if (lendsPad(k)) {
+            if (k != heldKey_) continue;
+            if (gone >> i & 1) {
+                const bool used = heldUsed_, held = heldLong_;
+                releaseHeld();
+                if (used) padStale_ = true;
+                else if (held) longPress(k);
+                else press(k);
+            } else {
+                if (lend && uint32_t(t) - heldAt_ > kLendMs * kMs) lendPad();
+                // Действие ждёт отпускания: иначе, пока думаешь, куда крутить, всё прыгнуло бы в центр.
+                if (!heldUsed_ && !heldLong_ && uint32_t(t) - heldAt_ > (k == KeyTrig ? kLongTrigMs : kLongMs) * kMs) {
+                    heldLong_ = true;
+                    popup(k == KeyTrig ? Pop::ReleaseTrig : Pop::ReleaseHalf);
+                    if (pop_ == Pop::ReleaseTrig || pop_ == Pop::ReleaseHalf) popUntil_ = ~0ull;   // до отпускания или стрелки
+                }
+            }
+            continue;
+        }
         if (fresh >> i & 1) {
+            if (isPad(k)) {
+                padStale_ = false;
+                if (lend) { heldUsed_ = true; lendPad(); }
+            }
             pressedAt_ = lastRepeat_ = t;
             longDone_ = false;
             if (!hasLong(k)) press(k);
@@ -1088,13 +1167,14 @@ void App::pollKeys() {
             if (hasLong(k) && !longDone_) press(k);       // короткое нажатие видно только при отпускании
             longDone_ = longDone_ || hasLong(k);
         } else if (stable >> i & 1) {
-            if (hasLong(k) && !longDone_ && t - pressedAt_ > 600 * kMs) {
+            if (hasLong(k) && !longDone_ && t - pressedAt_ > kLongMs * kMs) {
                 longDone_ = true;
                 longPress(k);
                 return;
             }
-            if (isPad(k) && t - pressedAt_ > 400 * kMs && t - lastRepeat_ > 70 * kMs) {
+            if (isPad(k) && !padStale_ && t - pressedAt_ > 400 * kMs && t - lastRepeat_ > 70 * kMs) {
                 lastRepeat_ = t;
+                if (lend) { heldUsed_ = true; lendPad(); }
                 press(k, true);
             }
         }
@@ -1339,6 +1419,7 @@ void App::layoutPopup() {
     const Theme& t = theme();
     char* const v = popup_.value;
     popup_.color = t.trigger;
+    popup_.hint = false;
     switch (pop_) {
         case Pop::None: return;
         case Pop::Time:
@@ -1375,6 +1456,15 @@ void App::layoutPopup() {
             popup_.color = t.volt;
             popup_.caption = tr("Input", "Вход"_ru);
             break;
+        case Pop::ReleaseTrig:
+        case Pop::ReleaseHalf:
+            put(v, pop_ == Pop::ReleaseTrig ? tr("Trigger menu", "Меню TRIG"_ru) : tr("Center all", "Всё в центр"_ru));
+            popup_.hint = true;
+            popup_.color = t.focus;                       // как подсветка того, что сейчас крутят стрелки
+            popup_.w = textW(v, Font::Big) + 2 * Popup::kHintMargin;
+            popup_.x = kFieldX + (kWaveW - popup_.w) / 2;
+            scene_.popup = &popup_;
+            return;
     }
     auto width = [](const char* s, int cell) { return textW(s, Font::Small) / fontW(Font::Small) * cell; };
     popup_.w = std::max(width(v, Popup::kValue), width(popup_.caption, Popup::kCaption)) + 2 * Popup::kMargin;
@@ -1480,8 +1570,7 @@ void App::save() {
     else if (e != Error::None) { put(put(note_, tr("NOT SAVED: ", "НЕ ЗАПИСАН: "_ru)), why); toast(note_); }
     else if (!raw && !png) toast(noRecord());
     else note(tr("Saved ", "Записан "_ru), number, raw && png ? " PNG+Raw" : png ? (what & 2 ? tr(" PNG, no Raw", " PNG без Raw"_ru) : " PNG") : " Raw");
-    keys_ = hal::keys();                                  // нажатое за это время не считается
-    longDone_ = true;
+    forgetKeys();
     if (menu_.page == MenuPage::Files) openFiles(~0u);    // вопрос задали поверх списка: в нём новый файл
     redrawAll();
     if (resume_) run();
@@ -1881,11 +1970,11 @@ void App::startDrawing() {
     s.levelY = levelY();
     s.trigX = running_ ? (rolling() ? -100 : runTrigX_) : std::clamp(trigX_, -100, kWaveW + 100);
     s.dimmed = dimmed_;
-    s.levelActive = focus_ == Focus::Level;
-    s.positionActive = focus_ == Focus::Position;
+    s.levelActive = active() == Focus::Level;
+    s.positionActive = active() == Focus::Position;
     s.cursors = cursors_;
     for (int i = 0; i < 2; ++i) { s.cursorX[i] = curX_[i]; s.cursorY[i] = curY_[i]; }
-    s.cursorActive = focus_ == Focus::Cursor ? cursor_ : -1;
+    s.cursorActive = active() == Focus::Cursor ? cursor_ : -1;
     // Прошлый кадр мог остаться недорисованным: пока полный не дошёл до конца, следующий тоже полный.
     end_ = fieldEnd();
     still_ = stillPart(s, end_);
@@ -1960,12 +2049,12 @@ void App::drawPart(uint32_t part) {
         }
         case PTime:
             si(put(b, "H "), timebaseNs(tb_), -9, "s");
-            outlined(54, 74, b, t.time, focus_ == Focus::Scale);
+            outlined(54, 74, b, t.time, active() == Focus::Scale);
             break;
         case PMemory: drawMemory(); break;
         case PVolt:
             si(put(b, "V "), uvPerDiv(), -6, "V");
-            outlined(206, 74, b, t.volt, focus_ == Focus::Scale);
+            outlined(206, 74, b, t.volt, active() == Focus::Scale);
             break;
         case PBattery: drawBattery(); break;
         case PMode:
@@ -1979,7 +2068,7 @@ void App::drawPart(uint32_t part) {
             if (set_.type < TrigType::PulseHigh) si(e, levelUv_, -6, "V");
             else si(put(e, set_.cond == WidthCond::Shorter ? "<" : ">"), kWidths[set_.width], -9, "s");
             constexpr int kX = 129, kW = 80, kPointsX = kX + kW + 2, kRateX = 249;
-            const bool on = focus_ == Focus::Level;
+            const bool on = active() == Focus::Level;
             const uint16_t fill = on ? t.focus : t.plaque;
             drawPlaque({.x = kX, .y = kBottomY, .w = kW, .h = kBottomH, .outside = t.bar, .fill = fill, .color = on ? t.focusText : t.plaqueText,
                         .border = fill, .font = fontFor(textW(b, Font::Small) / fontW(Font::Small), kW - 4)}, b);
@@ -2006,7 +2095,7 @@ void App::drawPart(uint32_t part) {
 // Полоска памяти: линия = вся запись, толстая часть = то, что на экране, штрих = триггер.
 void App::drawMemory() {
     const Theme& t = theme();
-    const uint16_t frame = focus_ == Focus::Position ? t.focus : t.frame;
+    const uint16_t frame = active() == Focus::Position ? t.focus : t.frame;
     constexpr int kSpan = kMemW - 12;
     int a = 0, b = kSpan, trig = -1;
     if (last_.length && (running_ || recLive_) && !(running_ && rolling())) {

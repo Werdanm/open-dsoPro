@@ -21,7 +21,8 @@ pio run -e dsopro -t esp32       собрать и прошить по Wi-Fi ч�
 
 Сигналы: sine, sine1m, square, glitch, runt, uart, onewire, pd, slow, dc.
 Кнопки: acdc up menu run left ok right auto probe down trig half. `ok+` означает долгое нажатие,
-`up*5` пять нажатий, `wait500` паузу в мс.
+`up*5` пять нажатий, `wait500` паузу в мс. Только в симуляторе: `trig:up*5` те же пять нажатий с зажатой TRIG,
+`trig:` зажать и не отпускать до снимка.
 `--lose N` теряет каждый N-й отсчёт DMA: видно, как прибор об этом сообщает.
 
 ## Управление по SWD

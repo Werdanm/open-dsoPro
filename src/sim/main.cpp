@@ -107,7 +107,14 @@ int headless(const std::string& keys, const std::string& shot) {
     std::istringstream in(keys);
     for (std::string k; in >> k;) {
         if (k.rfind("wait", 0) == 0) { runMs(std::atof(k.c_str() + 4)); continue; }
-        // «ok+» = долгое нажатие, «up*5» = пять раз
+        // «ok+» = долгое нажатие, «up*5» = пять раз, «trig:up*5» = то же с зажатой TRIG
+        int with = 0;
+        if (const auto colon = k.find(':'); colon != std::string::npos) {
+            for (const auto& b : kButtons) if (k.substr(0, colon) == b.name) with = b.key;
+            if (!with) { std::fprintf(stderr, "unknown key: %s\n", k.c_str()); return 2; }
+            k.erase(0, colon + 1);
+            if (k.empty()) { setKey(with, true); continue; }   // «trig:» остаётся зажатой до снимка
+        }
         const bool hold = k.back() == '+';
         if (hold) k.pop_back();
         int times = 1;
@@ -115,7 +122,9 @@ int headless(const std::string& keys, const std::string& shot) {
         int code = 0;
         for (const auto& b : kButtons) if (k == b.name) code = b.key;
         if (!code) { std::fprintf(stderr, "unknown key: %s\n", k.c_str()); return 2; }
-        while (times-- > 0) { setKey(code, true); runMs(hold ? 700 : 40); setKey(code, false); runMs(40); }
+        if (with) { setKey(with, true); runMs(40); }
+        while (times-- > 0) { setKey(code, true); runMs(hold ? 900 : 40); setKey(code, false); runMs(40); }
+        if (with) { setKey(with, false); runMs(40); }
     }
     runMs(700);
     for (int i = 0; i < 200'000 && app.drawing(); ++i) app.tick();   // снимок целого кадра

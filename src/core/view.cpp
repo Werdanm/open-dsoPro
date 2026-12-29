@@ -237,6 +237,15 @@ Measurement measure(const Record& r, int64_t from, int64_t to, Acquisition* feed
 static void popupColumn(uint16_t* plot, const Popup& p, int x, const Theme& t) {
     constexpr int kTop = (kPlotH - Popup::kH) / 2, kRadius = 4;
     if (x < p.x || x >= p.x + p.w) return;
+    if (p.hint) {
+        hal::spent(1500);
+        const int edge = std::min(x - p.x, p.x + p.w - 1 - x);
+        const int cut = edge == 0 ? 3 : edge < 3 ? 1 : 0;
+        std::fill(plot + Popup::kHintTop + cut, plot + Popup::kHintTop + Popup::kHintH - cut, p.color);
+        textColumn(plot, 0, kPlotH, x, {int16_t(p.x + Popup::kHintMargin), int16_t(Popup::kHintTop + (Popup::kHintH - fontH(Font::Big)) / 2),
+                                        Font::Big, t.focusText, p.value});
+        return;
+    }
     hal::spent(8300);
     const int edge = std::min(x - p.x, p.x + p.w - 1 - x);
     const int cut = edge < kRadius ? (kRadius - edge) * (kRadius - edge) / kRadius : 0;
@@ -278,6 +287,12 @@ uint32_t cornerPart(const Scene& s, Box& place) {
         const int y = t.y - kFieldY;                       // фон приглушён на столбец шире букв с каждой стороны
         place.add({int16_t(t.x - 1), int16_t(t.x + textW(t.text, t.font) + 1), uint8_t(y), uint8_t(y + fontH(t.font))});
     }
+    if (s.popup && s.popup->hint) {
+        const Popup& hint = *s.popup;
+        p.word(hint.value);
+        constexpr int kTop = Popup::kHintTop - 1;          // строка 0 поля идёт сразу за рамкой
+        place.add({int16_t(hint.x), int16_t(hint.x + hint.w), uint8_t(kTop), uint8_t(kTop + Popup::kHintH)});
+    }
     return p.h ? p.h : 1;
 }
 
@@ -290,8 +305,9 @@ uint32_t stillPart(const Scene& s, int end) {
     add(uint32_t(reinterpret_cast<uintptr_t>(s.theme)));
     if (s.cursors) for (int i = 0; i < 2; ++i) { add(uint32_t(s.cursorX[i])); add(uint32_t(s.cursorY[i])); }
     for (int i = 0; i < s.texts - s.corners; ++i) p.text(s.text[i]);
-    add(s.popup != nullptr);
-    if (s.popup) {
+    const bool window = s.popup && !s.popup->hint;         // плашка учтена в cornerPart
+    add(window);
+    if (window) {
         for (const int v : {s.popup->x, s.popup->w, int(s.popup->color)}) add(uint32_t(v));
         word(s.popup->caption);
         word(s.popup->value);

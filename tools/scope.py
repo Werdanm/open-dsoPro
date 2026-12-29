@@ -294,7 +294,7 @@ class Scope:
 
     def key(self, name, times=1, long=False):
         for _ in range(times):
-            ms = 750 if long else 80
+            ms = 950 if long else 80            # меню TRIG открывается после 800 мс
             self.set('keyMask', 1 << KEYS.index(name), ms)      # keyMs идёт следом за keyMask
             self.wait(ms + 80)
 
