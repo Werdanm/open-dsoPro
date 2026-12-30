@@ -6,6 +6,7 @@ import { niceStep } from '../src/plot.ts';
 import { parseRecording, seconds, toCsv, unpackRecording, volts } from '../src/raw.ts';
 import { Dap } from '../src/dap.ts';
 import { imageCrc, inspect, installed, parseImage, update } from '../src/flash.ts';
+import { copySpi, haltUnderReset, keyEmpty, letRun, StillHeld } from '../src/stock.ts';
 import { type Key, Scope, unpack } from '../src/scope.ts';
 import { type Chip, start, type Fake } from './dap-sim.ts';
 
@@ -310,6 +311,89 @@ if (own) test('сбой после последнего куска ничего 
   assert.ok((await scope.info()).size > 5);
   assert.equal(once, false);
   assert.ok(await scope.ticks() && performance.now() - started < 5000);
+}));
+
+test('сток: подключение под сбросом и копия SPI-флеш', async () => {
+  const fake = await start(null, 0, own), { chip } = fake;
+  const open = () => Dap.open('127.0.0.1', fake.port);
+  let dap = await open();
+  try {
+    for (let i = 0; i < chip.spi.length; i += 97) chip.spi[i] = i;
+    chip.stock = chip.protect = true;
+    await assert.rejects(dap.connect(), /прибор нет/, 'сток отключил SWD');
+    chip.wired = false;
+    await assert.rejects(haltUnderReset(dap), /прибор нет.*NRST/);
+    chip.wired = true;
+    await haltUnderReset(dap);
+    assert.ok(chip.halted && !chip.held);
+    await assert.rejects(inspect(dap), /в приборе сток/);
+    const seen: number[] = [];
+    let n = 0;
+    fake.fail = d => ++n % 50 === 0 ? Math.max(1, d[2] - 1) : 0;   // редкие сбои проводов
+    const copy = await copySpi(dap, v => seen.push(v));
+    fake.fail = null;
+    assert.ok(Buffer.from(copy.data).equals(chip.spi));
+    assert.deepEqual([copy.chip, keyEmpty(copy.data), seen.at(-1)], [null, false, 1]);
+    assert.ok(!keyEmpty(chip.spi) && keyEmpty(new Uint8Array(1 << 21).fill(0xFF)));
+    assert.equal(await letRun(dap), false, 'защищённую прошивку запускает только включение');
+
+    // Потерян ответ на пуск программы, а она ещё читает: повтор должен её дождаться или остановить.
+    chip.readMs = 120;
+    let lost = 0;
+    fake.late = d => d.includes(Buffer.from([0xF0, 0xED, 0, 0xE0, 0x0D, 1, 0, 0x5F, 0xA0])) && ++lost === 3 ? -1 : 0;
+    assert.ok(Buffer.from((await copySpi(dap, v => { if (v > 0.01) chip.readMs = 0; })).data).equals(chip.spi));
+    assert.ok(lost > 100);
+    fake.late = null;
+    chip.id = [0xEF, 0x40, 0x14];
+    await assert.rejects(copySpi(dap, () => {}), /неверный размер/);
+    chip.id = [0xFF, 0xFF, 0xFF];
+    await assert.rejects(copySpi(dap, () => {}), /не отвечает/);
+    chip.id = [0xEF, 0x40, 0x15];
+
+    chip.spi[5] ^= 1;                                         // память читается то так, то иначе
+    let flips = 0;
+    await assert.rejects(copySpi(dap, v => { if (v >= 0.5 && !flips++) chip.spi[5] ^= 1; }), /не совпали/);
+
+    dap.close();                                              // страницу закрыли, пока прибор в сбросе
+    dap = await open();
+    await dap.connectHeld();
+    assert.ok(chip.held);
+    dap.close();
+    await sleep(300);
+    assert.equal(chip.held, !own, 'сама отпускает только наша прошивка');
+    dap = await open();
+    await dap.connect().catch(() => {});                      // сток молчит, но линия отпущена
+    assert.ok(!chip.held);
+
+    fake.fail = () => { if (chip.held) { fake.fail = null; fake.hangUp(); } return 0; };   // связь пропала на миг
+    await assert.rejects(haltUnderReset(dap), e => !(e instanceof StillHeld));
+    assert.ok(!chip.held, 'страница подключилась ещё раз и отпустила');
+    dap = await open();
+    fake.fail = () => { if (chip.held) fake.close(); return 0; };   // пропала совсем
+    await assert.rejects(haltUnderReset(dap), e => e instanceof StillHeld && /перезагрузите/.test(e.message));
+    assert.deepEqual([chip.erased, chip.spiWrites, chip.wrong], [[], [], []]);
+  } finally { dap.close(); fake.close(); }
+});
+
+test('копия SPI-флеш прибора с open-dsoPro: потом он работает дальше', () => session(async (scope, dap, fake) => {
+  const { chip } = fake;
+  chip.flash.set(firmwareFile(6000, '0.3', 1));
+  await scope.stop();
+  chip.wired = false;
+  await assert.rejects(haltUnderReset(dap), /NRST/);
+  assert.ok(chip.runs && !chip.halted, 'прибор работал и работает');
+  chip.wired = true;
+  await haltUnderReset(dap);
+  const copy = await copySpi(dap, () => {});
+  chip.wired = false;                                        // процессор стоит после копии, но не из-за сброса
+  await assert.rejects(haltUnderReset(dap), /NRST/);
+  chip.wired = true;
+  await haltUnderReset(dap);
+  assert.match(copy.chip!, /^[0-9a-f]{24}$/);
+  assert.ok(keyEmpty(copy.data));
+  assert.equal(await letRun(dap), true);
+  assert.ok(chip.runs && !chip.halted && !chip.erased.length);
+  assert.deepEqual(chip.wrong, []);
 }));
 
 test('прибор не отвечает', async () => {

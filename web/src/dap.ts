@@ -36,6 +36,8 @@ export class Dap {
   exchanges = 0;                                             // для замера скорости
   onclose: (() => void) | null = null;
   private readonly ws: WebSocket;
+  private readonly host: string;
+  private readonly port: number;
   private readonly waiting: { ok: (r: Uint8Array) => void; fail: (e: Error) => void }[] = [];   // ответы приходят по порядку
   private last: Promise<unknown> = Promise.resolve();        // операции идут строго по одной
 
@@ -45,11 +47,11 @@ export class Dap {
   private gone = 'Соединение с ESP32 оборвалось';
   private own = false;                                       // на ESP32 наша прошивка: ходить по Wi-Fi можно реже
 
-  private constructor(ws: WebSocket) { this.ws = ws; }
+  private constructor(ws: WebSocket, host: string, port: number) { this.ws = ws; this.host = host; this.port = port; }
 
   static open(host: string, port = 3240): Promise<Dap> {
     return new Promise((ok, fail) => {
-      const ws = new WebSocket(`ws://${host}:${port}/`), dap = new Dap(ws);
+      const ws = new WebSocket(`ws://${host}:${port}/`), dap = new Dap(ws, host, port);
       ws.binaryType = 'arraybuffer';
       const timer = setTimeout(() => {
         fail(new Error('ESP32 не ответила. Проверьте адрес, вместо имени можно вписать IP. Другая программа не должна держать отладчик'));
@@ -120,6 +122,7 @@ export class Dap {
 
   /** Включить SWD. Процессор не останавливается и не сбрасывается. */
   async connect() {
+    await this.hold(false);                                  // прошлая связь могла оборваться, пока прибор держали в сбросе
     const name = await this.exclusive(() => this.send(0x00, 9));
     this.own = new TextDecoder().decode(name.subarray(2, 2 + name[1])).startsWith('open-dsoPro');
     // wireless-esp8266-dap с 2 МГц и выше заданную частоту не держит, а работает без пауз: прибор тогда не отвечает.
@@ -133,6 +136,26 @@ export class Dap {
         if (!(e instanceof TransferError) || hz === speeds.at(-1)) throw e;
       }
     }
+  }
+
+  /** Прижать линию сброса прибора к земле или отпустить. ESP32 с нашей прошивкой отпустит её и сама, если страница пропадёт, wireless-esp8266-dap нет. */
+  hold(on: boolean) { return this.exclusive(async () => { await this.send(0x10, on ? 0 : 0x80, 0x80, ...u32(20_000)); }); }   // ответ это уровни ножек
+
+  /** Связь оборвалась, пока прибор держали в сбросе: подключиться ещё раз и отпустить. false: не вышло. */
+  async holdOffAgain(): Promise<boolean> {
+    this.close();
+    await new Promise(ok => setTimeout(ok, 1000));            // ESP32 работает с одной программой, дать ей заметить обрыв
+    try {
+      const again = await Dap.open(this.host, this.port);
+      try { await again.hold(false); } finally { again.close(); }
+      return true;
+    } catch { return false; }
+  }
+
+  /** Подключиться, пока прибор в сбросе. Память ещё недоступна, только регистры отладки. Потом обязательно hold(false). */
+  async connectHeld() {
+    await this.hold(true);
+    await this.start(1_000_000);
   }
 
   private start(hz: number) {

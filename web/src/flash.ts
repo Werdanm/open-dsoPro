@@ -1,6 +1,6 @@
 // Обновление open-dsoPro со страницы: внутренняя flash процессора пишется прямо через отладчик, без помощи прошивки.
 // Поэтому прерванное обновление можно просто повторить, даже если прибор уже не запускается.
-// Стоковую прошивку страница не трогает: для первой прошивки нужны копии и снятие защиты, это умеет scope.py.
+// Стоковую прошивку страница не трогает: копию SPI-флеш снимает stock.ts, а снять защиту умеет пока только scope.py.
 import { type Dap, TransferError, retry } from './dap.ts';
 
 const kFlash = 0x0800_0000, kFlashSize = 256 * 1024, kPage = 2048;
@@ -78,11 +78,17 @@ export async function installed(dap: Dap, go = () => true): Promise<Build & { wh
   return { version: info.version, id: id(crc), whole: info.crc === crc || info.crc === kBlank };   // без суммы шьёт scope.py из firmware.elf
 }
 
+/** Внутренняя flash защищена от чтения. Так приходит сток. */
+export async function isProtected(dap: Dap) { return ((await dap.read(kObr, 1))[0] & 2) !== 0; }
+
 /** Можно ли сюда писать. Смотрим только во flash: в RAM мог остаться ящик от прошивки, которой там уже нет. Ничего не меняет. */
 export async function inspect(dap: Dap): Promise<State> {
-  const [cpu] = await dap.read(kCpuid, 1), [sizes] = await dap.read(kSizes, 1);
-  if ((cpu >>> 4 & 0xFFF) !== 0xC23 || (sizes & 0xFFFF) !== kFlashSize / 1024) throw new Error('Это не процессор FNIRSI DSO Pro, прошивать нельзя');
-  if ((await dap.read(kObr, 1))[0] & 2) throw new Error('Flash защищена от чтения: в приборе сток. Первую прошивку страница пока не умеет, порядок описан ниже');
+  const [cpu] = await dap.read(kCpuid, 1), foreign = 'Это не процессор FNIRSI DSO Pro, прошивать нельзя';
+  if ((cpu >>> 4 & 0xFFF) !== 0xC23) throw new Error(foreign);
+  // До чтения kSizes: на защищённом чипе оно кончается ошибкой, и вместо причины был бы сбой связи.
+  if (await isProtected(dap)) throw new Error('Flash защищена от чтения: в приборе сток. Первую прошивку страница пока не умеет, порядок описан ниже');
+  const [sizes] = await dap.read(kSizes, 1);
+  if ((sizes & 0xFFFF) !== kFlashSize / 1024) throw new Error(foreign);
   if ((await dap.read(kWrpr, 1))[0] !== kBlank) throw new Error('Часть flash защищена от записи: обновление остановилось бы посередине. Прибор не тронут');
   const head = await dap.read(kFlash, 256), empty = noVectors(head);
   if (passport(head)) return empty ? 'interrupted' : 'ours';
@@ -114,7 +120,7 @@ async function resetHalt(dap: Dap) {
   }
 }
 
-async function resetRun(dap: Dap) {
+export async function resetRun(dap: Dap) {
   await retry(() => dap.run({ write: kDemcr, values: [0x0100_0000] }));
   await reset(dap);
   await retry(() => dap.run({ write: kDhcsr, values: [0xA05F_0000] }));

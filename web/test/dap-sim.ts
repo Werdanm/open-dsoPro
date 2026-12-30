@@ -2,11 +2,14 @@
 // Посмотреть страницу без платы: npm run sim, затем адрес 127.0.0.1.
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { connect, type AddressInfo, type Socket } from 'node:net';
 import { resolve } from 'node:path';
 import { imageCrc } from '../src/flash.ts';
 
+// Программа чтения SPI-флеш из scope.py: страница должна загружать ту же самую.
+const kReader = readFileSync(resolve(import.meta.dirname, '../../tools/scope.py'), 'utf8').match(/SPI_READER = \[(.*?)\]/)![1].split(',').map(Number);
 const kSim = resolve(import.meta.dirname, '../../.pio/build/sim/program.exe');
 
 /** Порт отладчика симулятора: команда и ответ заканчиваются байтом 0x1A. */
@@ -46,6 +49,23 @@ export class Chip {
   wrong: string[] = [];                                      // что настоящий контроллер не принял бы
   resets = 0;
   eraseMs = 3;
+  stock = false;                                             // работающая прошивка отключает SWD
+  wired = true;                                              // провод NRST подключён
+  held = false;                                              // прибор держат в сбросе
+  spi = new Uint8Array(1 << 21).fill(0xFF);
+  spiWrites: number[] = [];                                  // команды SPI-флеш, которые что-то меняют
+  id = [0xEF, 0x40, 0x15];                                   // так называет себя SPI-флеш, последнее это размер
+  readMs = 0;                                                // сколько работает программа страницы в RAM
+  private reading = 0;                                       // до какого времени она работает
+  private stopped = false;                                   // процессор стоит на её последней команде, bkpt
+  exec: ((regs: Map<number, number>) => void) | null = null;   // исполнить программу страницы в RAM
+  private readonly regs = new Map<number, number>();
+  private data = 0;
+  private selected = false;
+  private command: number[] = [];
+  private answer = 0;
+  private readonly setup = new Map<number, number>();
+  get deaf() { return this.stock && !this.held && !this.halted; }
   private vectorCatch = false;
   private wasReset = false;
   private locked = true;
@@ -57,6 +77,35 @@ export class Chip {
   private until = 0;
   get frozen() { return this.halted || !this.runs; }
   get busy() { return performance.now() < this.until; }
+  /** Линия сброса. Пока она прижата, доступны только регистры отладки. */
+  reset(low: boolean) {
+    if (!this.wired || low === this.held) return;
+    this.held = low;
+    if (low) { this.halted = false; this.selected = false; this.setup.clear(); } else this.restart();
+  }
+  private get working() { return performance.now() < this.reading; }
+  private restart() {
+    this.reading = 0;
+    this.stopped = false;
+    this.resets++;
+    this.wasReset = true;
+    this.halted = this.vectorCatch;
+    this.fresh = !this.halted;
+    this.locked = true;
+    this.key = this.jammed = false;
+    this.cr = this.sr = this.until = 0;
+    if (!this.halted) this.runs = this.stock || this.bootable();
+  }
+  /** Байт туда и байт обратно по SPI. */
+  exchange(b: number): number {
+    if (!this.selected || !this.halted || this.setup.get(0x4001_3000) !== 0x344 || this.setup.get(0x4001_0800) !== 0xB4B4_4444) { this.bad('SPI не настроен'); return 0xFF; }
+    this.command.push(b);
+    const [c, x, y, z] = this.command, n = this.command.length;
+    if (n === 1 && ![0xAB, 0x9F, 5, 3].includes(b)) this.spiWrites.push(b);
+    if (c === 0x9F) return [0xFF, ...this.id][n - 1] ?? 0;
+    if (c === 5) return n > 1 ? 0 : 0xFF;
+    return c === 3 && n > 4 ? this.spi[(x << 16 | y << 8 | z) + n - 5 & this.spi.length - 1] : 0xFF;
+  }
   has(a: number) { return a < 0x2000_0000 || a >= 0x4000_0000; }
   word(at: number) { return new DataView(this.flash.buffer).getUint32(at, true); }
 
@@ -73,6 +122,11 @@ export class Chip {
 
   /** null: ошибка шины. */
   read(a: number): number | null {
+    if (this.held && a < 0xE000_0000) return this.bad('чтение памяти под сбросом');
+    if (this.protect && (a < 0x0804_0000 || a >= 0x1FFF_0000 && a < 0x2000_0000)) return null;   // измерено на приборе со стоком
+    if (a === 0xE004_2000) return 0x1309_0414;
+    if (a >= 0x1FFF_F7E8 && a < 0x1FFF_F7F4) return 0x0403_0201 + (a & 0xF);
+    if (a === 0x4001_300C) return this.answer;
     if (a >= 0x0800_0000 && a < 0x0804_0000) return this.word(a - 0x0800_0000);
     if (a === 0x4002_200C) return this.sr | (this.busy ? 1 : 0);
     if (a === 0x4002_2010) return this.cr | (this.locked ? 0x80 : 0);
@@ -80,11 +134,21 @@ export class Chip {
     if (a === 0x4002_2020) return this.writeProtect;
     if (a === 0xE000_ED00) return 0x412F_C231;
     if (a === 0x1FFF_F7E0) return 48 << 16 | 256;
-    if (a === 0xE000_EDF0) { const v = (this.halted ? 0x2_0000 : 0) | (this.wasReset ? 0x200_0000 : 0); this.wasReset = false; return v; }
+    if (a === 0xE000_EDF0) { const v = 0x1_0000 | (this.halted && !this.working ? 0x2_0000 : 0) | (this.wasReset ? 0x200_0000 : 0); this.wasReset = false; return v; }
     if (a === 0xE000_EDFC) return 0x0100_0000 | Number(this.vectorCatch);
     return this.bad(`чтение 0x${a.toString(16)}`);
   }
   write(a: number, v: number, halves: boolean): true | null {
+    if (this.held && a < 0xE000_0000) return this.bad('запись в память под сбросом');
+    if (this.working && a !== 0xE000_EDF0) return this.bad(`запись 0x${a.toString(16)}, пока работает программа в RAM`);
+    if (a === 0xE000_EDF0 && (v & 3) === 3) this.reading = 0;
+    if (a === 0xE000_EDF8) { this.data = v; return true; }
+    if (a === 0xE000_EDF4) { if (!this.halted) return this.bad('регистры при работающем процессоре'); this.regs.set(v & 31, this.data); return true; }
+    if (a === 0x4001_1010 || a === 0x4001_1014) { if (v !== 16) return this.bad('чужая ножка'); this.selected = a === 0x4001_1014; this.command = []; return true; }
+    if (a === 0x4001_300C) { this.answer = this.exchange(v); return true; }
+    if ([0x4002_1018, 0x4001_1000, 0x4001_0800, 0x4001_3000].includes(a)) { this.setup.set(a, v); return true; }
+    if (a === 0xE000_EDF0 && this.halted && (v & 3) === 1 && this.regs.has(15)) { this.exec!(this.regs); this.regs.clear(); this.reading = performance.now() + this.readMs; this.stopped = true; return true; }
+    if (a === 0xE000_EDF0 && this.stopped && v & 1) return true;   // снова встал на том же bkpt
     if (a >= 0x0800_0000 && a < 0x0804_0000) {
       if (!this.halted) return this.bad('запись во flash при работающем процессоре');
       if (this.locked || this.cr !== 1 || !halves) return this.bad(`запись во flash не по порядку, 0x${a.toString(16)}`);
@@ -119,14 +183,7 @@ export class Chip {
       if (!was && this.halted) this.fresh = false;
     } else if (a === 0xE000_EDFC) this.vectorCatch = !!(v & 1);
     else if (a === 0xE000_ED0C && v === 0x05FA_0004) {
-      this.resets++;
-      this.wasReset = true;
-      this.halted = this.vectorCatch;
-      this.fresh = !this.halted;
-      this.locked = true;
-      this.key = this.jammed = false;
-      this.cr = this.sr = this.until = 0;
-      if (!this.halted) this.runs = this.bootable();
+      this.restart();
     } else return this.bad(`запись 0x${a.toString(16)}`);
     return true;
   }
@@ -175,13 +232,23 @@ export async function start(signal: string | null = 'sine', port = 0, own = fals
     },
   };
   const chip = new Chip();
+  chip.exec = regs => {
+    const code = Array.from({ length: 6 }, (_, i) => frozen?.get(0x2000_0000 + i * 4)), from = regs.get(1)!, size = regs.get(2)!;
+    if (String(code) !== String(kReader) || regs.get(0) !== 0x4001_3000 || regs.get(15) !== 0x2000_0000 || !(regs.get(16)! & 0x0100_0000) || from + size > 0x2000_C000)
+      throw new Error('в RAM не та программа');
+    for (let at = 0; at < size; at += 4) {
+      let w = 0;
+      for (let i = 0; i < 4 && at + i < size; i++) w |= chip.exchange(0xFF) << i * 8;
+      frozen!.set(from + at, w >>> 0);
+    }
+  };
   let tar = 0, power = 0, grow = true, halves = false, sticky = false;
 
   async function transfer(d: Buffer): Promise<Buffer> {
     const total = d[2], words: number[] = [];
     let at = 3, done = 0;
     const stop = fake.fail?.(d) ?? 0;
-    if (stop < 0) return reply(0, 7, []);
+    if (stop < 0 || chip.deaf) return reply(0, 7, []);
     const late = fake.late?.(d) ?? 0;
     await ram.follow();
     const list: { q: number; v: number }[] = [];
@@ -288,7 +355,7 @@ export async function start(signal: string | null = 'sine', port = 0, own = fals
     for (let i = 0; own && sockets.size && i < 20; i++) await new Promise(ok => setTimeout(ok, 50));   // своя прошивка ждёт, пока уйдёт прошлый
     const why = own && sockets.size ? 4001 : own && req.headers.origin === 'null' ? 4003 : 0;
     if (!why) sockets.add(s);
-    s.on('close', () => sockets.delete(s));
+    s.on('close', () => { sockets.delete(s); if (own && !why) chip.reset(false); });   // wireless-esp8266-dap линию сброса не отпускает
     const key = createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
     s.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${key}\r\n\r\n`);
     if (why) { s.end(Buffer.from([0x88, 2, why >> 8, why & 255])); return; }
@@ -307,6 +374,7 @@ export async function start(signal: string | null = 'sine', port = 0, own = fals
         if (code === 8) { s.end(); return; }
         last = last.then(async () => {
           if (body[0] === 5 || own && body[0] >= 0x80) fake.exchanges++;
+          if (body[0] === 0x10 && body[2] & 0x80) chip.reset(!(body[1] & 0x80));
           const r = body[0] === 5 ? await transfer(body) : own && body[0] >= 0x80 ? await ownCommand(body)
             : own && body[0] === 0 ? Buffer.concat([Buffer.from([0, 12]), Buffer.from('open-dsoPro\0')]) : Buffer.from([body[0], body[0] === 2 ? 1 : 0]);
           s.write(Buffer.concat([r.length < 126 ? Buffer.from([0x82, r.length]) : Buffer.from([0x82, 126, r.length >> 8, r.length & 255]), r]));

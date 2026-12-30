@@ -1,7 +1,8 @@
 // Страница: экран прибора и его кнопки.
 import { Dap } from './dap.ts';
 import { type Key, kHeight, kKeys, kWidth, Scope } from './scope.ts';
-import { type Image, inspect, installed, interrupted, parseImage, update } from './flash.ts';
+import { copySpi, haltUnderReset, keyEmpty, letRun, type SpiCopy, StillHeld } from './stock.ts';
+import { crc32, type Image, inspect, installed, interrupted, parseImage, update } from './flash.ts';
 import { FilePanel, save as saveFile } from './files.ts';
 import { Painter } from './screen.ts';
 
@@ -72,11 +73,11 @@ function drop(message: string, bad = false) {
   old?.dap.close();
 }
 
-async function dial() {
+async function dial(attach = (dap: Dap) => dap.connect()) {
   const address = host.value.trim();
   if (!/^[\w.-]+$/.test(address)) throw new Error('Это не имя и не IP-адрес');
   const dap = await Dap.open(address);
-  try { await dap.connect(); } catch (e) { dap.close(); throw e; }
+  try { await attach(dap); } catch (e) { dap.close(); throw e; }
   try { localStorage.setItem(kHostKey, address); } catch { /* хранилище запрещено: адрес просто не запомнится */ }
   return dap;
 }
@@ -219,12 +220,16 @@ for (const t of kTabs) $(`tab-${t}`).onclick = e => { openTab(t); (e.currentTarg
 const updateButton = $<HTMLButtonElement>('update'), pick = $<HTMLButtonElement>('pick'), file = $<HTMLInputElement>('file');
 const progress = $<HTMLProgressElement>('progress'), flashStatus = $('flashStatus');
 const tell = (text: string, bad = false) => { flashStatus.textContent = text; flashStatus.classList.toggle('bad', bad); };
+const spiButton = $<HTMLButtonElement>('spiCopy'), spiCheck = $<HTMLButtonElement>('spiCheck'), spiFile = $<HTMLInputElement>('spiFile');
+let spi: SpiCopy | null = null;                              // последняя снятая копия, с ней сверяется выбранный файл
 const title = (b: { version: string; id: string }) => `${b.version}, сборка ${b.id}`;
 
 function lockButtons() {
   connect.disabled = host.disabled = opening || flashing;
   pick.disabled = flashing;
   updateButton.disabled = opening || flashing || !image;
+  spiButton.disabled = opening || flashing;
+  spiCheck.disabled = flashing || !spi;
 }
 
 function choose(next: Image, from: string) {
@@ -304,6 +309,63 @@ async function flash(next: Image) {
     void showCurrent();
   }
 }
+
+function tellSpi(text: string, bad = false) { $('spiStatus').textContent = text; $('spiStatus').classList.toggle('bad', bad); }
+
+async function saveSpi() {
+  if (flashing || opening) return;
+  flashing = true;
+  spi = null;
+  lockButtons();
+  spiButton.blur();
+  const bar = $<HTMLProgressElement>('spiProgress'), old = link;
+  let dap: Dap | null = null, touched = false, halted = false;
+  const halt = (d: Dap) => { touched = true; return haltUnderReset(d); };
+  try {
+    tellSpi('Подключаюсь под сбросом…');
+    say('Идёт копирование SPI-флеш');
+    dap = old && await quiet(old);
+    if (dap) await halt(dap); else dap = await dial(halt);
+    halted = true;
+    bar.hidden = false;
+    const copy = await copySpi(dap, share => { bar.value = share; tellSpi(`Читаю дважды и сравниваю: ${Math.floor(share * 100)} %`); });
+    // Под защитой номер чипа не прочитать, поэтому копии различаются датой и суммой. Такую же CRC32 печатает scope.py.
+    const day = new Date(), two = (v: number) => String(v).padStart(2, '0'), sum = crc32(copy.data).toString(16).padStart(8, '0');
+    const file = `dsopro-spi-${day.getFullYear()}-${two(day.getMonth() + 1)}-${two(day.getDate())}-${sum}.bin`;
+    saveFile(file, new Blob([copy.data]));
+    spi = copy;
+    const runs = await letRun(dap).catch(() => null);         // null: неясно
+    if (!runs || !await open(dap)) { dap.close(); say('Не подключено'); }
+    tellSpi([`Копия снята, браузер сохраняет ${file}. Теперь нажмите «Проверить сохранённый файл» и выберите его.`,
+      `CRC32 ${sum}.`,
+      copy.chip ? `Номер чипа ${copy.chip}, запишите его.` : 'Номер чипа не прочитался, под защитой так и бывает.',
+      keyEmpty(copy.data) ? 'Внимание: ключа активации в приборе нет, на сток с этой копией не вернуться.' : '',
+      runs ? '' : runs === null ? 'Если экран прибора не загорелся, выключите и включите его.' : 'Выключите и включите прибор: сам он после копирования не запустится.'].filter(Boolean).join(' '), keyEmpty(copy.data));
+  } catch (e) {
+    const runs = halted && dap?.isOpen && await letRun(dap).catch(() => false);
+    dap?.close();
+    tellSpi(`Копия не снята: ${(e as Error).message}. ${runs || !touched || e instanceof StillHeld ? '' : 'Если экран прибора погас или застыл, выключите и включите его.'}`, true);
+    say('Не подключено');
+  } finally {
+    flashing = false;
+    bar.hidden = true;
+    lockButtons();
+    void showCurrent();
+  }
+}
+spiButton.onclick = () => void saveSpi();
+spiCheck.onclick = () => { spiCheck.blur(); spiFile.click(); };
+spiFile.onchange = async () => {
+  const chosen = spiFile.files?.[0], copy = spi;
+  spiFile.value = '';
+  if (!chosen || !copy) return;
+  // Сохранил ли браузер файл, странице не видно. Поэтому сверяем сам файл, целиком.
+  const d = chosen.size === copy.data.length ? new Uint8Array(await chosen.arrayBuffer().catch(() => new ArrayBuffer(0))) : null;
+  const good = d?.length === copy.data.length && d.every((v, i) => v === copy.data[i]);
+  tellSpi(good ? `Файл ${chosen.name} совпадает с памятью прибора. Храните его: он подходит только к этому прибору. ${keyEmpty(copy.data) ? 'Ключа активации в нём нет, на сток с ним не вернуться.'
+      : 'Здесь калибровка и ключ активации, но не сама стоковая прошивка. Подходит ли ключ, страница не проверяет.'}`
+    : `${chosen.name}: это не та копия или она записалась не целиком. Выберите другой файл или снимите копию снова.`, !good || keyEmpty(copy.data));
+};
 
 updateButton.onclick = () => { if (image) void flash(image); };
 pick.onclick = () => { pick.blur(); file.click(); };
