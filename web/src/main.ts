@@ -1,8 +1,8 @@
 // Страница: экран прибора и его кнопки.
 import { Dap } from './dap.ts';
 import { type Key, kHeight, kKeys, kWidth, Scope } from './scope.ts';
-import { copySpi, haltForCopy, haltUnderReset, keyEmpty, letRun, sameDevice, type SpiCopy, StillHeld } from './stock.ts';
-import { crc32, type Image, inspect, installed, installOverStock, interrupted, moreRam, parseImage, update } from './flash.ts';
+import { copySpi, haltForCopy, haltUnderReset, keyEmpty, letRun, restoreSpi, sameDevice, type SpiCopy, StillHeld } from './stock.ts';
+import { crc32, type Image, inspect, installed, installOverStock, interrupted, moreRam, parseImage, parseStock, restoreFlash, update } from './flash.ts';
 import { FilePanel, save as saveFile } from './files.ts';
 import { Painter } from './screen.ts';
 import { readVariant2 } from './transfer/image.ts';
@@ -238,6 +238,7 @@ function lockButtons() {
   spiCheck.disabled = flashing || !spi;
   var2.disabled = opening || flashing;
   var2Check.disabled = flashing || !flashCopy;
+  $<HTMLButtonElement>('spiBack').disabled = $<HTMLButtonElement>('flashBack').disabled = opening || flashing;
   installButton.disabled = opening || flashing || !image;
 }
 
@@ -430,6 +431,70 @@ var2File.onchange = async () => {
   tellVar(flashSaved ? `Файл ${chosen.name} совпадает с памятью прибора. Храните его вместе с копией SPI-флеш.`
     : `${chosen.name}: это не та копия или она записалась не целиком. Выберите другой файл или снимите копию снова.`, !flashSaved);
 };
+
+// ---- возврат на сток
+const backBar = $<HTMLProgressElement>('backProgress');
+const tellBack = (text: string, bad = false) => { $('backStatus').textContent = text; $('backStatus').classList.toggle('bad', bad); };
+
+/** Остановить прибор, записать в него, отпустить. Что получилось, говорит write. */
+async function restore(what: string, write: (dap: Dap, progress: (share: number) => void) => Promise<string>) {
+  if (flashing || opening) return;
+  flashing = true;
+  lockButtons();
+  const old = link;
+  let dap: Dap | null = null;
+  try {
+    tellBack('Подключаюсь…');
+    say(`Идёт восстановление ${what}`);
+    dap = old && await quiet(old);
+    if (dap) await haltForCopy(dap); else dap = await dial(haltForCopy);
+    backBar.hidden = false;
+    backBar.value = 0;
+    tellBack(await write(dap, share => { backBar.value = share; tellBack(`Восстанавливаю ${what}: ${Math.floor(share * 100)} %`); }));
+  } catch (e) {
+    tellBack(`${(e as Error).message}. Выключите и включите прибор. Восстановление можно повторить.`, true);
+  } finally {
+    dap?.close();
+    say('Не подключено');
+    flashing = false;
+    backBar.hidden = true;
+    lockButtons();
+    void showCurrent();
+  }
+}
+
+/** Кнопка и выбор файла под ней. check бросает ошибку на чужом файле, до того как трогать прибор. */
+function fromFile(button: string, input: string, check: (d: Uint8Array) => void, start: (d: Uint8Array) => void) {
+  const open = $<HTMLButtonElement>(button), choose = $<HTMLInputElement>(input);
+  open.onclick = () => { open.blur(); choose.click(); };
+  choose.onchange = async () => {
+    const chosen = choose.files?.[0];
+    choose.value = '';
+    if (!chosen) return;
+    try {
+      const d = new Uint8Array(await chosen.arrayBuffer());
+      check(d);
+      start(d);
+    } catch (e) { tellBack(`${chosen.name}: ${(e as Error).message}`, true); }
+  };
+}
+
+fromFile('spiBack', 'spiBackFile', d => { if (d.length < 1 << 21 || keyEmpty(d)) throw new Error('это не полная копия SPI-флеш с ключом активации'); }, d => {
+  if (!confirm('Файлы, настройки и калибровка в SPI-флеш станут такими, как в копии. Ключ активации не трогается. Восстановить?')) return;
+  void restore('SPI-флеш', async (dap, progress) => {
+    const n = await restoreSpi(dap, d, progress);
+    await letRun(dap).catch(() => false);
+    return `SPI-флеш совпадает с копией там, где пишет open-dsoPro. Переписано секторов: ${n}. Если экран прибора не загорелся, выключите и включите его.`;
+  });
+});
+
+fromFile('flashBack', 'flashBackFile', parseStock, d => {
+  if (!confirm('open-dsoPro сотрётся, вместо неё запишется прошивка из файла. Берите копию только с этого прибора. SPI-флеш восстановите до этого. Записать?')) return;
+  void restore('прошивки', async (dap, progress) => {
+    await restoreFlash(dap, d, progress);
+    return 'Прошивка из файла записана и сверена. Выключите и включите прибор.';
+  });
+});
 
 // ---- установка поверх стока
 const tellInstall = (text: string, bad = false) => { $('installStatus').textContent = text; $('installStatus').classList.toggle('bad', bad); };

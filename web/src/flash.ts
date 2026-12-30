@@ -239,6 +239,43 @@ export async function installOverStock(dap: Dap, image: Image, progress: (share:
   }
 }
 
+/** Проверить копию стоковой прошивки до того, как трогать прибор. */
+export function parseStock(d: Uint8Array): Uint8Array {
+  if (d.length !== kFlashSize) throw new Error('Нужна копия всей внутренней flash, ровно 256 КБ');
+  const w = words(d), [stack, start] = w;
+  if (stack <= kRam || stack > kRam + kRamSize || !(start & 1) || start < kFlash || start >= kFlash + kFlashSize) throw new Error('Это не копия внутренней flash');
+  if (passport(w.subarray(0, 256))) throw new Error('Это open-dsoPro, а не стоковая прошивка');
+  return d;
+}
+
+/**
+ * Вернуть стоковую прошивку из копии. Прибор уже остановлен haltForCopy. Начало flash с адресом запуска пишется последним: пока копия
+ * не легла целиком, прибор не запустится, и SWD остаётся открытым для повтора. Защиту от чтения обратно не ставим.
+ */
+export async function restoreFlash(dap: Dap, data: Uint8Array, progress: (share: number) => void) {
+  const all = words(parseStock(data)), size = kPage / 4, pages = all.length / size, part = (i: number) => all.subarray(i * size, (i + 1) * size);
+  const [cpu] = await dap.read(kCpuid, 1), [kind] = await dap.read(kChip, 1);
+  if ((cpu >>> 4 & 0xFFF) !== 0xC23 || (kind & 0xFFF) !== 0x414) throw new Error('Это не процессор FNIRSI DSO Pro');
+  if (await isProtected(dap)) throw new Error('Flash защищена от чтения: в приборе уже стоит сток. Прибор не тронут');
+  if (((await dap.read(kSizes, 1))[0] & 0xFFFF) !== kFlashSize / 1024) throw new Error('Это не процессор FNIRSI DSO Pro');
+  if ((await dap.read(kWrpr, 1))[0] !== kBlank) throw new Error('Часть flash защищена от записи. Прибор не тронут');
+  progress(0);
+  await massErase(dap);
+  for (let i = 1; i < pages; i++) {
+    if (part(i).some(v => v !== kBlank)) await page(dap, kFlash + i * kPage, () => program(dap, kFlash + i * kPage, part(i)));
+    progress(i / pages);
+  }
+  await same(dap, kFlash + kPage, all.subarray(size), 'повторная сверка не сошлась');
+  await page(dap, kFlash, async () => {
+    await program(dap, kFlash + 8, part(0).subarray(2));
+    await program(dap, kFlash, part(0).subarray(0, 2));
+  });
+  progress(1);
+  await retry(() => dap.run({ write: kCr, values: [kLock] }, { write: kDemcr, values: [0] }));
+  // Сток сразу отключает SWD, поэтому после сброса спрашивать прибор уже не о чем.
+  await dap.run({ write: kAircr, values: [0x05FA_0004] }).catch(e => { if (!(e instanceof TransferError)) throw e; });
+}
+
 /** Записать в стёртое место и сразу сверить. */
 async function program(dap: Dap, at: number, w: Uint32Array) {
   await dap.run({ write: kCr, values: [kProgram] });

@@ -210,6 +210,25 @@
     <progress id="spiProgress" max="1" value="0" hidden></progress>
     <p id="spiStatus" role="status"></p>
     <p class="hint">Копия ничего не стирает, но прибор на это время остановится. Пока в приборе сток, нужен NRST.</p>
+
+    <h3>Вернуть сток</h3>
+    <p>Нужны копии, снятые с этого же прибора. Пока в приборе open-dsoPro, NRST не нужен.</p>
+
+    <h4>1. Восстановить SPI-флеш</h4>
+    <p>Переписываются только отличающиеся секторы там, где пишет open-dsoPro: файлы, настройки и калибровка. Ключ активации не трогается.</p>
+    <div class="row">
+      <button id="spiBack">Выбрать копию SPI-флеш…</button>
+      <input id="spiBackFile" type="file" accept=".bin" hidden>
+    </div>
+
+    <h4>2. Восстановить прошивку</h4>
+    <p>Копия внутренней flash, 256 КБ. <b>Без неё вернуться на сток нельзя.</b></p>
+    <div class="row">
+      <button id="flashBack">Выбрать копию внутренней flash…</button>
+      <input id="flashBackFile" type="file" accept=".bin" hidden>
+    </div>
+    <progress id="backProgress" max="1" value="0" hidden></progress>
+    <p id="backStatus" role="status"></p>
   </section>
 </main>
 <!-- main.ts -->

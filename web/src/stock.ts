@@ -140,3 +140,78 @@ export async function letRun(dap: Dap): Promise<boolean> {
   await resetRun(dap);
   return true;
 }
+
+// Куда пишет наша прошивка (src/core/hal.hpp): файлы, настройки, калибровка. Только это и может отличаться от копии по нашей вине.
+// Ключ активации (0x190000...0x192FFF) сюда не входит и не пишется никогда.
+const kSector = 4096, kKeyLast = 0x19_3000;
+const kOurs: [number, number][] = [[0, 0x12_C000], [0x13_6000, 0x13_7000], [0x13_B000, 0x13_C000]];
+
+type Ask = (command: number[], size: number) => Promise<Uint8Array>;
+const at3 = (a: number) => [a >> 16, a >> 8 & 255, a & 255];
+
+/** Команда микросхеме SPI-флеш без ответа: байты порциями, выбор микросхемы держится между обменами. Не повторять по частям. */
+async function send(dap: Dap, bytes: ArrayLike<number>) {
+  await dap.run({ write: kPortC + kClear, values: [kSelect] });
+  for (let i = 0; i < bytes.length; i += 60)
+    await dap.run(...Array.from(bytes).slice(i, i + 60).flatMap(b => [{ write: kSpi + 12, values: [b] }, { read: kSpi + 12, count: 1 }]));
+  await dap.run({ write: kPortC + kSet, values: [kSelect] });
+}
+
+async function idleSpi(get: Ask) {
+  for (const from = Date.now(); (await get([0x05], 1))[0] & 1;) if (Date.now() - from > 3000) throw new Error('SPI-флеш прибора не закончила запись');
+}
+
+/**
+ * Команда, меняющая флеш: разрешить запись, отдать и дождаться конца. Повтор после сбоя безвреден: стирание и запись тех же данных
+ * дают то же самое. Оборванная команда кончается, когда отпускают выбор микросхемы.
+ */
+async function change(dap: Dap, get: Ask, bytes: number[]) {
+  await retry(async () => {
+    await dap.run({ write: kPortC + kSet, values: [kSelect] });
+    await idleSpi(get);
+    await send(dap, [0x06]);
+    await send(dap, bytes);
+    await idleSpi(get);
+  });
+}
+
+/** Стереть сектор, записать и сверить. Не сошлось: ещё раз с начала. */
+async function writeSector(dap: Dap, get: Ask, at: number, data: Uint8Array) {
+  if (!kOurs.some(([from, to]) => at >= from && at + kSector <= to)) throw new Error('Сюда писать нельзя');
+  for (let left = 2; left >= 0; left--) {
+    await change(dap, get, [0x20, ...at3(at)]);
+    for (let p = 0; p < kSector; p += 256) {
+      const page = data.subarray(p, p + 256);
+      if (page.some(v => v !== 0xFF)) await change(dap, get, [0x02, ...at3(at + p), ...page]);
+    }
+    if ((await retry(() => get([3, ...at3(at)], kSector))).every((v, i) => v === data[i])) return;
+  }
+  throw new Error(`SPI-флеш: записалось не то по адресу 0x${at.toString(16)}`);
+}
+
+/**
+ * Вернуть SPI-флеш к копии там, где пишет наша прошивка: переписываются только отличающиеся секторы. Прибор уже остановлен haltForCopy.
+ * Копия должна быть с этого прибора: сверяется ключ. Возвращает, сколько секторов переписано.
+ */
+export async function restoreSpi(dap: Dap, copy: Uint8Array, progress: (share: number) => void): Promise<number> {
+  const { get, power } = await openSpi(dap);
+  if (copy.length !== 1 << power) throw new Error(`Нужна полная копия SPI-флеш, ${(1 << power) / 1024 / 1024} МБ`);
+  if (keyEmpty(copy)) throw new Error('В этой копии нет ключа активации: это не копия SPI-флеш стока');
+  const key = await get([3, ...at3(kKeyAt)], kKeyLast - kKeyAt);
+  if (key.some((v, i) => v !== copy[kKeyAt + i])) throw new Error('Ключ в приборе не тот, что в копии: копия с другого прибора. Ничего не записано');
+
+  const differ: number[] = [], total = kOurs.reduce((n, [from, to]) => n + to - from, 0);
+  let done = 0;
+  for (const [from, to] of kOurs) for (let at = from; at < to; at += kBlock) {
+    const part = await get([3, ...at3(at)], Math.min(kBlock, to - at));
+    for (let s = 0; s < part.length; s += kSector) if (part.subarray(s, s + kSector).some((v, i) => v !== copy[at + s + i])) differ.push(at + s);
+    done += part.length;
+    progress(done / total / 2);
+  }
+  for (const [n, at] of differ.entries()) {
+    await writeSector(dap, get, at, copy.subarray(at, at + kSector));
+    progress(0.5 + (n + 1) / differ.length / 2);
+  }
+  progress(1);
+  return differ.length;
+}

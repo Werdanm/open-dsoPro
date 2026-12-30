@@ -62,6 +62,8 @@ export class Chip {
   private readonly regs = new Map<number, number>();
   private data = 0;
   private selected = false;
+  spiErased: number[] = [];                                  // стёртые секторы SPI-флеш
+  private writeEnabled = false;
   private optionKey = false;
   private optionOpen = false;                                // можно менять option bytes
   private optionsErased = false;
@@ -104,6 +106,16 @@ export class Chip {
     if (this.unprotected) this.protect = this.unprotected = false;
     this.cr = this.sr = this.until = 0;
     if (!this.halted) this.runs = this.stock || this.bootable();
+  }
+  /** Микросхему отпустили: теперь она выполняет запись и стирание. */
+  private spiDone() {
+    const [c, x, y, z] = this.command, at = (x << 16 | y << 8 | z) & this.spi.length - 1;
+    if (c === 0x06) { this.writeEnabled = true; return; }
+    if (c !== 0x20 && c !== 0x02) return;
+    if (!this.writeEnabled) { this.bad('запись в SPI-флеш без разрешения'); return; }
+    this.writeEnabled = false;
+    if (c === 0x20 && this.command.length === 4) { this.spi.fill(0xFF, at & ~4095, (at & ~4095) + 4096); this.spiErased.push(at >> 12); }
+    if (c === 0x02) this.command.slice(4).forEach((v, i) => { this.spi[(at & ~255) + (at + i & 255)] &= v; });
   }
   /** Байт туда и байт обратно по SPI. */
   exchange(b: number): number {
@@ -153,7 +165,7 @@ export class Chip {
     if (a === 0xE000_EDF0 && (v & 3) === 3) this.reading = 0;
     if (a === 0xE000_EDF8) { this.data = v; return true; }
     if (a === 0xE000_EDF4) { if (!this.halted) return this.bad('регистры при работающем процессоре'); this.regs.set(v & 31, this.data); return true; }
-    if (a === 0x4001_1010 || a === 0x4001_1014) { if (v !== 16) return this.bad('чужая ножка'); this.selected = a === 0x4001_1014; this.command = []; return true; }
+    if (a === 0x4001_1010 || a === 0x4001_1014) { if (v !== 16) return this.bad('чужая ножка'); if (a === 0x4001_1010 && this.selected) this.spiDone(); this.selected = a === 0x4001_1014; this.command = []; return true; }
     if (a === 0x4001_300C) { this.answer = this.exchange(v); return true; }
     if ([0x4002_1018, 0x4001_1000, 0x4001_0800, 0x4001_3000].includes(a)) { this.setup.set(a, v); return true; }
     if (a === 0xE000_EDF0 && this.halted && (v & 3) === 1 && this.regs.has(15)) { this.exec!(this.regs); this.regs.clear(); this.reading = performance.now() + this.readMs; this.stopped = true; return true; }

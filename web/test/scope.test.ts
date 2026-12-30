@@ -5,8 +5,8 @@ import { gunzipSync } from 'node:zlib';
 import { niceStep } from '../src/plot.ts';
 import { parseRecording, seconds, toCsv, unpackRecording, volts } from '../src/raw.ts';
 import { Dap } from '../src/dap.ts';
-import { imageCrc, inspect, installed, installOverStock, moreRam, parseImage, update } from '../src/flash.ts';
-import { copySpi, haltForCopy, haltUnderReset, keyEmpty, letRun, sameDevice, StillHeld } from '../src/stock.ts';
+import { imageCrc, inspect, installed, installOverStock, moreRam, parseImage, parseStock, restoreFlash, update } from '../src/flash.ts';
+import { copySpi, haltForCopy, haltUnderReset, keyEmpty, letRun, sameDevice, restoreSpi, StillHeld } from '../src/stock.ts';
 import { type Key, Scope, unpack } from '../src/scope.ts';
 import { type Chip, start, type Fake } from './dap-sim.ts';
 
@@ -445,6 +445,38 @@ test('защищённый чип другого объёма: сообщени�
     chip.flashKb = 512;
     await haltUnderReset(dap);
     await assert.rejects(installOverStock(dap, parseImage(firmwareFile(20_000, '1.0', 1)), () => {}), /уже стёрта.*не процессор/);
+  } finally { dap.close(); fake.close(); }
+});
+
+test('возврат на сток: SPI-флеш и прошивка', async () => {
+  const fake = await start(null, 0, own), { chip } = fake;
+  const dap = await Dap.open('127.0.0.1', fake.port);
+  try {
+    chip.flash.set(firmwareFile(6000, '0.3', 1));
+    for (let i = 0; i < chip.spi.length; i += 97) chip.spi[i] = i;
+    const copy = chip.spi.slice();
+    for (const at of [5, 0x13_6010, 0x13_B000]) chip.spi[at] ^= 0x5A;
+    const other = copy.slice();
+    other[0x19_0000] ^= 1;
+    chip.wired = false;
+    await haltForCopy(dap);
+    await assert.rejects(restoreSpi(dap, other, () => {}), /другого прибора/);
+    assert.deepEqual(chip.spiErased, []);
+    let n = 0;
+    fake.fail = d => ++n % 200 === 0 ? Math.max(1, d[2] - 1) : 0;   // редкие сбои проводов
+    assert.equal(await restoreSpi(dap, copy, () => {}), 3);
+    fake.fail = null;
+    assert.ok(Buffer.from(chip.spi).equals(copy));
+    assert.ok(chip.spiErased.every(s => s < 300 || s === 0x136 || s === 0x13B), 'ключ и чужие секторы не тронуты');
+
+    const stock = new Uint8Array(256 * 1024).fill(0xFF);
+    new DataView(stock.buffer).setUint32(0, 0x2000_8000, true);
+    new DataView(stock.buffer).setUint32(4, 0x0800_0201, true);
+    stock.fill(0x3C, 0x200, 9000);
+    assert.throws(() => parseStock(stock.subarray(0, 1024)), /256 КБ/);
+    await restoreFlash(dap, stock, () => {});
+    assert.ok(Buffer.from(chip.flash).equals(stock));
+    assert.deepEqual(chip.wrong, []);
   } finally { dap.close(); fake.close(); }
 });
 
