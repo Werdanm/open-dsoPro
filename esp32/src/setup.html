@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>open-dsoPro: Wi-Fi</title>
+<style>
+  :root { color-scheme: light dark; font: 16px/1.5 system-ui, sans-serif; }
+  body { margin: 0 auto; max-width: 480px; padding: 16px; }
+  label { display: block; margin: 12px 0; }
+  select, input, button { box-sizing: border-box; width: 100%; min-height: 44px; padding: 8px 12px; font: inherit; border: 1px solid #8894b4; border-radius: 8px; }
+  button { background: #f9b429; color: #111827; border: 0; font-weight: 600; }
+</style>
+<h1>Wi-Fi для осциллографа</h1>
+<p id="now">Смотрю, к какой сети подключена плата…</p>
+<form id="form">
+  <label>Сеть, только 2,4 ГГц<input id="ssid" list="nets" maxlength="32" required autocomplete="off"><datalist id="nets"></datalist></label>
+  <label>Пароль<input id="password" type="password" maxlength="63" autocomplete="off"></label>
+  <button>Подключить</button>
+</form>
+<p id="status" role="status"></p>
+<p><a href="/">Страница осциллографа</a></p>
+<script>
+const $ = id => document.getElementById(id), sleep = ms => new Promise(ok => setTimeout(ok, ms));
+const state = async () => (await fetch('/api/wifi')).json();
+const show = s => { $('now').textContent = s.connected ? `Плата в сети «${s.ssid}», адрес ${s.ip}` : s.ssid ? `Сеть «${s.ssid}» задана, но плата к ней не подключена` : 'Сеть ещё не задана'; };
+(async () => {
+  try { show(await state()); } catch { $('now').textContent = 'Плата не отвечает'; }
+  try { for (const n of await (await fetch('/api/scan')).json()) $('nets').append(new Option(n)); } catch { /* имя можно вписать самому */ }
+})();
+$('form').onsubmit = async e => {
+  e.preventDefault();
+  const button = document.querySelector('button'), say = t => { $('status').textContent = t; };
+  button.disabled = true;
+  try {
+    const r = await fetch('/api/wifi', { method: 'POST', body: $('ssid').value + '\n' + $('password').value });
+    if (!r.ok) throw new Error(await r.text());
+    say('Подключаюсь…');
+    for (let i = 0; i < 25; i++) {
+      await sleep(1000);
+      const s = await state().catch(() => null);              // плата меняет канал, связь может пропасть
+      if (s?.connected && s.ssid === $('ssid').value) {
+        show(s);
+        say(`Готово. Вернитесь в свою сеть и откройте http://dsopro.local или http://${s.ip}`);
+        return;
+      }
+    }
+    say('Не получилось. Проверьте имя и пароль. Если телефон отключился от сети open-dsoPro, подключите его снова');
+  } catch (e) { say(e.message); } finally { button.disabled = false; }
+};
+</script>
+</html>
