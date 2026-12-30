@@ -6,6 +6,7 @@
 // Прибор должен быть ВКЛЮЧЁН и работать (виден стоковый экран), подключаться надо БЕЗ сброса.
 import { type Dap, retry } from '../dap.ts';
 import { crc32 } from '../flash.ts';
+import { t } from '../lang.ts';
 
 const kFlash = 0x0800_0000, kFlashSize = 256 * 1024;
 const kRam = 0x2000_0000, kRamSize = 48 * 1024;
@@ -38,7 +39,7 @@ async function park(dap: Dap) {
   // исполняться и портить SRAM, а два одинаково неверных прохода сверка не поймала бы. При неудаче отменяем до DMA.
   for (const from = Date.now(); ((await dap.read(kIcsr, 1))[0] & kVectActive) !== kNmi;)
     if (Date.now() - from > 1000)
-      throw new Error('Ядро не вошло в служебный цикл, копирование отменено. Включите прибор, дождитесь стокового экрана и повторите, не сбрасывая его');
+      throw new Error(t('flash.coreNotParked'));
 }
 
 /** Один кусок: count слов из src (flash) в kBuf (SRAM) через DMA, затем вернуть прочитанное из SRAM. */
@@ -50,10 +51,10 @@ async function block(dap: Dap, src: number, count: number): Promise<Uint32Array>
     { write: kCh + 4, values: [count] },     // сколько слов
     { read: kCh + 4, count: 1 },
   ));
-  if (left !== count) throw new Error('DMA не настраивается: проверьте провода к ESP32 и питание прибора');
+  if (left !== count) throw new Error(t('flash.dmaSetup'));
   await dap.run({ write: kCh, values: [kM2M] });                   // пуск: в режиме память→память копирование идёт само
   for (const from = Date.now(); (await dap.read(kCh + 4, 1))[0] !== 0;)   // ждём, пока счётчик слов дойдёт до нуля
-    if (Date.now() - from > 2000) throw new Error(`DMA завис на 0x${src.toString(16).padStart(8, '0')}`);
+    if (Date.now() - from > 2000) throw new Error(t('flash.dmaStuck', { address: src.toString(16).padStart(8, '0') }));
   await dap.run({ write: kCh, values: [0] }, { write: kDma + 4, values: [0xF] });   // выключить канал, сбросить флаги канала 1
   return retry(() => dap.read(kBuf, count));
 }
@@ -78,15 +79,15 @@ async function onePass(dap: Dap, progress: (share: number) => void): Promise<Uin
  */
 export async function readVariant2(dap: Dap, progress: (share: number) => void): Promise<Copy> {
   const [cpu] = await dap.read(kCpuid, 1), [kind] = await dap.read(kChip, 1);   // до парковки: оба регистра читаются безвредно
-  if ((cpu >>> 4 & 0xFFF) !== 0xC23 || (kind & 0xFFF) !== 0x414) throw new Error('Это не процессор FNIRSI DSO Pro');
+  if ((cpu >>> 4 & 0xFFF) !== 0xC23 || (kind & 0xFFF) !== 0x414) throw new Error(t('chip.foreign'));
   const data = await onePass(dap, s => progress(s / 2));
   const again = await onePass(dap, s => progress(0.5 + s / 2));
-  if (data.some((v, i) => v !== again[i])) throw new Error('Два чтения не совпали, копия не сохранена. Попробуйте медленнее');
+  if (data.some((v, i) => v !== again[i])) throw new Error(t('flash.readsDiffer'));
   progress(1);
   // В начале flash должна быть таблица векторов: начальный SP в RAM и выровнен по слову, reset-вектор во flash и с Thumb-битом
   // (на Cortex-M адрес перехода всегда нечётный). Иначе прочитаны нули или мусор — например, ядро не работало.
   const view = new DataView(data.buffer), stack = view.getUint32(0, true), entry = view.getUint32(4, true);
   if (stack < kRam || stack > kRam + kRamSize || (stack & 3) || entry < kFlash || entry >= kFlash + kFlashSize || !(entry & 1))
-    throw new Error('В копии нет правильной таблицы векторов, похоже на мусор. Включите прибор, дождитесь стокового экрана и повторите, не сбрасывая его');
+    throw new Error(t('flash.noVectorTable'));
   return { data, crc: crc32(data) };
 }

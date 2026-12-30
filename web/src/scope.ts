@@ -3,6 +3,7 @@
 import { type Dap, type Op, TransferError, retry } from './dap.ts';
 import { crc32 } from './flash.ts';
 import { type Frame, kColumns, parse } from './screen.ts';
+import { t } from './lang.ts';
 
 const kRam = 0x2000_0000, kRamWords = 48 * 1024 / 4;
 const kMagic = [0x4F73_6444, 0x3178_6F42], kCrash = 0x4853_5243;
@@ -33,7 +34,7 @@ function join(parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
 /** Поток Kind::Picture в точки RGB565. */
 export function unpack(data: Uint8Array): Uint16Array {
   const screen = new Uint16Array(kWidth * kHeight), seen = new Uint8Array(screen.length);
-  const bad = () => new BadShot('Снимок испорчен по дороге');
+  const bad = () => new BadShot(t('scope.shotCorrupted'));
   const u16 = (i: number) => data[i] | data[i + 1] << 8;
   for (let at = 0; at < data.length;) {
     const x = u16(at), y = data[at + 2], w = u16(at + 3), h = data[at + 5], area = w * h;
@@ -51,7 +52,7 @@ export function unpack(data: Uint8Array): Uint16Array {
       }
     }
   }
-  if (seen.includes(0)) throw new BadShot('Снимок пришёл не целиком');
+  if (seen.includes(0)) throw new BadShot(t('scope.shotIncomplete'));
   return screen;
 }
 
@@ -80,18 +81,18 @@ export class Scope {
       }
       await sleep(500);
     }
-    throw new Error('В памяти прибора нет ящика: прошита не open-dsoPro, она старая или упала при запуске');
+    throw new Error(t('scope.noMailbox'));
   }
 
   private async ready() {
     if ((await this.dap.read(this.box + kData, 1))[0] === kCrash)
-      throw new Error('Прошивка прибора упала. Не выключая его, запустите scope.py crash: он покажет причину');
+      throw new Error(t('scope.crashed'));
     // RAM переживает сброс, и ящик мог остаться от прошлой прошивки. Живая прошивка двигает часы.
     const first = await this.ticks();
     for (const from = Date.now(); await this.ticks() === first; await sleep(50)) {
       if ((await this.dap.read(this.box + kStage, 1))[0] < kRunning) {
-        if (Date.now() - from > 10_000) throw new Error('Прибор не закончил запуск. Где застрял, покажет scope.py crash');
-      } else if (Date.now() - from > 5000) throw new Error('Прошивка в приборе не работает: её часы стоят. Выключите и включите прибор');
+        if (Date.now() - from > 10_000) throw new Error(t('scope.notStarted'));
+      } else if (Date.now() - from > 5000) throw new Error(t('scope.clockStopped'));
     }
     await this.drain();
   }
@@ -105,7 +106,7 @@ export class Scope {
       const now = await this.ticks();
       if ((now - start >>> 0) >= ms * kTicksPerMs) return;
       if (now !== seen) { seen = now; moved = Date.now(); }
-      else if (Date.now() - moved > 10_000) throw new Error('Прошивка не отвечает: часы прибора стоят');
+      else if (Date.now() - moved > 10_000) throw new Error(t('scope.notResponding'));
       await sleep(5);
     }
   }
@@ -114,7 +115,7 @@ export class Scope {
   async setKeys(mask: number, ms: number) {
     await retry(() => this.dap.run({ write: this.box + kKeyMask, values: [mask, ms] }));
     for (const from = Date.now(); (await this.dap.read(this.box + kKeyMs, 1))[0];) {
-      if (Date.now() - from > 10_000) throw new Error('Прибор не принимает нажатия');
+      if (Date.now() - from > 10_000) throw new Error(t('scope.keysRefused'));
       await sleep(5);
     }
   }
@@ -144,7 +145,7 @@ export class Scope {
   /** Одна команда целиком. После сбоя связи повторяем её до трёх раз: work знает, какая это попытка. */
   private command<T>(work: (attempt: number) => Promise<T>): Promise<T> {
     const result = this.last.then(async () => {
-      if (this.stopped) throw new Error('Прибор занят обновлением прошивки');
+      if (this.stopped) throw new Error(t('scope.busyUpdating'));
       for (let attempt = 0; ; attempt++) {
         try { return await work(attempt); } catch (e) {
           if (attempt === 2 || !(e instanceof TransferError || e instanceof BadShot)) throw e;
@@ -188,12 +189,12 @@ export class Scope {
   file(f: StoredFile): Promise<Uint8Array<ArrayBuffer>> {
     return this.command(async () => {
       const parts = (await this.ask(Cmd.Get, undefined, fileKey(f))).filter(p => p.kind === Kind.Bytes);
-      if (!parts.length) throw new Error(`Файла ${f.number}.${f.ext} на приборе уже нет, или он повреждён`);
+      if (!parts.length) throw new Error(t('scope.fileGoneOrDamaged', { number: f.number, ext: f.ext }));
       const all = join(parts.map(p => p.data));
       let at = 0;
-      for (const p of parts) { if (p.x !== at) throw new BadShot('Потерян кусок файла'); at += p.data.length; }
-      if (at !== parts[0].y) throw new BadShot('Файл пришёл не целиком');
-      if (f.crc !== undefined && crc32(all) !== f.crc) throw new Error(`Под номером ${f.number} на приборе уже другой файл. Обновите список`);
+      for (const p of parts) { if (p.x !== at) throw new BadShot(t('scope.filePieceLost')); at += p.data.length; }
+      if (at !== parts[0].y) throw new BadShot(t('scope.fileIncomplete'));
+      if (f.crc !== undefined && crc32(all) !== f.crc) throw new Error(t('scope.fileReplaced', { number: f.number }));
       return all;
     });
   }
@@ -202,10 +203,10 @@ export class Scope {
     return this.command(async attempt => {
       const reply = await this.words(Cmd.Delete, 1, fileKey(f), [f.crc ?? 0]), why = reply.get('error');
       if (reply.has('deleted') || (why === 'missing' || why === 'changed') && attempt) return;   // удалила прошлая попытка, ответ потерялся
-      throw new Error(why === 'roll' ? 'Идёт лента, удаление её порвало бы. Сначала нажмите RUN/STOP'
-        : why === 'changed' ? `Под номером ${f.number} на приборе уже другой файл, он не удалён`
-        : why === 'missing' ? `Файла ${f.number}.${f.ext} на приборе уже нет`
-        : why ? `Файл ${f.number}.${f.ext} не удалён: сбой флеш` : 'Прошивка в приборе старая: удалять файлы отсюда не умеет');
+      throw new Error(why === 'roll' ? t('scope.rollMode')
+        : why === 'changed' ? t('scope.fileReplacedKept', { number: f.number })
+        : why === 'missing' ? t('scope.fileGone', { number: f.number, ext: f.ext })
+        : why ? t('scope.deleteFailed', { number: f.number, ext: f.ext }) : t('scope.oldNoDelete'));
     });
   }
 
@@ -213,7 +214,7 @@ export class Scope {
   shot(): Promise<Uint16Array> {
     return this.command(async () => {
       const parts = await this.ask(Cmd.Shot);
-      if (parts.some(p => p.kind === Kind.OldPixels || p.kind === Kind.OldFill)) throw new Error('Прошивка в приборе старая и отдаёт снимки несжатыми: прошейте свежую');
+      if (parts.some(p => p.kind === Kind.OldPixels || p.kind === Kind.OldFill)) throw new Error(t('scope.oldUncompressed'));
       return unpack(join(parts.filter(p => p.kind === Kind.Picture).map(p => p.data)));
     });
   }
@@ -231,7 +232,7 @@ export class Scope {
       const columns = (y: number) => new Uint16Array(join(parts.filter(p => p.kind === Kind.Columns && p.y === y).map(p => p.data)).buffer);
       const beam = columns(0), ref = columns(1), frame = parse(text, beam, ref.length ? ref : null);
       if (frame.fields.get('drawn') === '0') return 'shot';
-      if (beam.length !== kColumns * 2 || ref.length && ref.length !== beam.length || !frame.fields.has('end')) throw new BadShot('Кривая пришла не целиком');
+      if (beam.length !== kColumns * 2 || ref.length && ref.length !== beam.length || !frame.fields.has('end')) throw new BadShot(t('scope.curveIncomplete'));
       return frame;
     });
   }

@@ -1,6 +1,7 @@
 // Связь с прибором через ESP32 с wireless-esp8266-dap. Один двоичный кадр WebSocket это одна команда CMSIS-DAP
 // (стандартный набор команд отладчика), ответ приходит таким же кадром. Дальше ESP32 говорит с процессором по SWD.
 // Каждый обмен ждёт сеть, поэтому обращения к памяти собираются в один кадр.
+import { t } from './lang.ts';
 
 // halves: слово пишется двумя половинами по 16 бит, иначе внутренняя flash не принимает.
 export type Op = { write: number; values: number[]; halves?: boolean } | { read: number; count: number };
@@ -14,9 +15,9 @@ const kMostWords = 250;                                      // у DAP счёт�
 const kReadMemory = 0x80, kStream = 0x81, kUnsure = 0x80;      // команды своей прошивки ESP32, описаны в esp32/src/dap.hpp
 const kOwnWords = 2000;                                      // её ответ не длиннее 8 КБ
 const kRam = 0x2000_0000;
-const kRefused: Record<number, string> = {                   // коды отказа нашей прошивки ESP32, esp32/src/server.cpp
-  4001: 'Прибором уже управляет другая программа или вкладка. Закройте её и подключитесь снова',
-  4003: 'Плата не пускает страницу, открытую файлом с диска. Откройте страницу с самой платы, http://dsopro.local, или разрешите это в её настройках, http://dsopro.local/wifi',
+const kRefused: Record<number, () => string> = {                   // коды отказа нашей прошивки ESP32, esp32/src/server.cpp
+  4001: () => t('dap.busy'),
+  4003: () => t('dap.originRefused'),
 };
 const kNoTarget = 7;                                         // на проводах SWD тишина
 
@@ -26,8 +27,8 @@ const u32 = (v: number) => [v & 255, v >>> 8 & 255, v >>> 16 & 255, v >>> 24];
 export class TransferError extends Error {
   readonly ops: number;
   constructor(ack: number, ops: number) {
-    super(ack === kNoTarget ? 'ESP32 отвечает, а прибор нет: он выключен или отошёл провод SWDIO, SWCLK или GND'
-                            : `Сбой связи ESP32 с прибором, код ${ack}`);
+    super(ack === kNoTarget ? t('dap.noTarget')
+                            : t('dap.linkFailure', { code: ack }));
     this.ops = ops;
   }
 }
@@ -44,7 +45,7 @@ export class Dap {
   private torn = false;                                      // данные пришли целиком, но связь после них надо восстановить
   private lost = false;                                      // последний обмен не удался и связь ещё не восстановлена
 
-  private gone = 'Соединение с ESP32 оборвалось';
+  private gone = t('error.linkLost');
   private own = false;                                       // на ESP32 наша прошивка: ходить по Wi-Fi можно реже
 
   private constructor(ws: WebSocket, host: string, port: number) { this.ws = ws; this.host = host; this.port = port; }
@@ -54,15 +55,15 @@ export class Dap {
       const ws = new WebSocket(`ws://${host}:${port}/`), dap = new Dap(ws, host, port);
       ws.binaryType = 'arraybuffer';
       const timer = setTimeout(() => {
-        fail(new Error('ESP32 не ответила. Проверьте адрес, вместо имени можно вписать IP. Другая программа не должна держать отладчик'));
+        fail(new Error(t('dap.noReply')));
         ws.close();
       }, 5000);
       ws.onopen = () => { clearTimeout(timer); ok(dap); };
       ws.onmessage = e => dap.waiting.shift()?.ok(new Uint8Array(e.data as ArrayBuffer));
       ws.onclose = e => {
         clearTimeout(timer);
-        dap.gone = kRefused[e.code] ?? dap.gone;
-        fail(new Error('Нет соединения с ESP32: неверный адрес или браузер запретил доступ к локальной сети'));
+        dap.gone = kRefused[e.code]?.() ?? dap.gone;
+        fail(new Error(t('dap.noConnection')));
         for (const w of dap.waiting.splice(0)) w.fail(new Error(dap.gone));
         dap.onclose?.();
       };
@@ -97,13 +98,13 @@ export class Dap {
       const reply = await new Promise<Uint8Array>((ok, fail) => {
         this.waiting.push({ ok, fail });
         timer = setTimeout(() => {
-          fail(new Error('ESP32 перестала отвечать'));
+          fail(new Error(t('dap.stoppedAnswering')));
           this.ws.close();                                   // опоздавший ответ достался бы следующей команде
         }, 5000);
         this.ws.send(new Uint8Array(bytes));
       });
       this.exchanges++;
-      if (reply[0] !== bytes[0]) throw new Error('ESP32 ответила не на ту команду');
+      if (reply[0] !== bytes[0]) throw new Error(t('dap.wrongReply'));
       return reply;
     } finally {
       clearTimeout(timer);
@@ -111,7 +112,7 @@ export class Dap {
   }
 
   private async command(...bytes: number[]) {
-    if ((await this.send(...bytes))[1] !== 0) throw new Error(`Отладчик отказал в команде ${bytes[0]}`);
+    if ((await this.send(...bytes))[1] !== 0) throw new Error(t('dap.refused', { command: bytes[0] }));
   }
 
   private async register(request: number, value?: number): Promise<number> {
@@ -160,7 +161,7 @@ export class Dap {
 
   private start(hz: number) {
     return this.exclusive(async () => {
-      if ((await this.send(0x02, 1))[1] !== 1) throw new Error('Отладчик не включил SWD');
+      if ((await this.send(0x02, 1))[1] !== 1) throw new Error(t('dap.noSwd'));
       await this.command(0x11, ...u32(hz));
       await this.command(0x04, 0, 100, 0, kMatchTries, 0);   // до 100 повторов, пока память занята
       await this.command(0x13, 0);
@@ -176,7 +177,7 @@ export class Dap {
     await this.register(0x08, 0);
     await this.register(0x04, 0x5000_0000);                  // питание отладочной части
     for (let i = 0; (await this.register(0x06) >>> 28 & 0xA) !== 0xA; i++)
-      if (i === 20) throw new Error('Отладочная часть процессора не включилась');
+      if (i === 20) throw new Error(t('dap.noDebugPower'));
     await this.register(kMatchMask, 3);
     await this.register(CSW, kGrow);
     this.lost = false;
@@ -198,7 +199,7 @@ export class Dap {
       if (halves) { bytes.push(CSW, ...u32(kGrow)); transfers++; }
       ends.push(transfers);
     }
-    if (transfers > 255 || reads > kMostWords) throw new Error('Слишком большой обмен');
+    if (transfers > 255 || reads > kMostWords) throw new Error(t('dap.tooLarge'));
     return { bytes, ends, transfers, reads };
   }
 
@@ -229,7 +230,7 @@ export class Dap {
         return out;
       }
       if (ack === 1) {
-        if (Date.now() - moved > 15_000) throw new Error('Прибор не ответил');
+        if (Date.now() - moved > 15_000) throw new Error(t('dap.scopeSilent'));
       } else {
         if (ack & kUnsure || ++errors > 20) throw new TransferError(ack & ~kUnsure, 0);
         await this.attach();
@@ -249,7 +250,7 @@ export class Dap {
         await this.attach().catch(() => {});
         throw error;
       }
-      if (r.length < 3 + reads * 4) throw new Error('Ответ ESP32 пришёл не целиком');
+      if (r.length < 3 + reads * 4) throw new Error(t('dap.shortReply'));
       const view = new DataView(r.buffer, r.byteOffset + 3);
       return Uint32Array.from({ length: reads }, (_, i) => view.getUint32(i * 4, true));
     });
@@ -274,7 +275,7 @@ export class Dap {
     rest.push(TAR, ...u32(flag), DRW_WRITE, ...u32(0));
     total += 2;
     const request = (value: number) => [CSW, ...u32(kStay), TAR, ...u32(flag), DRW_READ, kMatchDrw, ...u32(value), CSW, ...u32(kGrow), ...rest];
-    if (total > 255 || request(1).length + kFrame > kBuffer) throw new Error('Слишком большой кусок');
+    if (total > 255 || request(1).length + kFrame > kBuffer) throw new Error(t('dap.chunkTooLarge'));
 
     return this.memory(async () => {
       const out: Uint32Array[] = [], sent: { reply: Promise<Uint8Array>; size: number; value: number }[] = [];
@@ -320,7 +321,7 @@ export class Dap {
           const now = view.getUint32(0, true);
           if (now === 2) expect = out.length + 1;            // следующий уже последний
           else if (now === 1 && expect === out.length + 1) expect = Infinity;   // кусков больше, чем ждали
-          if (Date.now() - moved > 15_000) throw new Error('Прибор не ответил');
+          if (Date.now() - moved > 15_000) throw new Error(t('dap.scopeSilent'));
         } else {
           if (!broken) errors++;                             // после ошибки память недоступна, и всё отправленное следом тоже вернётся ошибкой
           broken = true;                                     // дочитать отправленное, потом восстановить связь

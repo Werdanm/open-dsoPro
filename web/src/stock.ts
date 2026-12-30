@@ -2,6 +2,7 @@
 // внешней памяти прибора. В ней калибровка и ключ активации стока, без них на сток не вернуться.
 import { type Dap, retry, TransferError } from './dap.ts';
 import { isProtected, resetHalt, resetRun } from './flash.ts';
+import { t } from './lang.ts';
 
 const kDhcsr = 0xE000_EDF0, kDcrsr = 0xE000_EDF4, kDcrdr = 0xE000_EDF8, kDemcr = 0xE000_EDFC;   // отладка ядра; номер регистра и его значение
 const kHalted = 0x2_0000, kWasReset = 0x200_0000, kRegisterReady = 0x1_0000;   // биты DHCSR; второй снимается чтением
@@ -38,15 +39,15 @@ export async function haltUnderReset(dap: Dap) {
   } catch (e) { error = e as Error; }
   try { await dap.hold(false); } catch (e) {
     error ??= e as Error;
-    if (!await dap.holdOffAgain()) throw new StillHeld(`${error.message}. ESP32 могла оставить прибор в сбросе: перезагрузите её и подключитесь снова`);
+    if (!await dap.holdOffAgain()) throw new StillHeld(t('stock.stillHeld', { error: error.message }));
   }
-  if (error instanceof TransferError) throw new Error(`${error.message}. Если в приборе сток, проверьте ещё NRST, на ESP32-C3 это GPIO5`);
+  if (error instanceof TransferError) throw new Error(t('stock.checkNrst', { error: error.message }));
   if (error) throw error;
   await sleep(50);
   const [state] = await dap.read(kDhcsr, 1);
   if (!(state & kHalted) || alive && !(state & kWasReset)) {   // стоять процессор мог и без сброса, после прошлой оборванной копии
     await retry(() => dap.run({ write: kDemcr, values: [0x0100_0000] }, { write: kDhcsr, values: [0xA05F_0000] }));
-    throw new Error('Сброс не доходит до прибора: проверьте провод NRST, на ESP32-C3 это GPIO5');
+    throw new Error(t('stock.noReset'));
   }
   await dap.connect();                                        // теперь можно быстрее
 }
@@ -58,20 +59,20 @@ async function halted(dap: Dap, what: string) {
 async function setRegisters(dap: Dap, values: [number, number][]) {
   const ready = await dap.run(...values.flatMap(([n, v]) =>
     [{ write: kDcrdr, values: [v] }, { write: kDcrsr, values: [0x1_0000 | n] }, { read: kDhcsr, count: 1 }]));
-  if (ready.some(v => !(v & kRegisterReady))) throw new Error('Процессор прибора не принял регистры');
+  if (ready.some(v => !(v & kRegisterReady))) throw new Error(t('stock.registersRefused'));
 }
 
 /** Команда микросхеме SPI-флеш и size байт ответа. Можно повторять. */
 async function ask(dap: Dap, command: number[], size: number): Promise<Uint8Array> {
   // Сбой мог прийтись на ответ о пуске: программа прошлой попытки тогда ещё читает.
   await dap.run({ write: kDhcsr, values: [0xA05F_0003] });
-  await halted(dap, 'Процессор прибора не остановился');
+  await halted(dap, t('stock.noHalt'));
   await dap.run({ write: kPortC + kSet, values: [kSelect] }, { write: kPortC + kClear, values: [kSelect] },
     ...command.flatMap(b => [{ write: kSpi + 12, values: [b] }, { read: kSpi + 12, count: 1 }]));   // байт уходит за 2 мкс, обращение дольше
   if (size) {
     await setRegisters(dap, [[0, kSpi], [1, kBuffer], [2, size], [15, kCode], [16, 0x0100_0000], [20, 1]]);   // 15 адрес запуска, 20 запрет прерываний
     await dap.run({ write: kDhcsr, values: [0xA05F_0001] });
-    await halted(dap, 'SPI-флеш прибора не дочиталась');
+    await halted(dap, t('stock.spiReadTimeout'));
   }
   await dap.run({ write: kPortC + kSet, values: [kSelect] });
   return new Uint8Array((await dap.read(kBuffer, Math.ceil(size / 4))).buffer).subarray(0, size);
@@ -86,7 +87,7 @@ export async function haltForCopy(dap: Dap) {
 /** Настроить SPI и разбудить микросхему. Возвращает функцию «команда и ответ» и степень двойки размера. */
 async function openSpi(dap: Dap) {
   const [cpu] = await dap.read(kCpuid, 1), [kind] = await dap.read(kChip, 1);
-  if ((cpu >>> 4 & 0xFFF) !== 0xC23 || (kind & 0xFFF) !== 0x414) throw new Error('Это не процессор FNIRSI DSO Pro');
+  if ((cpu >>> 4 & 0xFFF) !== 0xC23 || (kind & 0xFFF) !== 0x414) throw new Error(t('chip.foreign'));
   await retry(() => dap.run(
     { write: kRcc, values: [1 | 1 << 2 | 1 << 4 | 1 << 12] },  // питание AFIO, портов A и C, SPI1
     { write: kPortC + kSet, values: [kSelect] }, { write: kPortC, values: [0x4443_4444] },
@@ -96,10 +97,10 @@ async function openSpi(dap: Dap) {
   const get = (command: number[], size: number) => retry(() => ask(dap, command, size));
   await get([0xAB], 0);                                       // разбудить, если спит
   const name = await get([0x9F], 3), [maker, , power] = name;
-  if (maker === 0 || maker === 0xFF || name.every(v => v === maker)) throw new Error('SPI-флеш прибора не отвечает');
+  if (maker === 0 || maker === 0xFF || name.every(v => v === maker)) throw new Error(t('stock.spiSilent'));
   // Размер берётся отсюда. Ошибка в нём дала бы короткую копию без ключа, похожую на настоящую.
-  if (String(await get([0x9F], 3)) !== String(name) || power < kLeastPower || power > 24) throw new Error('SPI-флеш прибора назвала неверный размер');
-  if ((await get([0x05], 1))[0] & 1) throw new Error('SPI-флеш прибора занята записью. Повторите');
+  if (String(await get([0x9F], 3)) !== String(name) || power < kLeastPower || power > 24) throw new Error(t('stock.spiBadSize'));
+  if ((await get([0x05], 1))[0] & 1) throw new Error(t('stock.spiBusy'));
   return { get, power };
 }
 
@@ -118,7 +119,7 @@ export async function copySpi(dap: Dap, progress: (share: number) => void): Prom
     progress((pass + at / data.length) / 2);
     const part = await get([3, at >> 16, at >> 8 & 255, at & 255], Math.min(kBlock, data.length - at));
     if (!pass) data.set(part, at);
-    else if (part.some((v, i) => v !== data[at + i])) throw new Error('Два чтения не совпали, копия не сохранена. Проверьте провода и повторите');
+    else if (part.some((v, i) => v !== data[at + i])) throw new Error(t('stock.readsDiffer'));
   }
   progress(1);
   const chip = await dap.read(kUnique, 3).then(w => [...new Uint8Array(w.buffer)].map(v => v.toString(16).padStart(2, '0')).join(''), e => {
@@ -158,7 +159,7 @@ async function send(dap: Dap, bytes: ArrayLike<number>) {
 }
 
 async function idleSpi(get: Ask) {
-  for (const from = Date.now(); (await get([0x05], 1))[0] & 1;) if (Date.now() - from > 3000) throw new Error('SPI-флеш прибора не закончила запись');
+  for (const from = Date.now(); (await get([0x05], 1))[0] & 1;) if (Date.now() - from > 3000) throw new Error(t('stock.spiWriteTimeout'));
 }
 
 /**
@@ -177,7 +178,7 @@ async function change(dap: Dap, get: Ask, bytes: number[]) {
 
 /** Стереть сектор, записать и сверить. Не сошлось: ещё раз с начала. */
 async function writeSector(dap: Dap, get: Ask, at: number, data: Uint8Array) {
-  if (!kOurs.some(([from, to]) => at >= from && at + kSector <= to)) throw new Error('Сюда писать нельзя');
+  if (!kOurs.some(([from, to]) => at >= from && at + kSector <= to)) throw new Error(t('stock.writeForbidden'));
   for (let left = 2; left >= 0; left--) {
     await change(dap, get, [0x20, ...at3(at)]);
     for (let p = 0; p < kSector; p += 256) {
@@ -186,7 +187,7 @@ async function writeSector(dap: Dap, get: Ask, at: number, data: Uint8Array) {
     }
     if ((await retry(() => get([3, ...at3(at)], kSector))).every((v, i) => v === data[i])) return;
   }
-  throw new Error(`SPI-флеш: записалось не то по адресу 0x${at.toString(16)}`);
+  throw new Error(t('stock.spiWrongData', { address: at.toString(16) }));
 }
 
 /**
@@ -195,10 +196,10 @@ async function writeSector(dap: Dap, get: Ask, at: number, data: Uint8Array) {
  */
 export async function restoreSpi(dap: Dap, copy: Uint8Array, progress: (share: number) => void): Promise<number> {
   const { get, power } = await openSpi(dap);
-  if (copy.length !== 1 << power) throw new Error(`Нужна полная копия SPI-флеш, ${(1 << power) / 1024 / 1024} МБ`);
-  if (keyEmpty(copy)) throw new Error('В этой копии нет ключа активации: это не копия SPI-флеш стока');
+  if (copy.length !== 1 << power) throw new Error(t('stock.spiCopySize', { size: (1 << power) / 1024 / 1024 }));
+  if (keyEmpty(copy)) throw new Error(t('stock.copyNoKey'));
   const key = await get([3, ...at3(kKeyAt)], kKeyLast - kKeyAt);
-  if (key.some((v, i) => v !== copy[kKeyAt + i])) throw new Error('Ключ в приборе не тот, что в копии: копия с другого прибора. Ничего не записано');
+  if (key.some((v, i) => v !== copy[kKeyAt + i])) throw new Error(t('stock.otherKey'));
 
   const differ: number[] = [], total = kOurs.reduce((n, [from, to]) => n + to - from, 0);
   let done = 0;

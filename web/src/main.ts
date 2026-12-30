@@ -5,6 +5,7 @@ import { copySpi, haltForCopy, haltUnderReset, keyEmpty, letRun, restoreSpi, sam
 import { crc32, type Image, inspect, installed, installOverStock, interrupted, moreRam, parseImage, parseStock, restoreFlash, update } from './flash.ts';
 import { FilePanel, save as saveFile } from './files.ts';
 import { Painter } from './screen.ts';
+import { decimal, type Lang, put, setLang, t } from './lang.ts';
 import { readVariant2 } from './transfer/image.ts';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -25,7 +26,7 @@ const kCodes: Record<string, Key> = {                        // место кл�
   ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', Enter: 'ok', KeyM: 'menu', KeyR: 'run',
   KeyA: 'auto', KeyC: 'acdc', KeyX: 'probe', KeyT: 'trig', KeyH: 'half',
 };
-const kHostKey = 'open-dsopro-host', kThemeKey = 'open-dsopro-theme', kSlimKey = 'open-dsopro-slim';
+const kHostKey = 'open-dsopro-host', kThemeKey = 'open-dsopro-theme', kSlimKey = 'open-dsopro-slim', kLangKey = 'open-dsopro-lang';
 const kRest = 100, kCurveRest = 25;                          // мс между снимками и между кривыми, чтобы прибор успевал и мерить, и рисовать у себя
 
 let image: Image | null = null;                              // что записать в прибор
@@ -36,7 +37,9 @@ let asked = false;                                           // и именно 
 const held = new Map<string, Key>();                         // кто держит кнопку: клавиша или палец
 
 const sleep = (ms: number) => new Promise<void>(ok => setTimeout(ok, ms));
-const say = (text: string, bad = false) => { status.textContent = text; status.classList.toggle('bad', bad); };
+/** Строка на странице. Текст функцией: при смене языка он строится заново. */
+const line = (el: HTMLElement) => (text: () => string, bad = false) => { put(el, text); el.classList.toggle('bad', bad); };
+const say = line(status);
 
 const painter = new Painter(screen);
 const small = document.createElement('canvas');              // снимок точка в точку, его и сохраняем
@@ -60,14 +63,14 @@ function draw(px: Uint16Array) {
 function setLink(next: typeof link) {
   link = next;
   pad.disabled = shot.disabled = !next;
-  $('connectText').textContent = next ? 'Отключить' : 'Подключить';
+  put($('connectText'), () => next ? t('connect.disconnect') : t('connect.connect'));
   connect.classList.toggle('main', !next);
   if (next) $('idle').hidden = true;                         // дальше на экране остаётся последняя картинка
   lockButtons();
   files.setScope(next?.scope ?? null);
 }
 
-function drop(message: string, bad = false) {
+function drop(message: () => string, bad = false) {
   const old = link;
   releaseAll();
   setLink(null);
@@ -77,7 +80,7 @@ function drop(message: string, bad = false) {
 
 async function dial(attach = (dap: Dap) => dap.connect()) {
   const address = host.value.trim();
-  if (!/^[\w.-]+$/.test(address)) throw new Error('Это не имя и не IP-адрес');
+  if (!/^[\w.-]+$/.test(address)) throw new Error(t('error.badAddress'));
   const dap = await Dap.open(address);
   try { await attach(dap); } catch (e) { dap.close(); throw e; }
   try { localStorage.setItem(kHostKey, address); } catch { /* хранилище запрещено: адрес просто не запомнится */ }
@@ -88,26 +91,26 @@ async function dial(attach = (dap: Dap) => dap.connect()) {
 async function open(ready?: Dap): Promise<boolean> {
   opening = true;
   lockButtons();
-  say('Подключаюсь…');
+  say(() => t('status.connecting'));
   let dap = ready;
   try {
     dap ??= await dial();
-    if (await interrupted(dap)) throw new Error('В приборе нет рабочей прошивки, скорее всего прервано обновление. Откройте раздел «Прошивка» и нажмите «Обновить»');
-    say('Ищу прошивку в памяти прибора…');
+    if (await interrupted(dap)) throw new Error(t('error.noFirmware'));
+    say(() => t('status.searching'));
     const scope = await Scope.find(dap);
-    if (!dap.isOpen) throw new Error('Соединение с ESP32 оборвалось');
+    if (!dap.isOpen) throw new Error(t('error.linkLost'));
     const mine = { dap, scope };
-    scope.keys.onerror = e => { if (link === mine) drop(e.message, true); };
-    dap.onclose = () => { if (link === mine) drop('Соединение с ESP32 оборвалось', true); };
+    scope.keys.onerror = e => { if (link === mine) drop(() => e.message, true); };
+    dap.onclose = () => { if (link === mine) drop(() => t('error.linkLost'), true); };
     setLink(mine);
-    say('Подключено');
+    say(() => t('status.connected'));
     wanted = true;
     void watch(mine);
     if (tab === 'firmware') void showCurrent();
     return true;
   } catch (e) {
     dap?.close();
-    say((e as Error).message, true);
+    say(() => (e as Error).message, true);
     return false;
   } finally {
     opening = false;
@@ -133,7 +136,8 @@ async function watch(mine: NonNullable<typeof link>) {
           frames++;
           const ms = performance.now() - since;
           if (ms > 1000) {
-            speed.textContent = `кривая, кадров в секунду: ${(frames * 1000 / ms).toFixed(0)}`;
+            const rate = (frames * 1000 / ms).toFixed(0);
+            put(speed, () => t('speed.curve', { rate }));
             frames = 0;
             since = performance.now();
           }
@@ -142,7 +146,7 @@ async function watch(mine: NonNullable<typeof link>) {
         }
         if (frame === 'old') {
           curves = false;
-          say('Подключено. Прошивка в приборе старая и отдаёт только снимки: они медленнее и перезапускают захват');
+          say(() => t('status.oldFirmware'));
         }
       }
       wanted = asked = false;
@@ -151,11 +155,12 @@ async function watch(mine: NonNullable<typeof link>) {
       if (link !== mine) return;
       const ms = performance.now() - from;
       draw(px);
-      speed.textContent = `снимок ${(ms / 1000).toFixed(2).replace('.', ',')} с, обменов ${mine.dap.exchanges - before}`;
+      const count = mine.dap.exchanges - before, seconds = (ms / 1000).toFixed(2);
+      put(speed, () => t('speed.shot', { seconds: decimal(seconds), count }));
       await sleep(kRest);
     }
   } catch (e) {
-    if (link === mine) drop((e as Error).message, true);
+    if (link === mine) drop(() => (e as Error).message, true);
   }
 }
 
@@ -253,7 +258,7 @@ addEventListener('pointerdown', e => {
 
 const updateButton = $<HTMLButtonElement>('update'), pick = $<HTMLButtonElement>('pick'), file = $<HTMLInputElement>('file');
 const progress = $<HTMLProgressElement>('progress'), flashStatus = $('flashStatus');
-const tell = (text: string, bad = false) => { flashStatus.textContent = text; flashStatus.classList.toggle('bad', bad); };
+const tell = line(flashStatus);
 const spiButton = $<HTMLButtonElement>('spiCopy'), spiCheck = $<HTMLButtonElement>('spiCheck'), spiFile = $<HTMLInputElement>('spiFile');
 const var2 = $<HTMLButtonElement>('var2'), varBar = $<HTMLProgressElement>('varProgress');
 const var2Check = $<HTMLButtonElement>('var2Check'), var2File = $<HTMLInputElement>('var2File');
@@ -261,7 +266,7 @@ const installButton = $<HTMLButtonElement>('install'), installBar = $<HTMLProgre
 let spi: SpiCopy | null = null;                              // последняя снятая копия, с ней сверяется выбранный файл
 let spiSaved = false;                                        // файл этой копии проверен и ключ в ней есть: по нему узнаём прибор
 let flashCopy: Uint8Array | null = null, flashSaved = false; // то же про копию внутренней flash
-const title = (b: { version: string; id: string }) => `${b.version}, сборка ${b.id}`;
+const title = (b: { version: string; id: string }) => t('firmware.build', { version: b.version, id: b.id });
 
 function lockButtons() {
   connect.disabled = opening || flashing;
@@ -277,10 +282,10 @@ function lockButtons() {
   installButton.disabled = opening || flashing || !image;
 }
 
-function choose(next: Image, from: string) {
+function choose(next: Image, from: () => string) {
   image = next;
-  $('choice').textContent = `Будет записана версия ${title(next)}, ${from}.`;
-  $('stockChoice').textContent = `Запишется версия ${title(next)}, выбранная в разделе «Прошивка».`;
+  put($('choice'), () => t('firmware.willWrite', { version: title(next), source: from() }));
+  put($('stockChoice'), () => t('firmware.willWriteInstall', { version: title(next) }));
   lockButtons();
 }
 
@@ -292,14 +297,14 @@ function showCurrent() { const mine = ++ticket; reading = reading.then(() => rea
 async function readCurrent(mine: number) {
   const now = link, current = $('current'), go = () => mine === ticket && link === now && !flashing;
   if (!go()) return;
-  if (!now) { current.textContent = 'Чтобы узнать версию в приборе, подключитесь к нему.'; return; }
-  current.textContent = 'Читаю версию в приборе…';
+  if (!now) { put(current, () => t('firmware.connectToSee')); return; }
+  put(current, () => t('firmware.reading'));
   try {
     const build = await installed(now.dap, go);
-    if (go()) current.textContent = !build ? 'В приборе версия старше 0.3, её номер страница узнать не может.'
-      : !build.whole ? `Прошивка в приборе повреждена, версия ${title(build)}. Обновите её.`
-      : `В приборе версия ${title(build)}.${build.id === image?.id ? ' Это та же самая сборка.' : ''}`;
-  } catch (e) { if (go()) current.textContent = (e as Error).message; }
+    if (go()) put(current, () => !build ? t('firmware.tooOld')
+      : !build.whole ? t('firmware.damaged', { version: title(build) })
+      : t('firmware.installed', { version: title(build) }) + (build.id === image?.id ? t('firmware.sameBuild') : ''));
+  } catch (e) { if (go()) put(current, () => (e as Error).message); }
 }
 
 /** Остановить всё, что страница делает с прибором. null: он не отвечает, соединение закрыто. */
@@ -322,32 +327,37 @@ async function flash(next: Image) {
   const old = link;
   let dap: Dap | null = null;
   try {
-    tell('Проверяю прибор…');
+    tell(() => t('update.checking'));
     const info = old && await Promise.race([old.scope.info().catch(() => null), sleep(2000).then(() => null)]);
     const battery = Number(info?.get('battery') ?? -1);
     dap = old && await quiet(old) || await dial();
     const state = await inspect(dap);
     const notes = [
-      `Записать в прибор версию ${title(next)}?`,
-      state === 'empty' ? 'Внутренняя flash прибора пуста. Вернуть сток потом получится, только если сохранены его прошивка и копия SPI-флеш' : '',
-      battery >= 0 && battery < 20 ? `Заряд всего ${battery} %, лучше сначала зарядить прибор.` : '',
-      'Не выключайте прибор, пока запись не закончится.',
+      t('update.confirm', { version: title(next) }),
+      state === 'empty' ? t('update.empty') : '',
+      battery >= 0 && battery < 20 ? t('update.lowBattery', { battery }) : '',
+      t('update.keepPower'),
     ];
     if (!confirm(notes.filter(Boolean).join(' '))) {
-      tell('');
+      tell(() => '');
       if (old) await open(dap); else dap.close();
       return;
     }
-    say('Идёт обновление прошивки');
+    say(() => t('update.running'));
     progress.hidden = false;
     const from = performance.now();
-    await update(dap, next, state, share => { progress.value = share; tell(share < 1 ? `Записываю и сверяю: ${Math.floor(share * 100)} %` : 'Записано, прибор запускается…'); });
+    await update(dap, next, state, share => {
+      progress.value = share;
+      tell(() => share < 1 ? t('update.writing', { percent: Math.floor(share * 100) }) : t('update.starting'));
+    });
     const took = ((performance.now() - from) / 1000).toFixed(0);
-    tell(await open(dap) ? `Готово за ${took} с: записано, сверено, прибор запустился с версией ${title(next)}.` : 'Прошивка записана и сверена, но прибор не ответил. Выключите и включите его, затем подключитесь.', !link);
+    const ok = await open(dap);
+    tell(() => ok ? t('update.done', { seconds: took, version: title(next) })
+      : t('update.noAnswer'), !link);
   } catch (e) {
     dap?.close();
-    tell((e as Error).message, true);
-    say('Не подключено');
+    tell(() => (e as Error).message, true);
+    say(() => t('status.notConnected'));
   } finally {
     flashing = false;
     progress.hidden = true;
@@ -356,7 +366,7 @@ async function flash(next: Image) {
   }
 }
 
-function tellSpi(text: string, bad = false) { $('spiStatus').textContent = text; $('spiStatus').classList.toggle('bad', bad); }
+const tellSpi = line($('spiStatus'));
 
 async function saveSpi() {
   if (flashing || opening) return;
@@ -369,30 +379,32 @@ async function saveSpi() {
   let dap: Dap | null = null, touched = false, halted = false;
   const halt = (d: Dap) => { touched = true; return haltForCopy(d); };
   try {
-    tellSpi('Подключаюсь…');
-    say('Идёт копирование SPI-флеш');
+    tellSpi(() => t('status.connecting'));
+    say(() => t('spi.copying'));
     dap = old && await quiet(old);
     if (dap) await halt(dap); else dap = await dial(halt);
     halted = true;
     bar.hidden = false;
-    const copy = await copySpi(dap, share => { bar.value = share; tellSpi(`Читаю дважды и сравниваю: ${Math.floor(share * 100)} %`); });
+    const copy = await copySpi(dap, share => { bar.value = share; tellSpi(() => t('spi.reading', { percent: Math.floor(share * 100) })); });
     // Под защитой номер чипа не прочитать, поэтому копии различаются датой и суммой. Такую же CRC32 печатает scope.py.
     const day = new Date(), two = (v: number) => String(v).padStart(2, '0'), sum = crc32(copy.data).toString(16).padStart(8, '0');
     const file = `dsopro-spi-${day.getFullYear()}-${two(day.getMonth() + 1)}-${two(day.getDate())}-${sum}.bin`;
     saveFile(file, new Blob([copy.data]));
     spi = copy;
     const runs = await letRun(dap).catch(() => null);         // null: неясно
-    if (!runs || !await open(dap)) { dap.close(); say('Не подключено'); }
-    tellSpi([`Копия снята, браузер сохраняет ${file}. Теперь нажмите «Проверить сохранённый файл» и выберите его.`,
+    if (!runs || !await open(dap)) { dap.close(); say(() => t('status.notConnected')); }
+    tellSpi(() => [t('spi.taken', { file }),
       `CRC32 ${sum}.`,
-      copy.chip ? `Номер чипа ${copy.chip}, запишите его.` : 'Номер чипа не прочитался',
-      keyEmpty(copy.data) ? 'Внимание: ключа активации в приборе нет, на сток с этой копией не вернуться.' : '',
-      runs ? '' : runs === null ? 'Если экран прибора не загорелся, выключите и включите его.' : 'Выключите и включите прибор: сам он после копирования не запустится.'].filter(Boolean).join(' '), keyEmpty(copy.data));
+      copy.chip ? t('spi.chip', { chip: copy.chip }) : t('spi.noChip'),
+      keyEmpty(copy.data) ? t('spi.noKey') : '',
+      runs ? '' : runs === null ? t('letRun.ifDark')
+        : t('letRun.powerCycle')].filter(Boolean).join(' '), keyEmpty(copy.data));
   } catch (e) {
     const runs = halted && dap?.isOpen && await letRun(dap).catch(() => false);
     dap?.close();
-    tellSpi(`Копия не снята: ${(e as Error).message}. ${runs || !touched || e instanceof StillHeld ? '' : 'Если экран прибора погас или застыл, выключите и включите его.'}`, true);
-    say('Не подключено');
+    tellSpi(() => t('spi.failed', { error: (e as Error).message })
+      + (runs || !touched || e instanceof StillHeld ? '' : t('letRun.ifFrozen')), true);
+    say(() => t('status.notConnected'));
   } finally {
     flashing = false;
     bar.hidden = true;
@@ -412,13 +424,14 @@ spiFile.onchange = async () => {
   if (copy !== spi) return;                                  // пока читался файл, начали снимать другую копию
   spiSaved = good && !keyEmpty(copy.data);
   lockButtons();
-  tellSpi(good ? `Файл ${chosen.name} совпадает с памятью прибора. Храните его: он подходит только к этому прибору. ${keyEmpty(copy.data) ? 'Нужных данных в нём нет, на сток с ним не вернуться.'
-      : 'Здесь калибровка, но не сама стоковая прошивка. Подходит ли ключ, страница не проверяет.'}`
-    : `${chosen.name}: это не та копия или она записалась не целиком. Выберите другой файл или снимите копию снова.`, !good || keyEmpty(copy.data));
+  tellSpi(() => good ? t('spi.fileMatches', { file: chosen.name })
+      + (keyEmpty(copy.data) ? t('spi.fileNoKey')
+        : t('spi.fileHasKey'))
+    : t('file.mismatch', { file: chosen.name }), !good || keyEmpty(copy.data));
 };
 
 // ---- копия внутренней flash, Вариант 2
-const tellVar = (text: string, bad = false) => { $('varStatus').textContent = text; $('varStatus').classList.toggle('bad', bad); };
+const tellVar = line($('varStatus'));
 
 async function grab2() {
   if (flashing || opening) return;
@@ -430,24 +443,24 @@ async function grab2() {
   const old = link;
   let dap: Dap | null = null, running = false;
   try {
-    tellVar('Подключаюсь, прибор должен быть включён и работать…');
-    say('Идёт копирование внутренней flash');
+    tellVar(() => t('flash.connecting'));
+    say(() => t('flash.copying'));
     dap = old && await quiet(old) || await dial();
     running = true;
     varBar.hidden = false;
-    const copy = await readVariant2(dap, share => { varBar.value = share; tellVar(`Читаю дважды: ${Math.floor(share * 100)} %`); });
+    const copy = await readVariant2(dap, share => { varBar.value = share; tellVar(() => t('flash.reading', { percent: Math.floor(share * 100) })); });
     const day = new Date(), two = (v: number) => String(v).padStart(2, '0'), sum = copy.crc.toString(16).padStart(8, '0');
     const file = `dsopro-flash-${day.getFullYear()}-${two(day.getMonth() + 1)}-${two(day.getDate())}-${sum}.bin`;
     saveFile(file, new Blob([copy.data]));
     flashCopy = copy.data;
     dap.close();
-    say('Не подключено');
-    tellVar(`Копия внутренней flash снята, браузер сохраняет ${file}. CRC32 ${sum}. Выключите и включите прибор. `
-      + 'Для возврата на сток нужна ещё копия SPI-флеш, ее проще снять после перепрошивки');
+    say(() => t('status.notConnected'));
+    tellVar(() => t('flash.taken', { file, crc: sum }));
   } catch (e) {
     dap?.close();
-    tellVar(`Копия не снята: ${(e as Error).message}.${running ? ' Если экран прибора замер, выключите и включите его.' : ''}`, true);
-    say('Не подключено');
+    tellVar(() => t('flash.failed', { error: (e as Error).message })
+      + (running ? t('flash.ifFrozen') : ''), true);
+    say(() => t('status.notConnected'));
   } finally {
     flashing = false;
     varBar.hidden = true;
@@ -464,34 +477,35 @@ var2File.onchange = async () => {
   const d = chosen.size === copy.length ? new Uint8Array(await chosen.arrayBuffer().catch(() => new ArrayBuffer(0))) : null;
   if (copy !== flashCopy) return;
   flashSaved = d?.length === copy.length && d.every((v, i) => v === copy[i]);
-  tellVar(flashSaved ? `Файл ${chosen.name} совпадает с памятью прибора. Храните его вместе с копией SPI-флеш.`
-    : `${chosen.name}: это не та копия или она записалась не целиком. Выберите другой файл или снимите копию снова.`, !flashSaved);
+  const good = flashSaved;
+  tellVar(() => good ? t('flash.fileMatches', { file: chosen.name })
+    : t('file.mismatch', { file: chosen.name }), !good);
 };
 
 // ---- возврат на сток
 const backBar = $<HTMLProgressElement>('backProgress');
-const tellBack = (text: string, bad = false) => { $('backStatus').textContent = text; $('backStatus').classList.toggle('bad', bad); };
+const tellBack = line($('backStatus'));
 
 /** Остановить прибор, записать в него, отпустить. Что получилось, говорит write. */
-async function restore(what: string, write: (dap: Dap, progress: (share: number) => void) => Promise<string>) {
+async function restore(what: () => string, write: (dap: Dap, progress: (share: number) => void) => Promise<() => string>) {
   if (flashing || opening) return;
   flashing = true;
   lockButtons();
   const old = link;
   let dap: Dap | null = null;
   try {
-    tellBack('Подключаюсь…');
-    say(`Идёт восстановление ${what}`);
+    tellBack(() => t('status.connecting'));
+    say(() => t('restore.status', { what: what() }));
     dap = old && await quiet(old);
     if (dap) await haltForCopy(dap); else dap = await dial(haltForCopy);
     backBar.hidden = false;
     backBar.value = 0;
-    tellBack(await write(dap, share => { backBar.value = share; tellBack(`Восстанавливаю ${what}: ${Math.floor(share * 100)} %`); }));
+    tellBack(await write(dap, share => { backBar.value = share; tellBack(() => t('restore.progress', { what: what(), percent: Math.floor(share * 100) })); }));
   } catch (e) {
-    tellBack(`${(e as Error).message}. Выключите и включите прибор. Восстановление можно повторить.`, true);
+    tellBack(() => t('restore.failed', { error: (e as Error).message }), true);
   } finally {
     dap?.close();
-    say('Не подключено');
+    say(() => t('status.notConnected'));
     flashing = false;
     backBar.hidden = true;
     lockButtons();
@@ -511,62 +525,67 @@ function fromFile(button: string, input: string, check: (d: Uint8Array) => void,
       const d = new Uint8Array(await chosen.arrayBuffer());
       check(d);
       start(d);
-    } catch (e) { tellBack(`${chosen.name}: ${(e as Error).message}`, true); }
+    } catch (e) { tellBack(() => `${chosen.name}: ${(e as Error).message}`, true); }
   };
 }
 
-fromFile('spiBack', 'spiBackFile', d => { if (d.length < 1 << 21 || keyEmpty(d)) throw new Error('это не полная копия SPI-флеш'); }, d => {
-  if (!confirm('Файлы, настройки и калибровка в SPI-флеш станут такими, как в копии. Восстановить?')) return;
-  void restore('SPI-флеш', async (dap, progress) => {
+fromFile('spiBack', 'spiBackFile', d => { if (d.length < 1 << 21 || keyEmpty(d)) throw new Error(t('restore.badSpiFile')); }, d => {
+  if (!confirm(t('restore.confirmSpi'))) return;
+  void restore(() => t('restore.spi'), async (dap, progress) => {
     const n = await restoreSpi(dap, d, progress);
     await letRun(dap).catch(() => false);
-    return `SPI-флеш совпадает с копией там, где пишет open-dsoPro. Переписано секторов: ${n}. Если экран прибора не загорелся, выключите и включите его.`;
+    return () => t('restore.spiDone', { count: n });
   });
 });
 
 fromFile('flashBack', 'flashBackFile', parseStock, d => {
-  if (!confirm('open-dsoPro сотрётся, вместо неё запишется прошивка из файла. Берите копию только с этого прибора. SPI-флеш восстановите до этого. Записать?')) return;
-  void restore('прошивки', async (dap, progress) => {
+  if (!confirm(t('restore.confirmFirmware'))) return;
+  void restore(() => t('restore.firmware'), async (dap, progress) => {
     await restoreFlash(dap, d, progress);
-    return 'Прошивка из файла записана и сверена. Выключите и включите прибор.';
+    return () => t('restore.firmwareDone');
   });
 });
 
 // ---- установка поверх стока
-const tellInstall = (text: string, bad = false) => { $('installStatus').textContent = text; $('installStatus').classList.toggle('bad', bad); };
+const tellInstall = line($('installStatus'));
 
 /** copy: проверенная копия SPI-флеш этого прибора, если её сняли до установки. */
 async function install(next: Image, copy: SpiCopy | null) {
   if (flashing || opening) return;
   installButton.blur();
-  if (!flashSaved && !confirm('Проверенной копии внутренней flash нет. Вернуться на сток после установки НЕ получится. Всё равно продолжить?')) return;
-  if (!confirm(`Стоковая прошивка будет стёрта безвозвратно, вместо неё запишется версия ${title(next)}. Зарядите прибор и не выключайте его, `
-    + 'пока запись не закончится. Поставить?')) return;
+  if (!flashSaved && !confirm(t('install.noCopy'))) return;
+  if (!confirm(t('install.confirm', { version: title(next) }))) return;
   flashing = true;
   lockButtons();
   const old = link;
   let dap: Dap | null = null, halted = false, writing = false;
   try {
-    tellInstall('Подключаюсь под сбросом…');
-    say('Идёт установка прошивки');
+    tellInstall(() => t('install.connecting'));
+    say(() => t('install.running'));
     dap = old && await quiet(old);
     if (dap) await haltUnderReset(dap); else dap = await dial(haltUnderReset);
     halted = true;
-    if (copy && !await sameDevice(dap, copy.data)) throw new Error('Копия SPI-флеш снята с другого прибора. Подключите тот прибор или обновите страницу');
-    if (await moreRam(dap) && !confirm('У этого чипа памяти больше, чем у DSO Pro: возможно, это другое устройство. Его прошивка сотрётся безвозвратно. Всё равно продолжить?'))
-      throw new Error('Отменено');
+    if (copy && !await sameDevice(dap, copy.data)) throw new Error(t('install.otherDevice'));
+    if (await moreRam(dap) && !confirm(t('install.moreRam')))
+      throw new Error(t('install.cancelled'));
     installBar.hidden = false;
     installBar.removeAttribute('value');                     // сколько займёт снятие защиты, неизвестно
-    tellInstall('Снимаю read only, сток стирается…');
+    tellInstall(() => t('install.unprotecting'));
     writing = true;
-    await installOverStock(dap, next, share => { installBar.value = share; tellInstall(share < 1 ? `Записываю и сверяю: ${Math.floor(share * 100)} %` : 'Записано, прибор запускается…'); });
-    tellInstall(await open(dap) ? `Готово: прибор запустился с версией ${title(next)}.${copy ? '' : ' Теперь снимите копию SPI-флеш, шаг 3.'}` : 'Прошивка записана и сверена, но прибор не ответил. Выключите и включите его, затем подключитесь.', !link);
+    await installOverStock(dap, next, share => {
+      installBar.value = share;
+      tellInstall(() => share < 1 ? t('update.writing', { percent: Math.floor(share * 100) }) : t('update.starting'));
+    });
+    const ok = await open(dap);
+    tellInstall(() => ok ? t('install.done', { version: title(next) })
+        + (copy ? '' : t('install.copySpiNext'))
+      : t('update.noAnswer'), !link);
   } catch (e) {
     const runs = !writing && halted && dap?.isOpen && await letRun(dap).catch(() => false);
     dap?.close();
-    tellInstall(`${writing ? '' : 'Установка не началась, прошивка не тронута: '}${(e as Error).message}.`
-      + (writing || runs || e instanceof StillHeld ? '' : ' Если экран прибора погас или застыл, выключите и включите его.'), true);
-    say('Не подключено');
+    tellInstall(() => `${writing ? '' : t('install.notStarted')}${(e as Error).message}.`
+      + (writing || runs || e instanceof StillHeld ? '' : t('letRun.alsoIfDark')), true);
+    say(() => t('status.notConnected'));
   } finally {
     flashing = false;
     installBar.hidden = true;
@@ -582,7 +601,7 @@ file.onchange = async () => {
   const chosen = file.files?.[0];
   file.value = '';
   if (!chosen) return;
-  try { choose(parseImage(new Uint8Array(await chosen.arrayBuffer())), `файл ${chosen.name}`); tell(''); } catch (e) { tell((e as Error).message, true); }
+  try { choose(parseImage(new Uint8Array(await chosen.arrayBuffer())), () => t('firmware.fromFile', { file: chosen.name })); tell(() => ''); } catch (e) { tell(() => (e as Error).message, true); }
   void showCurrent();
 };
 addEventListener('beforeunload', e => { if (flashing) e.preventDefault(); });
@@ -591,8 +610,8 @@ addEventListener('beforeunload', e => { if (flashing) e.preventDefault(); });
 const packed = document.getElementById('image')?.textContent;
 if (packed) void (async () => {
   const gz = Uint8Array.from(atob(packed.trim()), c => c.charCodeAt(0));
-  choose(parseImage(new Uint8Array(await new Response(new Blob([gz]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer())), 'она вложена в эту страницу');
-})().catch(e => tell((e as Error).message, true));
+  choose(parseImage(new Uint8Array(await new Response(new Blob([gz]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer())), () => t('firmware.embedded'));
+})().catch(e => tell(() => (e as Error).message, true));
 
 function setTheme(value: string) {
   theme.value = value;
@@ -606,6 +625,20 @@ theme.onchange = () => {
 };
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => files.repaint());
 
+const languages = $('lang').querySelectorAll('button');
+function chooseLang(next: Lang) {
+  setLang(next);
+  for (const b of languages) b.ariaPressed = String(b.lang === next);
+  showBurger();                                              // подсказки свёрнутой панели
+  $('cursor').textContent = '';                             // отсчёт под мышью написан в старых единицах
+  files.repaint();
+}
+for (const b of languages) b.onclick = () => {
+  chooseLang(b.lang as Lang);
+  b.blur();
+  try { localStorage.setItem(kLangKey, b.lang); } catch { /* хранилище запрещено: язык просто не запомнится */ }
+};
+
 addEventListener('keyup', e => release(e.code));
 addEventListener('blur', releaseAll);
 addEventListener('pagehide', () => link?.dap.close());
@@ -613,7 +646,7 @@ addEventListener('pagehide', () => link?.dap.close());
 form.onsubmit = e => {
   e.preventDefault();
   if (flashing || opening) return;
-  if (link) drop('Отключено'); else void open();
+  if (link) drop(() => t('status.disconnected')); else void open();
 };
 shot.onclick = () => { live.checked = false; wanted = asked = true; shot.blur(); };   // иначе кривая тут же закрыла бы его
 live.onchange = () => live.blur();
@@ -625,7 +658,8 @@ save.onclick = () => {
   });
 };
 
-let saved: string | null = null;
-try { saved = localStorage.getItem(kHostKey); setTheme(localStorage.getItem(kThemeKey) ?? ''); setSlim(!!localStorage.getItem(kSlimKey)); } catch { /* хранилище запрещено */ }
+let saved: string | null = null, savedLang: string | null = null;
+try { saved = localStorage.getItem(kHostKey); savedLang = localStorage.getItem(kLangKey); setTheme(localStorage.getItem(kThemeKey) ?? ''); setSlim(!!localStorage.getItem(kSlimKey)); } catch { /* хранилище запрещено */ }
+chooseLang(savedLang === 'en' ? 'en' : 'ru');                 // всегда: тексты разметки берутся из словаря
 // Страницу отдала сама ESP32: тогда и прибор там же.
 host.value = location.protocol === 'http:' ? location.hostname : saved ?? 'dap.local';

@@ -2,6 +2,7 @@
 // Поэтому прерванное обновление можно просто повторить, даже если прибор уже не запускается.
 // Здесь же установка поверх стока: снятие защиты от чтения стирает сток. Копию SPI-флеш снимает stock.ts, до или после.
 import { type Dap, TransferError, retry } from './dap.ts';
+import { t } from './lang.ts';
 
 const kFlash = 0x0800_0000, kFlashSize = 256 * 1024, kPage = 2048;
 const kRam = 0x2000_0000, kRamSize = 48 * 1024;                                      // столько у GD32F103RC из прибора
@@ -56,13 +57,13 @@ const id = (crc: number) => crc.toString(16).padStart(8, '0');
 
 /** Проверить файл firmware.bin до того, как трогать прибор. */
 export function parseImage(d: Uint8Array): Image {
-  if (d.length < kPage || d.length > kFlashSize || d.length % 4) throw new Error('Это не прошивка open-dsoPro: нужен файл firmware.bin');
+  if (d.length < kPage || d.length > kFlashSize || d.length % 4) throw new Error(t('image.notOurs'));
   const w = words(d), info = passport(w), [stack, start] = w;
   if (!info || stack <= kRam || stack > kRam + kRamSize || !(start & 1) || start < kFlash || start >= kFlash + d.length)
-    throw new Error('Это не прошивка open-dsoPro или она старше 0.3: нужен файл firmware.bin');
-  if (info.size !== d.length) throw new Error(`Файл прошивки не целый: ${d.length} байт вместо ${info.size}`);
+    throw new Error(t('image.notOursOrOld'));
+  if (info.size !== d.length) throw new Error(t('image.truncated', { actual: d.length, expected: info.size }));
   const crc = imageCrc(d, info.crcAt);
-  if (crc !== info.crc) throw new Error('Файл прошивки испорчен: контрольная сумма не сошлась');
+  if (crc !== info.crc) throw new Error(t('image.badChecksum'));
   return { data: d, version: info.version, id: id(crc) };
 }
 
@@ -75,7 +76,7 @@ export async function installed(dap: Dap, go = () => true): Promise<Build & { wh
   if (!info || info.size < kPage || info.size > kFlashSize) return null;
   const all = new Uint32Array(info.size / 4);
   for (let at = 0; at < all.length; at += 1000) {
-    if (!go()) throw new Error('Чтение версии прервано');
+    if (!go()) throw new Error(t('image.readAborted'));
     all.set(await dap.read(kFlash + at * 4, Math.min(1000, all.length - at)), at);
   }
   const crc = imageCrc(new Uint8Array(all.buffer), info.crcAt);
@@ -87,20 +88,20 @@ export async function isProtected(dap: Dap) { return ((await dap.read(kObr, 1))[
 
 /** Можно ли сюда писать. Смотрим только во flash: в RAM мог остаться ящик от прошивки, которой там уже нет. Ничего не меняет. */
 export async function inspect(dap: Dap): Promise<State> {
-  const [cpu] = await dap.read(kCpuid, 1), foreign = 'Это не процессор FNIRSI DSO Pro, прошивать нельзя';
+  const [cpu] = await dap.read(kCpuid, 1), foreign = t('chip.cannotFlash');
   if ((cpu >>> 4 & 0xFFF) !== 0xC23) throw new Error(foreign);
   // До чтения kSizes: на защищённом чипе оно кончается ошибкой, и вместо причины был бы сбой связи.
-  if (await isProtected(dap)) throw new Error('Flash защищена от чтения: в приборе сток. Первую прошивку ставят в разделе «Сток»');
+  if (await isProtected(dap)) throw new Error(t('flash.protectedStock'));
   const [sizes] = await dap.read(kSizes, 1);
   if ((sizes & 0xFFFF) !== kFlashSize / 1024) throw new Error(foreign);
-  if ((await dap.read(kWrpr, 1))[0] !== kBlank) throw new Error('Часть flash защищена от записи: обновление остановилось бы посередине. Прибор не тронут');
+  if ((await dap.read(kWrpr, 1))[0] !== kBlank) throw new Error(t('flash.writeProtectedUpdate'));
   const head = await dap.read(kFlash, 256), empty = noVectors(head);
   if (passport(head)) return empty ? 'interrupted' : 'ours';
   if (empty && head[kMarkAt / 4] === kMark[0] && head[kMarkAt / 4 + 1] === kMark[1]) return 'interrupted';
   const all = await dap.read(kFlash, kFlashSize / 4);
   if (find(all, kBox) >= 0) return empty ? 'interrupted' : 'ours';
   if (all.every(v => v === kBlank)) return 'empty';
-  throw new Error('В приборе не open-dsoPro. Первую прошивку ставят в разделе «Сток»');
+  throw new Error(t('flash.foreignFirmware'));
 }
 
 /** Сбросить процессор и убедиться, что сброс был: сам он может оборвать обмен, но обмен мог оборваться и до него. */
@@ -111,7 +112,7 @@ async function reset(dap: Dap) {
     await sleep(50);
     if ((await dap.read(kDhcsr, 1))[0] & kWasReset) return;
   }
-  throw new Error('процессор прибора не сбросился');
+  throw new Error(t('chip.noReset'));
 }
 
 /** Остановить до первой команды: всё выключено, прошивка flash не читает. */
@@ -119,7 +120,7 @@ export async function resetHalt(dap: Dap) {
   await retry(() => dap.run({ write: kDhcsr, values: [0xA05F_0003] }, { write: kDemcr, values: [0x0100_0001] }));
   await reset(dap);
   for (let i = 0; !((await dap.read(kDhcsr, 1))[0] & kHalted); i++) {
-    if (i === 20) throw new Error('процессор прибора не остановился');
+    if (i === 20) throw new Error(t('chip.noHalt'));
     await sleep(20);
   }
 }
@@ -128,7 +129,7 @@ export async function resetRun(dap: Dap) {
   await retry(() => dap.run({ write: kDemcr, values: [0x0100_0000] }));
   await reset(dap);
   await retry(() => dap.run({ write: kDhcsr, values: [0xA05F_0000] }));
-  if ((await dap.read(kDhcsr, 1))[0] & kHalted) throw new Error('процессор прибора остался остановленным');
+  if ((await dap.read(kDhcsr, 1))[0] & kHalted) throw new Error(t('chip.stayedHalted'));
 }
 
 class BadPage extends Error {}
@@ -137,17 +138,17 @@ async function idle(dap: Dap, limit = 3000) {
   for (const from = Date.now(); ;) {
     const [sr] = await dap.read(kSr, 1);
     if (!(sr & kBusy)) {
-      if (sr & kFailed) throw new BadPage(`контроллер flash сообщил об ошибке, SR = ${sr.toString(16)}`);
+      if (sr & kFailed) throw new BadPage(t('fmc.error', { sr: sr.toString(16) }));
       return;
     }
-    if (Date.now() - from > limit) throw new BadPage('стирание не закончилось');   // обычно 50 мс, по описанию чипа до 500
+    if (Date.now() - from > limit) throw new BadPage(t('fmc.eraseTimeout'));   // обычно 50 мс, по описанию чипа до 500
   }
 }
 
 async function unlock(dap: Dap) {
   if (!((await dap.read(kCr, 1))[0] & kLock)) return;
   await dap.run({ write: kKeyr, values: [0x4567_0123] }, { write: kKeyr, values: [0xCDEF_89AB] });
-  if ((await dap.read(kCr, 1))[0] & kLock) throw new BadPage('контроллер flash не открылся');
+  if ((await dap.read(kCr, 1))[0] & kLock) throw new BadPage(t('fmc.locked'));
 }
 
 async function erase(dap: Dap, at: number) {
@@ -169,7 +170,7 @@ async function unprotect(dap: Dap, erasing: () => void) {
   await resetHalt(dap);
   await unlock(dap);
   await dap.run({ write: kObKeyr, values: [0x4567_0123] }, { write: kObKeyr, values: [0xCDEF_89AB] });
-  if (!((await dap.read(kCr, 1))[0] & kOptionOpen)) throw new Error('option bytes не открылись');
+  if (!((await dap.read(kCr, 1))[0] & kOptionOpen)) throw new Error(t('fmc.optionsLocked'));
   await dap.run({ write: kSr, values: [kClear] }, { write: kCr, values: [kOptionOpen | kOptionErase] },
     { write: kCr, values: [kOptionOpen | kOptionErase | kStart] });
   await idle(dap);
@@ -184,7 +185,7 @@ async function unprotect(dap: Dap, erasing: () => void) {
     await sleep(5000);
   }
   await resetHalt(dap);
-  if (await isProtected(dap)) throw new Error('защита от чтения не снялась');
+  if (await isProtected(dap)) throw new Error(t('fmc.stillProtected'));
 }
 
 /** Стереть всю flash незащищённого чипа: обычное обновление трогает только страницы новой прошивки, остальное осталось бы от стока. */
@@ -195,7 +196,7 @@ async function massErase(dap: Dap) {
   await dap.run({ write: kCr, values: [kMassErase] }, { write: kCr, values: [kMassErase | kStart] });
   await idle(dap, 30_000);
   await dap.run({ write: kCr, values: [0] });
-  if ((await dap.read(kFlash, kFlashSize / 4)).some(v => v !== kBlank)) throw new BadPage('flash стёрлась не вся');
+  if ((await dap.read(kFlash, kFlashSize / 4)).some(v => v !== kBlank)) throw new BadPage(t('fmc.notErased'));
 }
 
 /**
@@ -211,7 +212,7 @@ export async function moreRam(dap: Dap) {
  * Каждая ошибка отсюда говорит, цела ли прежняя прошивка. Оборвавшуюся запись доделывает обычное обновление, NRST ему не нужен.
  */
 export async function installOverStock(dap: Dap, image: Image, progress: (share: number) => void) {
-  const foreign = 'Это не процессор FNIRSI DSO Pro, прошивать нельзя';
+  const foreign = t('chip.cannotFlash');
   const wrongSize = async () => ((await dap.read(kSizes, 1))[0] & 0xFFFF) !== kFlashSize / 1024;
   const writeProtected = async () => (await dap.read(kWrpr, 1))[0] !== kBlank;
   let stock = 'intact' as 'intact' | 'unsure' | 'erased';
@@ -223,28 +224,28 @@ export async function installOverStock(dap: Dap, image: Image, progress: (share:
       await unprotect(dap, () => { stock = 'unsure'; });
       stock = 'erased';
       if (await wrongSize()) throw new Error(foreign);
-      if (await writeProtected()) throw new Error('Часть flash защищена от записи. Выключите и включите прибор и нажмите «Стереть сток и поставить» ещё раз');
+      if (await writeProtected()) throw new Error(t('fmc.writeProtectedRetry'));
     } else {
       if (await wrongSize()) throw new Error(foreign);
-      if (await writeProtected()) throw new Error('Часть flash защищена от записи');
+      if (await writeProtected()) throw new Error(t('fmc.writeProtected'));
       stock = 'unsure';
       await massErase(dap);
       stock = 'erased';
     }
     await update(dap, image, 'empty', progress);
   } catch (e) {
-    const what = { intact: 'Прошивка в приборе не тронута', unsure: 'Стёрлась ли прежняя прошивка, неизвестно. Выключите и включите прибор и нажмите «Стереть сток и поставить» ещё раз',
-      erased: 'Прежняя прошивка уже стёрта' }[stock];
+    const what = { intact: t('install.intact'), unsure: t('install.unsure'),
+      erased: t('install.erased') }[stock];
     throw new Error(`${what}. ${(e as Error).message}`);
   }
 }
 
 /** Проверить копию стоковой прошивки до того, как трогать прибор. */
 export function parseStock(d: Uint8Array): Uint8Array {
-  if (d.length !== kFlashSize) throw new Error('Нужна копия всей внутренней flash, ровно 256 КБ');
+  if (d.length !== kFlashSize) throw new Error(t('stockFile.size'));
   const w = words(d), [stack, start] = w;
-  if (stack <= kRam || stack > kRam + kRamSize || !(start & 1) || start < kFlash || start >= kFlash + kFlashSize) throw new Error('Это не копия внутренней flash');
-  if (passport(w.subarray(0, 256))) throw new Error('Это open-dsoPro, а не стоковая прошивка');
+  if (stack <= kRam || stack > kRam + kRamSize || !(start & 1) || start < kFlash || start >= kFlash + kFlashSize) throw new Error(t('stockFile.notCopy'));
+  if (passport(w.subarray(0, 256))) throw new Error(t('stockFile.ours'));
   return d;
 }
 
@@ -255,17 +256,17 @@ export function parseStock(d: Uint8Array): Uint8Array {
 export async function restoreFlash(dap: Dap, data: Uint8Array, progress: (share: number) => void) {
   const all = words(parseStock(data)), size = kPage / 4, pages = all.length / size, part = (i: number) => all.subarray(i * size, (i + 1) * size);
   const [cpu] = await dap.read(kCpuid, 1), [kind] = await dap.read(kChip, 1);
-  if ((cpu >>> 4 & 0xFFF) !== 0xC23 || (kind & 0xFFF) !== 0x414) throw new Error('Это не процессор FNIRSI DSO Pro');
-  if (await isProtected(dap)) throw new Error('Flash защищена от чтения: в приборе уже стоит сток. Прибор не тронут');
-  if (((await dap.read(kSizes, 1))[0] & 0xFFFF) !== kFlashSize / 1024) throw new Error('Это не процессор FNIRSI DSO Pro');
-  if ((await dap.read(kWrpr, 1))[0] !== kBlank) throw new Error('Часть flash защищена от записи. Прибор не тронут');
+  if ((cpu >>> 4 & 0xFFF) !== 0xC23 || (kind & 0xFFF) !== 0x414) throw new Error(t('chip.foreign'));
+  if (await isProtected(dap)) throw new Error(t('stock.alreadyProtected'));
+  if (((await dap.read(kSizes, 1))[0] & 0xFFFF) !== kFlashSize / 1024) throw new Error(t('chip.foreign'));
+  if ((await dap.read(kWrpr, 1))[0] !== kBlank) throw new Error(t('stock.writeProtected'));
   progress(0);
   await massErase(dap);
   for (let i = 1; i < pages; i++) {
     if (part(i).some(v => v !== kBlank)) await page(dap, kFlash + i * kPage, () => program(dap, kFlash + i * kPage, part(i)));
     progress(i / pages);
   }
-  await same(dap, kFlash + kPage, all.subarray(size), 'повторная сверка не сошлась');
+  await same(dap, kFlash + kPage, all.subarray(size), t('fmc.verifyFailed'));
   await page(dap, kFlash, async () => {
     await program(dap, kFlash + 8, part(0).subarray(2));
     await program(dap, kFlash, part(0).subarray(0, 2));
@@ -282,7 +283,7 @@ async function program(dap: Dap, at: number, w: Uint32Array) {
   for (let i = 0; i < w.length; i += 240) await dap.run({ write: at + i * 4, values: [...w.subarray(i, i + 240)], halves: true });
   await idle(dap);
   await dap.run({ write: kCr, values: [0] });
-  await same(dap, at, w, 'прочиталось не то, что записано');
+  await same(dap, at, w, t('fmc.readBackDiffers'));
 }
 
 /**
@@ -312,7 +313,7 @@ const running = new WeakSet<Dap>();
  * запуска в ней самым последним: пока новая прошивка не легла целиком, прибор не запустит её наполовину. На это время в начале лежит метка.
  */
 export async function update(dap: Dap, image: Image, state: State, progress: (share: number) => void) {
-  if (running.has(dap)) throw new Error('Обновление уже идёт');
+  if (running.has(dap)) throw new Error(t('update.alreadyRunning'));
   running.add(dap);
   let stage = (state === 'ours' ? 'before' : 'during') as Stage;
   try {
@@ -324,7 +325,7 @@ export async function update(dap: Dap, image: Image, state: State, progress: (sh
     marked.set(kMark, kMarkAt / 4);
     // Метка от прошлой попытки уже на месте: стирать её опасно, без неё остаток двух прошивок выглядит чужим.
     if (!(await dap.read(kFlash, kPage / 4)).every((v, i) => v === marked[i])) await page(dap, kFlash, async () => {
-      await same(dap, kFlash, blank, 'начало flash не стёрлось');   // на нём держится вся защита от запуска наполовину
+      await same(dap, kFlash, blank, t('fmc.startNotErased'));   // на нём держится вся защита от запуска наполовину
       await program(dap, kFlash + kMarkAt, Uint32Array.from(kMark));
     }, () => { if (stage === 'before') stage = 'unsure'; });
     stage = 'during';
@@ -332,7 +333,7 @@ export async function update(dap: Dap, image: Image, state: State, progress: (sh
       await page(dap, kFlash + i * kPage, () => program(dap, kFlash + i * kPage, part(i)));
       progress(i / pages);
     }
-    await same(dap, kFlash + kPage, all.subarray(kPage / 4), 'повторная сверка не сошлась');   // целиком: соседние страницы могли пострадать
+    await same(dap, kFlash + kPage, all.subarray(kPage / 4), t('fmc.verifyFailed'));   // целиком: соседние страницы могли пострадать
     await page(dap, kFlash, async () => {
       await program(dap, kFlash + 8, part(0).subarray(2));
       await program(dap, kFlash, part(0).subarray(0, 2));
@@ -343,10 +344,11 @@ export async function update(dap: Dap, image: Image, state: State, progress: (sh
     await resetRun(dap);
   } catch (e) {
     const why = (e as Error).message, stopped = stage as Stage;
-    if (stopped === 'unsure') throw new Error(`Обновление прервано: ${why}. Прибор может не запуститься. Нажмите «Обновить» ещё раз`);
-    if (stopped === 'during') throw new Error(`Обновление не закончено: ${why}. Прибор пока не запустится. Нажмите «Обновить» ещё раз`);
-    if (stopped === 'after') throw new Error(`Прошивка записана и сверена, но перезапустить прибор не удалось: ${why}. Выключите и включите его`);
+    if (stopped === 'unsure') throw new Error(t('update.interrupted', { error: why }));
+    if (stopped === 'during') throw new Error(t('update.unfinished', { error: why }));
+    if (stopped === 'after') throw new Error(t('update.notRestarted', { error: why }));
     const alive = await resetRun(dap).then(() => true, () => false);
-    throw new Error(`Обновление не началось: ${why}. Прошивка в приборе не тронута${alive ? '' : '. Если экран застыл, выключите и включите прибор'}`);
+    throw new Error(t('update.notStarted', { error: why })
+      + (alive ? '' : t('update.ifFrozen')));
   } finally { running.delete(dap); }
 }

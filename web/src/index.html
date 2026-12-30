@@ -52,7 +52,9 @@
   nav button { display: flex; align-items: center; gap: 12px; height: 44px; border: 0; padding: 0 11px; text-align: left; font-weight: 600; }
   nav button:not([aria-selected=true]):hover { background: var(--bar); }
   nav button[aria-selected=true] { color: var(--focus-text); }
-  aside form { margin-top: auto; }
+  #menu { flex: 1; display: flex; flex-direction: column; gap: 16px; }
+  #lang { display: flex; margin-top: auto; }
+  #lang button { flex: 1; padding: 6px 0; }
   #connect { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; padding: 8px 11px; }
   /* Огонёк связи: серый нет, жёлтый идёт работа, зелёный есть. */
   #dot { flex: none; width: 12px; height: 12px; border-radius: 50%; background: rgb(128 136 152); border: 2px solid var(--bg); transition: background-color .2s; }
@@ -105,15 +107,15 @@
   @media (min-width: 701px) {
     .slim { grid-template-columns: 68px minmax(0, 1fr); }
     .slim #brand h1, .slim aside .label { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+    .slim #lang { flex-direction: column; }
   }
   @media (max-width: 700px) {
     body { display: block; }
     aside { height: auto; flex-direction: row; align-items: center; padding: 8px 12px; }
     h1 { font-size: 17px; }
     aside form { margin: 0 0 0 auto; }
-    nav { position: absolute; inset: 100% 0 auto; padding: 8px 12px 12px; background: var(--plaque); box-shadow: 0 12px 20px rgb(0 0 0 / .25); visibility: hidden; opacity: 0; transform: translateY(-8px); transition: transform .18s ease, opacity .18s ease, visibility .18s; }
-    nav::before { inset: 8px 12px auto; }
-    .open nav { visibility: visible; opacity: 1; transform: none; }
+    #menu { position: absolute; inset: 100% 0 auto; padding: 8px 12px 12px; background: var(--plaque); box-shadow: 0 12px 20px rgb(0 0 0 / .25); visibility: hidden; opacity: 0; transform: translateY(-8px); transition: transform .18s ease, opacity .18s ease, visibility .18s; }
+    .open #menu { visibility: visible; opacity: 1; transform: none; }
     .open #burger i:nth-child(1) { transform: translateY(7px) rotate(45deg); }
     .open #burger i:nth-child(2) { opacity: 0; }
     .open #burger i:nth-child(3) { transform: translateY(-7px) rotate(-45deg); }
@@ -126,153 +128,156 @@
 </style>
 <aside>
   <div id="brand">
-    <button id="burger" type="button" aria-label="Меню" aria-controls="tabs" aria-expanded="true"><i></i><i></i><i></i></button>
+    <button id="burger" type="button" data-i18n-label="page.menu" aria-controls="tabs" aria-expanded="true"><i></i><i></i><i></i></button>
     <h1>open-dsoPro</h1>
   </div>
-  <nav id="tabs" role="tablist" aria-label="Разделы" aria-orientation="vertical">
-    <button role="tab" id="tab-screen" aria-controls="page-screen" aria-selected="true"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M5 12h3l2-4 4 8 2-4h3"/></svg><span class="label">Экран</span></button>
-    <button role="tab" id="tab-files" aria-controls="page-files" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span class="label">Файлы</span></button>
-    <button role="tab" id="tab-firmware" aria-controls="page-firmware" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg><span class="label">Прошивка</span></button>
-    <button role="tab" id="tab-stock" aria-controls="page-stock" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg><span class="label">Сток</span></button>
-    <button role="tab" id="tab-settings" aria-controls="page-settings" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h8M18 7h2M4 17h2M12 17h8"/><circle cx="15" cy="7" r="3"/><circle cx="9" cy="17" r="3"/></svg><span class="label">Настройки</span></button>
+  <div id="menu">
+  <nav id="tabs" role="tablist" data-i18n-label="page.sections" aria-orientation="vertical">
+    <button role="tab" id="tab-screen" aria-controls="page-screen" aria-selected="true"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M5 12h3l2-4 4 8 2-4h3"/></svg><span class="label" data-i18n="page.screen"></span></button>
+    <button role="tab" id="tab-files" aria-controls="page-files" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span class="label" data-i18n="page.files"></span></button>
+    <button role="tab" id="tab-firmware" aria-controls="page-firmware" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg><span class="label" data-i18n="page.firmware"></span></button>
+    <button role="tab" id="tab-stock" aria-controls="page-stock" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg><span class="label" data-i18n="page.stock"></span></button>
+    <button role="tab" id="tab-settings" aria-controls="page-settings" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h8M18 7h2M4 17h2M12 17h8"/><circle cx="15" cy="7" r="3"/><circle cx="9" cy="17" r="3"/></svg><span class="label" data-i18n="page.settings"></span></button>
   </nav>
-  <form id="form"><button id="connect" class="main"><span id="dot"></span><span id="connectText" class="label">Подключить</span></button></form>
+  <div id="lang" class="seg" role="group" data-i18n-label="page.language">
+    <button type="button" lang="ru" title="Русский" aria-pressed="true">RU</button>
+    <button type="button" lang="en" title="English" aria-pressed="false">EN</button>
+  </div>
+  </div>
+  <form id="form"><button id="connect" class="main"><span id="dot"></span><span id="connectText" class="label" data-i18n="connect.connect"></span></button></form>
 </aside>
 <main>
-  <div id="status" role="status">Прибор должен быть включён, scope.py и OpenOCD закрыты</div>
+  <div id="status" role="status" data-i18n="page.theScopeMustBe"></div>
 
   <section id="page-screen" role="tabpanel" aria-labelledby="tab-screen" class="cols">
     <div id="stage">
-      <canvas id="screen" width="960" height="720" role="img" aria-label="Экран прибора"></canvas>
-      <div id="idle"><svg viewBox="0 0 400 100" aria-hidden="true"><path d="M0 50q25-70 50 0t50 0t50 0t50 0t50 0t50 0t50 0t50 0t50 0t50 0"/></svg>Прибор не подключён</div>
+      <canvas id="screen" width="960" height="720" role="img" data-i18n-label="page.scopeScreen"></canvas>
+      <div id="idle"><svg viewBox="0 0 400 100" aria-hidden="true"><path d="M0 50q25-70 50 0t50 0t50 0t50 0t50 0t50 0t50 0t50 0t50 0t50 0"/></svg><span data-i18n="page.scopeNotConnected"></span></div>
     </div>
     <div class="stack" style="flex: 1 1 320px">
       <fieldset id="keys" disabled></fieldset>
       <div class="row">
-        <button id="shot" disabled>Снимок</button>
-        <button id="save" disabled>Сохранить PNG</button>
-        <label class="row"><input type="checkbox" id="live" checked> Обновлять постоянно</label>
+        <button id="shot" disabled data-i18n="files.screenshot"></button>
+        <button id="save" disabled data-i18n="page.savePng"></button>
+        <label class="row"><input type="checkbox" id="live" checked> <span data-i18n="page.updateContinuously"></span></label>
       </div>
       <p id="speed" class="hint"></p>
-      <p class="hint">Кнопку можно держать, как на приборе. С клавиатуры: стрелки, Enter, M, R, A, C, X, T, H (50%).
-        Два сразу: зажать, например, T и нажимать стрелки. Кривую страница рисует сама и захват не перезапускает.
-        Меню и файлы видны снимками, на быстрых развёртках каждый снимок перезапускает захват.</p>
+      <p class="hint" data-i18n="page.aButtonCanBe"></p>
     </div>
   </section>
 
   <section id="page-files" role="tabpanel" aria-labelledby="tab-files" class="cols" hidden>
     <div class="stack" style="flex: 1 1 320px">
-      <div class="row apart"><h2>Файлы</h2><button id="reload" disabled>Обновить</button></div>
-      <p id="fileStatus" class="hint" role="status">Сначала подключитесь к прибору</p>
+      <div class="row apart"><h2 data-i18n="page.files"></h2><button id="reload" disabled data-i18n="page.update"></button></div>
+      <p id="fileStatus" class="hint" role="status" data-i18n="files.connectFirst"></p>
       <ul id="list"></ul>
       <div class="row">
-        <button id="all" disabled>Отметить все</button>
-        <button id="download" disabled>Скачать отмеченные</button>
-        <button id="remove" class="danger" disabled>Удалить отмеченные</button>
+        <button id="all" disabled data-i18n="page.selectAll"></button>
+        <button id="download" disabled data-i18n="page.downloadSelected"></button>
+        <button id="remove" class="danger" disabled data-i18n="page.deleteSelected"></button>
       </div>
     </div>
     <div id="viewer" class="stack" style="flex: 999 1 560px" hidden>
       <div class="row apart">
         <h2 id="name"></h2>
         <div class="row">
-          <div id="kinds" class="seg" role="group" aria-label="Что показать"></div>
-          <button id="removeOne" class="danger">Удалить</button>
+          <div id="kinds" class="seg" role="group" data-i18n-label="page.whatToShow"></div>
+          <button id="removeOne" class="danger" data-i18n="page.delete"></button>
         </div>
       </div>
       <p id="about" class="hint" role="status"></p>
       <div id="record" class="stack">
         <div>
-          <canvas id="whole" role="img" aria-label="Вся запись, рамкой отмечена видимая часть"></canvas>
-          <input id="place" type="range" min="0" max="1000" aria-label="Место в записи">
-          <canvas id="part" role="img" aria-label="Видимая часть записи"></canvas>
+          <canvas id="whole" role="img" data-i18n-label="page.wholeRecordingTheFrame"></canvas>
+          <input id="place" type="range" min="0" max="1000" data-i18n-label="page.positionInTheRecording">
+          <canvas id="part" role="img" data-i18n-label="page.visiblePartOfThe"></canvas>
         </div>
         <div class="row apart">
-          <div class="row"><button id="fit">Вся запись</button><button id="out" aria-label="Мельче">−</button><button id="in" aria-label="Крупнее">+</button></div>
+          <div class="row"><button id="fit" data-i18n="files.whole"></button><button id="out" data-i18n-label="page.zoomOut">−</button><button id="in" data-i18n-label="page.zoomIn">+</button></div>
           <span id="cursor" class="hint"></span>
         </div>
-        <h3>Сохранить таблицей</h3>
+        <h3 data-i18n="page.saveAsATable"></h3>
         <div class="row">
-          <div id="spans" class="seg" role="group" aria-label="Что сохранить"></div>
-          <div id="formats" class="seg" role="group" aria-label="Формат чисел"></div>
+          <div id="spans" class="seg" role="group" data-i18n-label="page.whatToSave"></div>
+          <div id="formats" class="seg" role="group" data-i18n-label="page.numberFormat"></div>
         </div>
         <p id="sample" class="hint"></p>
-        <div class="row"><button id="csv" class="main">Скачать CSV</button><button id="gz">Скачать .gz</button></div>
+        <div class="row"><button id="csv" class="main" data-i18n="page.downloadCsv"></button><button id="gz" data-i18n="page.downloadGz"></button></div>
       </div>
-      <div id="shotBox" class="stack"><img id="picture" alt="Снимок экрана прибора"><div class="row"><button id="png" class="main">Скачать PNG</button></div></div>
+      <div id="shotBox" class="stack"><img id="picture" data-i18n-alt="page.scopeScreenshot"><div class="row"><button id="png" class="main" data-i18n="page.downloadPng"></button></div></div>
     </div>
   </section>
 
   <section id="page-firmware" role="tabpanel" aria-labelledby="tab-firmware" class="stack" style="max-width: 720px" hidden>
-    <h2>Прошивка</h2>
-    <p id="current">Чтобы узнать версию в приборе, подключитесь к нему.</p>
+    <h2 data-i18n="page.firmware"></h2>
+    <p id="current" data-i18n="firmware.connectToSee"></p>
     <div class="card stack">
-      <h3>Обновить open-dsoPro</h3>
-      <p id="choice">Выберите файл прошивки firmware.bin.</p>
+      <h3 data-i18n="page.updateOpenDsopro"></h3>
+      <p id="choice" data-i18n="page.chooseTheFirmwareBin"></p>
       <div class="row">
-        <button id="update" class="main" disabled>Обновить</button>
-        <button id="pick">Взять файл с компьютера</button>
+        <button id="update" class="main" disabled data-i18n="page.update"></button>
+        <button id="pick" data-i18n="page.pickAFileFrom"></button>
         <input id="file" type="file" accept=".bin" hidden>
       </div>
       <progress id="progress" max="1" value="0" hidden></progress>
       <p id="flashStatus" role="status"></p>
-      <p class="hint">Файлы, настройки и калибровка остаются. Экран прибора на время погаснет. Не выключайте прибор и ESP32 и не закрывайте страницу.
-        Если обновление прервётся, прибор не запустится: подайте питание, откройте страницу и нажмите «Обновить» ещё раз, подключаться заранее не нужно.</p>
+      <p class="hint" data-i18n="page.filesSettingsAndCalibration"></p>
     </div>
   </section>
 
   <section id="page-stock" role="tabpanel" aria-labelledby="tab-stock" class="stack" style="max-width: 720px" hidden>
-    <h2>Стоковая прошивка</h2>
+    <h2 data-i18n="page.stockFirmware"></h2>
     <div class="card stack">
-      <h3>Поставить поверх стока</h3>
-      <p>Стоковая прошивка при этом стирается безвозвратно, поэтому сначала сохраняют внутреннюю flash.</p>
+      <h3 data-i18n="page.installOverStock"></h3>
+      <p data-i18n="page.thisErasesTheStock"></p>
 
-      <h4>1. Сохранить внутреннюю flash</h4>
-      <p>Копия стоковой прошивки процессора — её возвращают на сток вместе с копией SPI-флеш. Flash только читается, ничего не стирается.</p>
+      <h4 data-i18n="page.1SaveTheInternal"></h4>
+      <p data-i18n="page.aCopyOfThe"></p>
       <div class="row">
         <!-- Вариант 1 чтение с подлючением к Reset пину процессора -->
-        <button id="var2">Вариант 2</button>
-        <button id="var2Check" disabled>Проверить сохранённый файл</button>
+        <button id="var2" data-i18n="page.copyTheInternalFlash"></button>
+        <button id="var2Check" disabled data-i18n="page.checkTheSavedFile"></button>
         <input id="var2File" type="file" accept=".bin" hidden>
       </div>
       <progress id="varProgress" max="1" value="0" hidden></progress>
       <p id="varStatus" role="status"></p>
-      <p class="hint">Вариант 2. После успешной копии выключите и включите прибор. Копия читается дважды и сверяется.</p>
+      <p class="hint" data-i18n="page.afterASuccessfulCopy"></p>
 
-      <h4>2. Поставить open-dsoPro</h4>
-      <p><span id="stockChoice">Прошивку выбирают в разделе «Прошивка».</span> <b>Без копии внутренней flash вернуться на сток не получится.</b></p>
+      <h4 data-i18n="page.2InstallOpenDsopro"></h4>
+      <p><span id="stockChoice" data-i18n="page.theFirmwareIsChosen"></span> <b data-i18n="page.withoutACopyOf"></b></p>
       <div class="row">
-        <button id="install" class="main" disabled>Стереть сток и поставить</button>
+        <button id="install" class="main" disabled data-i18n="page.eraseStockAndInstall"></button>
       </div>
       <progress id="installProgress" max="1" value="0" hidden></progress>
       <p id="installStatus" role="status"></p>
-      <p class="hint">Если запись оборвётся уже после стирания, нажмите «Обновить» в разделе «Прошивка».</p>
+      <p class="hint" data-i18n="page.ifWritingStopsAfter"></p>
 
-      <h4>3. Сохранить SPI-флеш</h4>
-      <p>Это внешняя память прибора: в ней калибровка и ключ активации стока. Установка её не стирает, поэтому копию можно снять и после: тогда NRST не нужен.</p>
+      <h4 data-i18n="page.3SaveTheSpi"></h4>
+      <p data-i18n="page.thisIsTheExternal"></p>
       <div class="row">
-        <button id="spiCopy" class="main">Снять копию SPI-флеш</button>
-        <button id="spiCheck" disabled>Проверить сохранённый файл</button>
+        <button id="spiCopy" class="main" data-i18n="page.copyTheSpiFlash"></button>
+        <button id="spiCheck" disabled data-i18n="page.checkTheSavedFile"></button>
         <input id="spiFile" type="file" accept=".bin" hidden>
       </div>
       <progress id="spiProgress" max="1" value="0" hidden></progress>
       <p id="spiStatus" role="status"></p>
-      <p class="hint">Копия ничего не стирает, но прибор на это время остановится. Пока в приборе сток, нужен NRST.</p>
+      <p class="hint" data-i18n="page.copyingErasesNothingBut"></p>
     </div>
     <div class="card stack">
-      <h3>Вернуть сток</h3>
-      <p>Нужны копии, снятые с этого же прибора. Пока в приборе open-dsoPro, NRST не нужен.</p>
+      <h3 data-i18n="page.returnToStock"></h3>
+      <p data-i18n="page.youNeedCopiesTaken"></p>
 
-      <h4>1. Восстановить SPI-флеш</h4>
-      <p>Переписываются только отличающиеся секторы там, где пишет open-dsoPro: файлы, настройки и калибровка.</p>
+      <h4 data-i18n="page.1RestoreTheSpi"></h4>
+      <p data-i18n="page.onlyTheDifferingSectors"></p>
       <div class="row">
-        <button id="spiBack">Выбрать копию SPI-флеш…</button>
+        <button id="spiBack" data-i18n="page.chooseAnSpiFlash"></button>
         <input id="spiBackFile" type="file" accept=".bin" hidden>
       </div>
 
-      <h4>2. Восстановить прошивку</h4>
-      <p>Копия внутренней flash, 256 КБ. <b>Без неё вернуться на сток нельзя.</b></p>
+      <h4 data-i18n="page.2RestoreTheFirmware"></h4>
+      <p><span data-i18n="page.aCopyOfThe2"></span> <b data-i18n="page.withoutItYouCannot"></b></p>
       <div class="row">
-        <button id="flashBack">Выбрать копию внутренней flash…</button>
+        <button id="flashBack" data-i18n="page.chooseAnInternalFlash"></button>
         <input id="flashBackFile" type="file" accept=".bin" hidden>
       </div>
       <progress id="backProgress" max="1" value="0" hidden></progress>
@@ -281,15 +286,15 @@
   </section>
 
   <section id="page-settings" role="tabpanel" aria-labelledby="tab-settings" class="stack" style="max-width: 720px" hidden>
-    <h2>Настройки</h2>
+    <h2 data-i18n="page.settings"></h2>
     <div class="card stack">
-      <label class="row" id="address">Адрес ESP32 <input id="host" form="form" size="18" spellcheck="false" autocomplete="off"></label>
-      <p class="hint">Имя платы или IP-адрес. Подключает кнопка на панели.</p>
-      <label class="row">Тема страницы
+      <label class="row" id="address"><span data-i18n="page.esp32Address"></span> <input id="host" form="form" size="18" spellcheck="false" autocomplete="off"></label>
+      <p class="hint" data-i18n="page.boardNameOrIp"></p>
+      <label class="row"><span data-i18n="page.pageTheme"></span>
         <select id="theme">
-          <option value="">Как в системе</option>
-          <option value="light">Светлая</option>
-          <option value="dark">Тёмная</option>
+          <option value="" data-i18n="page.sameAsSystem"></option>
+          <option value="light" data-i18n="page.light"></option>
+          <option value="dark" data-i18n="page.dark"></option>
         </select>
       </label>
     </div>

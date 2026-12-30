@@ -2,12 +2,13 @@
 import { Plot } from './plot.ts';
 import { describe, type Recording, toCsv, unpackRecording } from './raw.ts';
 import { type Scope, type StoredFile } from './scope.ts';
+import { bind, decimal, locale, put, t } from './lang.ts';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const name = (f: StoredFile) => `dso${f.number}.${f.ext}`;    // как у scope.py get
 const sleep = (ms: number) => new Promise<void>(ok => setTimeout(ok, ms));
-const kb = (bytes: number) => `${(bytes / 1000).toFixed(1).replace('.', ',')} КБ`;
-const kWhat = { png: 'снимок', gz: 'запись' };
+const kb = (bytes: number) => `${decimal((bytes / 1000).toFixed(1))} ${t('unit.kilobyte')}`;
+const what = (f: StoredFile) => f.ext === 'png' ? t('files.kindShot') : t('files.kindRecording');
 
 type Group = { number: number; files: StoredFile[]; box: HTMLInputElement; row: HTMLLIElement };   // запись и снимок под одним номером
 
@@ -20,11 +21,11 @@ export function save(file: string, blob: Blob) {
 }
 
 /** Переключатель из нескольких кнопок, нажата одна. */
-function choice<T>(id: string, options: [T, string][], value: T, pick: (value: T) => void) {
+function choice<T>(id: string, options: [T, () => string][], value: T, pick: (value: T) => void) {
   const buttons = options.map(([v, text]) => {
     const b = document.createElement('button');
     b.type = 'button';
-    b.textContent = text;
+    put(b, text);
     b.ariaPressed = String(v === value);
     b.onclick = () => { for (const other of buttons) other.ariaPressed = String(other === b); pick(v); };
     return b;
@@ -72,8 +73,8 @@ export class FilePanel {
       const [from, to] = this.span;
       save(`dso${this.group.number}.csv`, new Blob([toCsv(this.recording, from, to, this.excel)], { type: 'text/csv' }));
     };
-    choice('spans', [[false, 'Вся запись'], [true, 'Видимая часть']], this.windowOnly, v => { this.windowOnly = v; this.sample(); });
-    choice('formats', [[true, 'Для Excel: 0,5'], [false, 'Обычный CSV: 0.5']], this.excel, v => { this.excel = v; this.sample(); });
+    choice('spans', [[false, () => t('files.whole')], [true, () => t('files.visiblePart')]], this.windowOnly, v => { this.windowOnly = v; this.sample(); });
+    choice('formats', [[true, () => t('files.formatExcel')], [false, () => t('files.formatPlain')]], this.excel, v => { this.excel = v; this.sample(); });
     this.plot.onchange = () => this.sample();
   }
 
@@ -81,7 +82,7 @@ export class FilePanel {
     this.scope = scope;
     this.loaded = false;
     this.show([]);
-    this.say(scope ? '' : 'Сначала подключитесь к прибору');
+    this.say(() => scope ? '' : t('files.connectFirst'));
     this.refresh();
   }
 
@@ -96,7 +97,7 @@ export class FilePanel {
   repaint() { this.plot.redraw(); }
 
   private refresh() { if (this.visible && this.scope && !this.loaded) void this.run(s => this.load(s)); }
-  private say(text: string, bad = false) { this.status.textContent = text; this.status.classList.toggle('bad', bad); }
+  private say(text: () => string, bad = false) { put(this.status, text); this.status.classList.toggle('bad', bad); }
   private get chosen() { return this.groups.filter(g => g.box.checked).flatMap(g => g.files); }
   private get span(): [number, number] { return this.windowOnly ? this.plot.visible : [0, this.recording?.lo.length ?? 0]; }
 
@@ -118,7 +119,7 @@ export class FilePanel {
       while (!scope.keys.quiet) await sleep(20);             // посреди короткого нажатия прибор занимать нельзя
       await work(scope);
     } catch (e) {
-      if (scope === this.scope) this.say((e as Error).message, true);
+      if (scope === this.scope) this.say(() => (e as Error).message, true);
     } finally {
       this.busy = false;
       this.update();
@@ -126,14 +127,15 @@ export class FilePanel {
     }
   }
 
-  private async load(scope: Scope, first = '', bad = false) {
-    if (!first) this.say('Читаю список…');
+  private async load(scope: Scope, first?: () => string, bad = false) {
+    if (!first) this.say(() => t('files.readingList'));
     const { list, free } = await scope.files();
     if (scope !== this.scope) return;
     this.loaded = true;
     const open = this.group?.number;
     this.show(list);
-    this.say([first, list.length ? `Файлов: ${list.length}` : 'Файлов нет', free === null ? '' : `свободно ${free} КБ`].filter(Boolean).join(', '), bad);
+    this.say(() => [first?.(), list.length ? t('files.count', { count: list.length }) : t('files.none'),
+      free === null ? '' : t('files.free', { free })].filter(Boolean).join(', '), bad);
     const next = this.groups.find(g => g.number === open) ?? this.groups[0];
     if (next) this.open(next);
   }
@@ -148,12 +150,13 @@ export class FilePanel {
       const files = list.filter(f => f.number === number).sort((a, b) => a.ext < b.ext ? -1 : 1);   // сначала запись
       const row = document.createElement('li'), box = document.createElement('input'), button = document.createElement('button');
       box.type = 'checkbox';
-      box.ariaLabel = `Отметить dso${number}`;
+      bind(box, () => { box.ariaLabel = t('files.select', { number }); });
       box.onchange = () => this.update();
       button.type = 'button';
-      for (const [tag, text] of [['b', `dso${number}`], ['small', files.map(f => kb(f.size)).join(' + ')], ['small', files.map(f => kWhat[f.ext]).join(' + ')]]) {
+      const cells = [['b', () => `dso${number}`], ['small', () => files.map(f => kb(f.size)).join(' + ')], ['small', () => files.map(what).join(' + ')]] as const;
+      for (const [tag, text] of cells) {
         const cell = document.createElement(tag);
-        cell.textContent = text;
+        put(cell, text);
         button.append(cell);
       }
       const group = { number, files, box, row };
@@ -178,7 +181,7 @@ export class FilePanel {
     $('name').textContent = `dso${group.number}`;
     this.viewer.hidden = false;
     $('kinds').hidden = group.files.length < 2;
-    choice('kinds', group.files.map(f => [f, f.ext === 'gz' ? 'Запись' : 'Снимок']), group.files[0], f => void this.view(f));
+    choice('kinds', group.files.map(f => [f, () => f.ext === 'gz' ? t('files.recording') : t('files.screenshot')]), group.files[0], f => void this.view(f));
     void this.view(group.files[0]);
   }
 
@@ -187,7 +190,7 @@ export class FilePanel {
     this.shown = f;
     this.recording = null;
     $('record').hidden = $('shotBox').hidden = true;
-    this.about.textContent = 'Читаю файл…';
+    put(this.about, () => t('files.readingFile'));
     const before = this.opening;
     let done = () => {};
     this.opening = new Promise<void>(ok => { done = ok; });
@@ -200,24 +203,27 @@ export class FilePanel {
         const recording = await unpackRecording(data);
         if (late()) return;
         this.recording = recording;
-        this.about.textContent = describe(recording);
+        put(this.about, () => describe(recording));
         $('record').hidden = false;
         this.plot.show(recording);
       } else {
         URL.revokeObjectURL(this.picture.src);
         this.picture.src = URL.createObjectURL(new Blob([data], { type: 'image/png' }));
-        this.about.textContent = `Снимок экрана, ${kb(f.size)}`;
+        put(this.about, () => t('files.shotAbout', { size: kb(f.size) }));
         $('shotBox').hidden = false;
       }
     } catch (e) {
-      if (!late()) this.about.textContent = (e as Error).message;
+      if (!late()) put(this.about, () => (e as Error).message);
     } finally { done(); }
   }
 
   private sample() {
     if (!this.recording) return;
-    const [from, to] = this.span, lines = toCsv(this.recording, from, Math.min(to, from + 1), this.excel).replace('\uFEFF', '').split('\r\n');
-    $('sample').textContent = `Строк: ${(to - from).toLocaleString('ru-RU')}. Столбцы: ${lines[0]}. Первая строка: ${lines[1]}`;
+    const recording = this.recording, excel = this.excel, [from, to] = this.span;
+    put($('sample'), () => {
+      const lines = toCsv(recording, from, Math.min(to, from + 1), excel).replace('\uFEFF', '').split('\r\n'), rows = (to - from).toLocaleString(locale());
+      return t('files.sample', { rows, columns: lines[0], first: lines[1] });
+    });
   }
 
   // ---------------------------------------------------------------- скачивание и удаление
@@ -236,27 +242,29 @@ export class FilePanel {
 
   private async fetch(scope: Scope, files: StoredFile[]) {
     for (const [i, file] of files.entries()) {
-      this.say(`Скачиваю ${name(file)}, ${i + 1} из ${files.length}…`);
+      this.say(() => t('files.downloading', { file: name(file), index: i + 1, count: files.length }));
       this.keep(file, await this.read(scope, file));
       if (i + 1 < files.length) await sleep(200);            // подряд без паузы браузер теряет загрузки
     }
-    this.say(files.length === 1 ? `Скачан ${name(files[0])}` : `Скачано файлов: ${files.length}`);
+    this.say(() => files.length === 1 ? t('files.downloaded', { file: name(files[0]) }) : t('files.downloadedCount', { count: files.length }));
   }
 
   private async erase(scope: Scope, files: StoredFile[]) {
     if (!files.length) return;
-    const what = files.length === 1 ? `файл ${name(files[0])}` : `файлы, всего ${files.length}: ${files.slice(0, 6).map(name).join(', ')}${files.length > 6 ? '…' : ''}`;
-    if (!confirm(`Удалить с прибора ${what}? Вернуть их будет нельзя.`)) return;
+    const some = `${files.slice(0, 6).map(name).join(', ')}${files.length > 6 ? '…' : ''}`;
+    const which = files.length === 1 ? t('files.one', { names: some }) : t('files.several', { count: files.length, names: some });
+    if (!confirm(t('files.confirmDelete', { what: which }))) return;
     // Номер удалённого файла прибор выдаёт следующему: за старой строкой списка мог оказаться новый файл.
     const now = (await scope.files()).list;
     if (files.some(f => !now.some(n => n.number === f.number && n.ext === f.ext && n.size === f.size && n.crc === f.crc))) {
-      await this.load(scope, 'Файлы на приборе изменились, ничего не удалено. Проверьте список и повторите', true);
+      await this.load(scope, () => t('files.changed'), true);
       return;
     }
     let gone = 0, trouble = '';
     try {
       for (const file of files) {
-        this.say(`Удаляю ${name(file)}, ${gone + 1} из ${files.length}…`);
+        const at = gone + 1;
+        this.say(() => t('files.deleting', { file: name(file), index: at, count: files.length }));
         await scope.remove(file);
         gone++;
       }
@@ -264,7 +272,7 @@ export class FilePanel {
       if (scope !== this.scope) return;
       trouble = (e as Error).message;
     }
-    if (!gone) { this.say(trouble, true); return; }
-    await this.load(scope, [`Удалено: ${gone}`, trouble].filter(Boolean).join('. '), !!trouble);
+    if (!gone) { this.say(() => trouble, true); return; }
+    await this.load(scope, () => [t('files.deleted', { count: gone }), trouble].filter(Boolean).join('. '), !!trouble);
   }
 }

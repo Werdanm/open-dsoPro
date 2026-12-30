@@ -1,6 +1,7 @@
 // Код страницы против настоящей прошивки в симуляторе. Сначала собрать его: pio run -s -e sim
 import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
+import { readFile } from 'node:fs/promises';
 import { gunzipSync } from 'node:zlib';
 import { niceStep } from '../src/plot.ts';
 import { parseRecording, seconds, toCsv, unpackRecording, volts } from '../src/raw.ts';
@@ -604,4 +605,13 @@ test('файл прошивки: целый, обрезанный, чужой', 
   const wrong = good.slice();
   wrong[3] = 0x10;                                           // стек не в RAM
   assert.throws(() => parseImage(wrong), /не прошивка/);
+});
+
+test('словари: одни ключи и подстановки, в разметке только известные ключи', async () => {
+  const load = async (name: string) => readFile(new URL(`../src/${name}`, import.meta.url), 'utf8');
+  const ru: Record<string, string> = JSON.parse(await load('locale/ru.json')), en: Record<string, string> = JSON.parse(await load('locale/en.json'));
+  assert.deepEqual(Object.keys(en), Object.keys(ru));
+  const slots = (s: string) => (s.match(/\{\w+\}/g) ?? []).sort();
+  for (const key of Object.keys(ru)) assert.deepEqual(slots(en[key]), slots(ru[key]), key);
+  for (const [, key] of (await load('index.html')).matchAll(/data-i18n(?:-label|-alt)?="([^"]*)"/g)) assert.ok(key in ru, key);
 });
