@@ -293,7 +293,7 @@ async function flash(next: Image) {
     const state = await inspect(dap);
     const notes = [
       `Записать в прибор версию ${title(next)}?`,
-      state === 'empty' ? 'Внутренняя flash прибора пуста. Вернуть сток потом получится, только если сохранены его прошивка и копия SPI-флеш с ключом активации.' : '',
+      state === 'empty' ? 'Внутренняя flash прибора пуста. Вернуть сток потом получится, только если сохранены его прошивка и копия SPI-флеш' : '',
       battery >= 0 && battery < 20 ? `Заряд всего ${battery} %, лучше сначала зарядить прибор.` : '',
       'Не выключайте прибор, пока запись не закончится.',
     ];
@@ -349,7 +349,7 @@ async function saveSpi() {
     if (!runs || !await open(dap)) { dap.close(); say('Не подключено'); }
     tellSpi([`Копия снята, браузер сохраняет ${file}. Теперь нажмите «Проверить сохранённый файл» и выберите его.`,
       `CRC32 ${sum}.`,
-      copy.chip ? `Номер чипа ${copy.chip}, запишите его.` : 'Номер чипа не прочитался, под защитой так и бывает.',
+      copy.chip ? `Номер чипа ${copy.chip}, запишите его.` : 'Номер чипа не прочитался',
       keyEmpty(copy.data) ? 'Внимание: ключа активации в приборе нет, на сток с этой копией не вернуться.' : '',
       runs ? '' : runs === null ? 'Если экран прибора не загорелся, выключите и включите его.' : 'Выключите и включите прибор: сам он после копирования не запустится.'].filter(Boolean).join(' '), keyEmpty(copy.data));
   } catch (e) {
@@ -376,8 +376,8 @@ spiFile.onchange = async () => {
   if (copy !== spi) return;                                  // пока читался файл, начали снимать другую копию
   spiSaved = good && !keyEmpty(copy.data);
   lockButtons();
-  tellSpi(good ? `Файл ${chosen.name} совпадает с памятью прибора. Храните его: он подходит только к этому прибору. ${keyEmpty(copy.data) ? 'Ключа активации в нём нет, на сток с ним не вернуться.'
-      : 'Здесь калибровка и ключ активации, но не сама стоковая прошивка. Подходит ли ключ, страница не проверяет.'}`
+  tellSpi(good ? `Файл ${chosen.name} совпадает с памятью прибора. Храните его: он подходит только к этому прибору. ${keyEmpty(copy.data) ? 'Нужных данных в нём нет, на сток с ним не вернуться.'
+      : 'Здесь калибровка, но не сама стоковая прошивка. Подходит ли ключ, страница не проверяет.'}`
     : `${chosen.name}: это не та копия или она записалась не целиком. Выберите другой файл или снимите копию снова.`, !good || keyEmpty(copy.data));
 };
 
@@ -407,7 +407,7 @@ async function grab2() {
     dap.close();
     say('Не подключено');
     tellVar(`Копия внутренней flash снята, браузер сохраняет ${file}. CRC32 ${sum}. Выключите и включите прибор. `
-      + 'Для возврата на сток нужна ещё копия SPI-флеш с ключом активации, ее проще снять после перепрошивки');
+      + 'Для возврата на сток нужна ещё копия SPI-флеш, ее проще снять после перепрошивки');
   } catch (e) {
     dap?.close();
     tellVar(`Копия не снята: ${(e as Error).message}.${running ? ' Если экран прибора замер, выключите и включите его.' : ''}`, true);
@@ -479,8 +479,8 @@ function fromFile(button: string, input: string, check: (d: Uint8Array) => void,
   };
 }
 
-fromFile('spiBack', 'spiBackFile', d => { if (d.length < 1 << 21 || keyEmpty(d)) throw new Error('это не полная копия SPI-флеш с ключом активации'); }, d => {
-  if (!confirm('Файлы, настройки и калибровка в SPI-флеш станут такими, как в копии. Ключ активации не трогается. Восстановить?')) return;
+fromFile('spiBack', 'spiBackFile', d => { if (d.length < 1 << 21 || keyEmpty(d)) throw new Error('это не полная копия SPI-флеш'); }, d => {
+  if (!confirm('Файлы, настройки и калибровка в SPI-флеш станут такими, как в копии. Восстановить?')) return;
   void restore('SPI-флеш', async (dap, progress) => {
     const n = await restoreSpi(dap, d, progress);
     await letRun(dap).catch(() => false);
@@ -521,7 +521,7 @@ async function install(next: Image, copy: SpiCopy | null) {
       throw new Error('Отменено');
     installBar.hidden = false;
     installBar.removeAttribute('value');                     // сколько займёт снятие защиты, неизвестно
-    tellInstall('Снимаю защиту, сток стирается…');
+    tellInstall('Снимаю read only, сток стирается…');
     writing = true;
     await installOverStock(dap, next, share => { installBar.value = share; tellInstall(share < 1 ? `Записываю и сверяю: ${Math.floor(share * 100)} %` : 'Записано, прибор запускается…'); });
     tellInstall(await open(dap) ? `Готово: прибор запустился с версией ${title(next)}.${copy ? '' : ' Теперь снимите копию SPI-флеш, шаг 3.'}` : 'Прошивка записана и сверена, но прибор не ответил. Выключите и включите его, затем подключитесь.', !link);

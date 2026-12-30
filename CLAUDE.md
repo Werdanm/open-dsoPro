@@ -61,7 +61,7 @@ python tools/check_board.py                          built firmware in the emula
 - Flash the device (`-t upload`, `-t esp32`, `scope.py program`) and especially run `scope.py unlock` only when the user
   directly asks. `unlock` erases the internal flash. `.claude/settings.json` makes these commands ask for confirmation.
 - The firmware writes only to the SPI flash areas allowed in `hal.hpp`. Never touch the stock activation key at 0x190000...0x192FFF.
-- `stock-backup/` is closed to agents in `.claude/settings.json`: don't read it or work around the ban.
+- `stock-backup/` and `web/src/transfer/` are closed to agents in `.claude/settings.json`: don't read it or work around the ban.
 - The core reaches hardware only through `hal::` and has no heap, exceptions or floating point.
   Before editing code, read the [code rules](docs/development.md#code-rules).
 

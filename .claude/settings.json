@@ -2,7 +2,9 @@
   "permissions": {
     "deny": [
       "Read(stock-backup/**)",
-      "Edit(stock-backup/**)"
+      "Edit(stock-backup/**)",
+      "Read(web/src/transfer/**)",
+      "Edit(web/src/transfer/**)"
     ],
     "ask": [
       "Bash(*scope.py* unlock*)",
