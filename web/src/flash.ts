@@ -90,7 +90,7 @@ export async function inspect(dap: Dap): Promise<State> {
   const [cpu] = await dap.read(kCpuid, 1), foreign = 'Это не процессор FNIRSI DSO Pro, прошивать нельзя';
   if ((cpu >>> 4 & 0xFFF) !== 0xC23) throw new Error(foreign);
   // До чтения kSizes: на защищённом чипе оно кончается ошибкой, и вместо причины был бы сбой связи.
-  if (await isProtected(dap)) throw new Error('Flash защищена от чтения: в приборе сток. Первую прошивку ставят ниже, «Поставить поверх стока»');
+  if (await isProtected(dap)) throw new Error('Flash защищена от чтения: в приборе сток. Первую прошивку ставят в разделе «Сток»');
   const [sizes] = await dap.read(kSizes, 1);
   if ((sizes & 0xFFFF) !== kFlashSize / 1024) throw new Error(foreign);
   if ((await dap.read(kWrpr, 1))[0] !== kBlank) throw new Error('Часть flash защищена от записи: обновление остановилось бы посередине. Прибор не тронут');
@@ -100,7 +100,7 @@ export async function inspect(dap: Dap): Promise<State> {
   const all = await dap.read(kFlash, kFlashSize / 4);
   if (find(all, kBox) >= 0) return empty ? 'interrupted' : 'ours';
   if (all.every(v => v === kBlank)) return 'empty';
-  throw new Error('В приборе не open-dsoPro. Первую прошивку ставят ниже, «Поставить поверх стока»');
+  throw new Error('В приборе не open-dsoPro. Первую прошивку ставят в разделе «Сток»');
 }
 
 /** Сбросить процессор и убедиться, что сброс был: сам он может оборвать обмен, но обмен мог оборваться и до него. */

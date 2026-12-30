@@ -13,7 +13,7 @@ const status = $('status'), speed = $('speed'), screen = $<HTMLCanvasElement>('s
 const shot = $<HTMLButtonElement>('shot'), live = $<HTMLInputElement>('live'), save = $<HTMLButtonElement>('save');
 
 const files = new FilePanel();
-const kTabs = ['screen', 'files', 'firmware'] as const;
+const kTabs = ['screen', 'files', 'firmware', 'stock', 'settings'] as const;
 let tab: typeof kTabs[number] = 'screen';
 const theme = $<HTMLSelectElement>('theme');
 
@@ -25,7 +25,7 @@ const kCodes: Record<string, Key> = {                        // место кл�
   ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', Enter: 'ok', KeyM: 'menu', KeyR: 'run',
   KeyA: 'auto', KeyC: 'acdc', KeyX: 'probe', KeyT: 'trig', KeyH: 'half',
 };
-const kHostKey = 'open-dsopro-host', kThemeKey = 'open-dsopro-theme';
+const kHostKey = 'open-dsopro-host', kThemeKey = 'open-dsopro-theme', kSlimKey = 'open-dsopro-slim';
 const kRest = 100, kCurveRest = 25;                          // мс между снимками и между кривыми, чтобы прибор успевал и мерить, и рисовать у себя
 
 let image: Image | null = null;                              // что записать в прибор
@@ -60,9 +60,10 @@ function draw(px: Uint16Array) {
 function setLink(next: typeof link) {
   link = next;
   pad.disabled = shot.disabled = !next;
-  connect.textContent = next ? 'Отключить' : 'Подключить';
+  $('connectText').textContent = next ? 'Отключить' : 'Подключить';
   connect.classList.toggle('main', !next);
-  $('address').hidden = !!next;
+  if (next) $('idle').hidden = true;                         // дальше на экране остаётся последняя картинка
+  lockButtons();
   files.setScope(next?.scope ?? null);
 }
 
@@ -211,10 +212,42 @@ function openTab(next: typeof tab) {
     $(`tab-${t}`).ariaSelected = String(t === tab);
     $(`page-${t}`).hidden = t !== tab;
   }
+  $('tabs').style.setProperty('--i', String(kTabs.indexOf(tab)));
+  setMenu(false);
   files.setVisible(tab === 'files');
   if (tab === 'firmware') void showCurrent();
 }
 for (const t of kTabs) $(`tab-${t}`).onclick = e => { openTab(t); (e.currentTarget as HTMLElement).blur(); };
+
+// Бургер: на широком экране сворачивает панель до значков и помнит это, на узком открывает список разделов.
+const burger = $<HTMLButtonElement>('burger'), narrow = matchMedia('(max-width: 700px)'), look = document.body.classList;
+
+function showBurger() {
+  burger.ariaExpanded = String(narrow.matches ? look.contains('open') : !look.contains('slim'));
+  for (const t of kTabs) $(`tab-${t}`).title = !narrow.matches && look.contains('slim') ? $(`tab-${t}`).textContent! : '';
+}
+function setMenu(open: boolean) { look.toggle('open', open); showBurger(); }
+function setSlim(slim: boolean) { look.toggle('slim', slim); showBurger(); }
+
+burger.onclick = () => {
+  if (narrow.matches) { setMenu(!look.contains('open')); return; }
+  setSlim(!look.contains('slim'));
+  burger.blur();
+  try { localStorage.setItem(kSlimKey, look.contains('slim') ? '1' : ''); } catch { /* хранилище запрещено */ }
+};
+narrow.onchange = () => setMenu(false);
+document.body.addEventListener('transitionend', e => { if (e.propertyName === 'grid-template-columns') files.repaint(); });   // ширина графиков изменилась
+addEventListener('keydown', e => { if (e.key === 'Escape') setMenu(false); });
+
+addEventListener('pointerdown', e => {
+  const on = e.target as Element, b = on.closest<HTMLButtonElement>('button');
+  if (!on.closest('aside')) setMenu(false);
+  if (!b || b.disabled || b.closest('fieldset:disabled') || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const box = b.getBoundingClientRect();
+  b.style.setProperty('--x', `${e.clientX - box.left}px`);
+  b.style.setProperty('--y', `${e.clientY - box.top}px`);
+  b.animate([{ transform: 'scale(0)', opacity: 0.3 }, { transform: 'scale(1.6)', opacity: 0 }], { duration: 450, easing: 'ease-out', pseudoElement: '::after' });
+});
 
 // ---------------------------------------------------------------- прошивка
 
@@ -231,7 +264,9 @@ let flashCopy: Uint8Array | null = null, flashSaved = false; // то же про
 const title = (b: { version: string; id: string }) => `${b.version}, сборка ${b.id}`;
 
 function lockButtons() {
-  connect.disabled = host.disabled = opening || flashing;
+  connect.disabled = opening || flashing;
+  host.disabled = opening || flashing || !!link;
+  document.body.dataset.link = opening || flashing ? 'busy' : link ? 'on' : 'off';
   pick.disabled = flashing;
   updateButton.disabled = opening || flashing || !image;
   spiButton.disabled = opening || flashing;
@@ -245,6 +280,7 @@ function lockButtons() {
 function choose(next: Image, from: string) {
   image = next;
   $('choice').textContent = `Будет записана версия ${title(next)}, ${from}.`;
+  $('stockChoice').textContent = `Запишется версия ${title(next)}, выбранная в разделе «Прошивка».`;
   lockButtons();
 }
 
@@ -590,6 +626,6 @@ save.onclick = () => {
 };
 
 let saved: string | null = null;
-try { saved = localStorage.getItem(kHostKey); setTheme(localStorage.getItem(kThemeKey) ?? ''); } catch { /* хранилище запрещено */ }
+try { saved = localStorage.getItem(kHostKey); setTheme(localStorage.getItem(kThemeKey) ?? ''); setSlim(!!localStorage.getItem(kSlimKey)); } catch { /* хранилище запрещено */ }
 // Страницу отдала сама ESP32: тогда и прибор там же.
 host.value = location.protocol === 'http:' ? location.hostname : saved ?? 'dap.local';

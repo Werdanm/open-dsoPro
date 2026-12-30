@@ -39,21 +39,52 @@
   .cols { display: flex; flex-wrap: wrap; gap: 28px; align-items: flex-start; }
   label.row { min-height: 44px; }
 
-  header { display: flex; flex-wrap: wrap; gap: 0 24px; align-items: center; padding: 0 24px; background: var(--plaque); color: var(--plaque-text); }
-  nav { display: flex; align-self: stretch; }
-  nav button { border: 0; border-radius: 0; padding: 16px 20px; font-weight: 600; }
-  nav button[aria-selected=true] { background: var(--focus); color: var(--focus-text); }
-  header form { margin-left: auto; padding: 8px 0; }
-  header input, header select { color: var(--text); }
-  main { max-width: 1280px; margin: 0 auto; padding: 0 24px 32px; }
-  #status { padding: 12px 0; min-height: 47px; color: var(--muted); }
-  #status.bad, #fileStatus.bad { color: var(--bad); font-weight: 600; }
+  body { display: grid; grid-template-columns: 216px minmax(0, 1fr); min-height: 100vh; transition: grid-template-columns .22s ease; }
+  aside { position: sticky; top: 0; z-index: 5; height: 100vh; display: flex; flex-direction: column; gap: 16px; padding: 14px 12px; background: var(--plaque); color: var(--plaque-text); }
+  aside svg { flex: none; width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  aside .label { overflow: hidden; white-space: nowrap; }
+  #brand { display: flex; align-items: center; gap: 8px; }
+  #burger { flex: none; width: 44px; padding: 0; border: 0; display: grid; place-content: center; gap: 5px; }
+  #burger i { display: block; width: 20px; height: 2px; border-radius: 1px; background: currentColor; transition: transform .2s ease, opacity .2s ease; }
+  /* Подсветка раздела переезжает: --i номер вкладки, 48 = высота кнопки и промежуток. */
+  nav { position: relative; display: flex; flex-direction: column; gap: 4px; }
+  nav::before { content: ""; position: absolute; inset: 0 0 auto; height: 44px; border-radius: 8px; background: var(--focus); transform: translateY(calc(var(--i, 0) * 48px)); transition: transform .24s cubic-bezier(.3, 1.3, .6, 1); }
+  nav button { display: flex; align-items: center; gap: 12px; height: 44px; border: 0; padding: 0 11px; text-align: left; font-weight: 600; }
+  nav button:not([aria-selected=true]):hover { background: var(--bar); }
+  nav button[aria-selected=true] { color: var(--focus-text); }
+  aside form { margin-top: auto; }
+  #connect { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; padding: 8px 11px; }
+  /* Огонёк связи: серый нет, жёлтый идёт работа, зелёный есть. */
+  #dot { flex: none; width: 12px; height: 12px; border-radius: 50%; background: rgb(128 136 152); border: 2px solid var(--bg); transition: background-color .2s; }
+  [data-link=busy] #dot { background: rgb(250 220 60); animation: pulse .9s ease-in-out infinite alternate; }
+  [data-link=on] #dot { background: rgb(40 180 90); }
 
+  button { position: relative; overflow: hidden; transition: transform .12s ease, background-color .15s, color .15s, box-shadow .12s, opacity .15s; }
+  button:active:not(:disabled) { transform: scale(.96); }
+  /* Круг от места нажатия, его запускает main.ts. */
+  button::after { content: ""; position: absolute; left: var(--x, 50%); top: var(--y, 50%); width: 240px; height: 240px; margin: -120px; border-radius: 50%; background: currentColor; opacity: 0; pointer-events: none; }
+  main > section { animation: appear .22s ease; }
+  @keyframes appear { from { opacity: 0; transform: translateY(8px); } }
+  @keyframes pulse { to { opacity: .35; } }
+  @keyframes run { to { transform: translateX(-100px); } }
+  main { width: 100%; max-width: 1280px; margin: 0 auto; padding: 0 28px 32px; }
+  .card { border: 1px solid var(--grid); border-radius: 12px; padding: 18px 20px; }
+  .card h4 { padding-top: 14px; border-top: 1px solid var(--grid); }
+  #status { padding: 12px 0; min-height: 47px; color: var(--muted); }
+  [role=status].bad { color: var(--bad); font-weight: 600; }
+
+  #stage { position: relative; flex: 999 1 540px; max-width: 780px; }
+  /* Заставка, пока с прибора не пришла первая картинка. */
+  #idle { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: center; gap: 12px; overflow: hidden; border-radius: 8px; color: rgb(140 150 176); text-align: center;
+    background: repeating-linear-gradient(90deg, rgb(62 66 86 / .5) 0 1px, #0000 1px 10%), repeating-linear-gradient(rgb(62 66 86 / .5) 0 1px, #0000 1px 12.5%), rgb(8 9 16); }
+  #idle svg { width: 100%; fill: none; stroke: rgb(255 232 40); stroke-width: 1.5; }
+  #idle path { animation: run 2.4s linear infinite; }
   #screen { display: block; width: 100%; aspect-ratio: 4 / 3; background: #000; border-radius: 8px; }
   #keys { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; border: 0; padding: 0; margin: 0; }
-  #keys button { min-height: 62px; padding: 0; border: 0; background: var(--plaque); color: var(--plaque-text); font-size: 14px; font-weight: 600; touch-action: none; user-select: none; -webkit-user-select: none; }
+  #keys button { min-height: 62px; padding: 0; border: 0; background: var(--plaque); color: var(--plaque-text); font-size: 14px; font-weight: 600; box-shadow: 0 4px 0 var(--grid); touch-action: none; user-select: none; -webkit-user-select: none; }
   #keys button.arrow { font-size: 22px; }
   #keys button.on { background: var(--focus); color: var(--focus-text); }
+  #keys button.on, #keys button:active:not(:disabled) { transform: translateY(4px); box-shadow: 0 0 0 var(--grid); }
 
   #list { list-style: none; max-height: 60vh; overflow: auto; }
   #list li { display: flex; align-items: center; gap: 12px; padding-left: 12px; border-bottom: 1px solid var(--grid); }
@@ -69,43 +100,52 @@
   #place { display: block; width: 100%; min-height: 32px; margin: 0; accent-color: var(--frame); }
   #picture { display: block; width: 100%; max-width: 640px; image-rendering: pixelated; border-radius: 8px; }
   progress { width: 100%; height: 14px; accent-color: var(--focus); }
-  #flashStatus.bad { color: var(--bad); font-weight: 600; }
+  [role=status]:empty:not(#status) { display: none; }
   code { padding: 2px 6px; border-radius: 4px; background: var(--bar); overflow-wrap: anywhere; }
+  @media (min-width: 701px) {
+    .slim { grid-template-columns: 68px minmax(0, 1fr); }
+    .slim #brand h1, .slim aside .label { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+  }
   @media (max-width: 700px) {
-    header { padding: 10px 12px 0; gap: 8px 12px; }
-    header form { margin: 0; padding: 0; order: 1; flex-wrap: nowrap; }
+    body { display: block; }
+    aside { height: auto; flex-direction: row; align-items: center; padding: 8px 12px; }
     h1 { font-size: 17px; }
-    header #theme { margin-left: auto; width: 104px; padding: 6px 4px; font-size: 14px; }
-    header #connect { padding: 8px 10px; }
-    nav { order: 9; width: 100%; }
-    nav button { flex: 1; padding: 12px 4px; }
+    aside form { margin: 0 0 0 auto; }
+    nav { position: absolute; inset: 100% 0 auto; padding: 8px 12px 12px; background: var(--plaque); box-shadow: 0 12px 20px rgb(0 0 0 / .25); visibility: hidden; opacity: 0; transform: translateY(-8px); transition: transform .18s ease, opacity .18s ease, visibility .18s; }
+    nav::before { inset: 8px 12px auto; }
+    .open nav { visibility: visible; opacity: 1; transform: none; }
+    .open #burger i:nth-child(1) { transform: translateY(7px) rotate(45deg); }
+    .open #burger i:nth-child(2) { opacity: 0; }
+    .open #burger i:nth-child(3) { transform: translateY(-7px) rotate(-45deg); }
     main { padding: 0 12px 24px; }
+    .card { padding: 14px; }
     #keys button { font-size: 13px; }
     #part { height: 240px; }
   }
+  @media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition: none !important; } }
 </style>
-<header>
-  <h1>open-dsoPro</h1>
-  <nav role="tablist" aria-label="Разделы">
-    <button role="tab" id="tab-screen" aria-controls="page-screen" aria-selected="true">Экран</button>
-    <button role="tab" id="tab-files" aria-controls="page-files" aria-selected="false">Файлы</button>
-    <button role="tab" id="tab-firmware" aria-controls="page-firmware" aria-selected="false">Прошивка</button>
+<aside>
+  <div id="brand">
+    <button id="burger" type="button" aria-label="Меню" aria-controls="tabs" aria-expanded="true"><i></i><i></i><i></i></button>
+    <h1>open-dsoPro</h1>
+  </div>
+  <nav id="tabs" role="tablist" aria-label="Разделы" aria-orientation="vertical">
+    <button role="tab" id="tab-screen" aria-controls="page-screen" aria-selected="true"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M5 12h3l2-4 4 8 2-4h3"/></svg><span class="label">Экран</span></button>
+    <button role="tab" id="tab-files" aria-controls="page-files" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span class="label">Файлы</span></button>
+    <button role="tab" id="tab-firmware" aria-controls="page-firmware" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg><span class="label">Прошивка</span></button>
+    <button role="tab" id="tab-stock" aria-controls="page-stock" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg><span class="label">Сток</span></button>
+    <button role="tab" id="tab-settings" aria-controls="page-settings" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h8M18 7h2M4 17h2M12 17h8"/><circle cx="15" cy="7" r="3"/><circle cx="9" cy="17" r="3"/></svg><span class="label">Настройки</span></button>
   </nav>
-  <form id="form" class="row">
-    <label id="address">Адрес ESP32 <input id="host" size="13" required spellcheck="false" autocomplete="off"></label>
-    <button id="connect" class="main">Подключить</button>
-  </form>
-  <select id="theme" aria-label="Тема страницы">
-    <option value="">Тема: авто</option>
-    <option value="light">Светлая</option>
-    <option value="dark">Тёмная</option>
-  </select>
-</header>
+  <form id="form"><button id="connect" class="main"><span id="dot"></span><span id="connectText" class="label">Подключить</span></button></form>
+</aside>
 <main>
   <div id="status" role="status">Прибор должен быть включён, scope.py и OpenOCD закрыты</div>
 
   <section id="page-screen" role="tabpanel" aria-labelledby="tab-screen" class="cols">
-    <canvas id="screen" width="960" height="720" role="img" aria-label="Экран прибора" style="flex: 999 1 540px; max-width: 780px"></canvas>
+    <div id="stage">
+      <canvas id="screen" width="960" height="720" role="img" aria-label="Экран прибора"></canvas>
+      <div id="idle"><svg viewBox="0 0 400 100" aria-hidden="true"><path d="M0 50q25-70 50 0t50 0t50 0t50 0t50 0t50 0t50 0t50 0t50 0t50 0"/></svg>Прибор не подключён</div>
+    </div>
     <div class="stack" style="flex: 1 1 320px">
       <fieldset id="keys" disabled></fieldset>
       <div class="row">
@@ -165,70 +205,94 @@
   <section id="page-firmware" role="tabpanel" aria-labelledby="tab-firmware" class="stack" style="max-width: 720px" hidden>
     <h2>Прошивка</h2>
     <p id="current">Чтобы узнать версию в приборе, подключитесь к нему.</p>
-    <h3>Обновить open-dsoPro</h3>
-    <p id="choice">Выберите файл прошивки firmware.bin.</p>
-    <div class="row">
-      <button id="update" class="main" disabled>Обновить</button>
-      <button id="pick">Взять файл с компьютера</button>
-      <input id="file" type="file" accept=".bin" hidden>
+    <div class="card stack">
+      <h3>Обновить open-dsoPro</h3>
+      <p id="choice">Выберите файл прошивки firmware.bin.</p>
+      <div class="row">
+        <button id="update" class="main" disabled>Обновить</button>
+        <button id="pick">Взять файл с компьютера</button>
+        <input id="file" type="file" accept=".bin" hidden>
+      </div>
+      <progress id="progress" max="1" value="0" hidden></progress>
+      <p id="flashStatus" role="status"></p>
+      <p class="hint">Файлы, настройки и калибровка остаются. Экран прибора на время погаснет. Не выключайте прибор и ESP32 и не закрывайте страницу.
+        Если обновление прервётся, прибор не запустится: подайте питание, откройте страницу и нажмите «Обновить» ещё раз, подключаться заранее не нужно.</p>
     </div>
-    <progress id="progress" max="1" value="0" hidden></progress>
-    <p id="flashStatus" role="status"></p>
-    <p class="hint">Файлы, настройки и калибровка остаются. Экран прибора на время погаснет. Не выключайте прибор и ESP32 и не закрывайте страницу.
-      Если обновление прервётся, прибор не запустится: подайте питание, откройте страницу и нажмите «Обновить» ещё раз, подключаться заранее не нужно.</p>
-    <h3>Поставить поверх стока</h3>
-    <p>Стоковая прошивка при этом стирается безвозвратно, поэтому сначала сохраняют внутреннюю flash. Для установки нужен четвёртый провод, NRST: на ESP32-C3 это GPIO5.</p>
+  </section>
 
-    <h4>1. Сохранить внутреннюю flash</h4>
-    <p>Копия стоковой прошивки процессора — её возвращают на сток вместе с копией SPI-флеш. Flash только читается, ничего не стирается.</p>
-    <div class="row">
-      <!-- Вариант 1 чтение с подлючением к Reset пину процессора -->
-      <button id="var2">Вариант 2</button>
-      <button id="var2Check" disabled>Проверить сохранённый файл</button>
-      <input id="var2File" type="file" accept=".bin" hidden>
+  <section id="page-stock" role="tabpanel" aria-labelledby="tab-stock" class="stack" style="max-width: 720px" hidden>
+    <h2>Стоковая прошивка</h2>
+    <div class="card stack">
+      <h3>Поставить поверх стока</h3>
+      <p>Стоковая прошивка при этом стирается безвозвратно, поэтому сначала сохраняют внутреннюю flash.</p>
+
+      <h4>1. Сохранить внутреннюю flash</h4>
+      <p>Копия стоковой прошивки процессора — её возвращают на сток вместе с копией SPI-флеш. Flash только читается, ничего не стирается.</p>
+      <div class="row">
+        <!-- Вариант 1 чтение с подлючением к Reset пину процессора -->
+        <button id="var2">Вариант 2</button>
+        <button id="var2Check" disabled>Проверить сохранённый файл</button>
+        <input id="var2File" type="file" accept=".bin" hidden>
+      </div>
+      <progress id="varProgress" max="1" value="0" hidden></progress>
+      <p id="varStatus" role="status"></p>
+      <p class="hint">Вариант 2. После успешной копии выключите и включите прибор. Копия читается дважды и сверяется.</p>
+
+      <h4>2. Поставить open-dsoPro</h4>
+      <p><span id="stockChoice">Прошивку выбирают в разделе «Прошивка».</span> <b>Без копии внутренней flash вернуться на сток не получится.</b></p>
+      <div class="row">
+        <button id="install" class="main" disabled>Стереть сток и поставить</button>
+      </div>
+      <progress id="installProgress" max="1" value="0" hidden></progress>
+      <p id="installStatus" role="status"></p>
+      <p class="hint">Если запись оборвётся уже после стирания, нажмите «Обновить» в разделе «Прошивка».</p>
+
+      <h4>3. Сохранить SPI-флеш</h4>
+      <p>Это внешняя память прибора: в ней калибровка и ключ активации стока. Установка её не стирает, поэтому копию можно снять и после: тогда NRST не нужен.</p>
+      <div class="row">
+        <button id="spiCopy" class="main">Снять копию SPI-флеш</button>
+        <button id="spiCheck" disabled>Проверить сохранённый файл</button>
+        <input id="spiFile" type="file" accept=".bin" hidden>
+      </div>
+      <progress id="spiProgress" max="1" value="0" hidden></progress>
+      <p id="spiStatus" role="status"></p>
+      <p class="hint">Копия ничего не стирает, но прибор на это время остановится. Пока в приборе сток, нужен NRST.</p>
     </div>
-    <progress id="varProgress" max="1" value="0" hidden></progress>
-    <p id="varStatus" role="status"></p>
-    <p class="hint">Вариант 2. После успешной копии выключите и включите прибор. Копия читается дважды и сверяется.</p>
+    <div class="card stack">
+      <h3>Вернуть сток</h3>
+      <p>Нужны копии, снятые с этого же прибора. Пока в приборе open-dsoPro, NRST не нужен.</p>
 
-    <h4>2. Поставить open-dsoPro</h4>
-    <p>Запишется прошивка, выбранная выше. <b>Без копии внутренней flash вернуться на сток не получится.</b></p>
-    <div class="row">
-      <button id="install" class="main" disabled>Стереть сток и поставить</button>
+      <h4>1. Восстановить SPI-флеш</h4>
+      <p>Переписываются только отличающиеся секторы там, где пишет open-dsoPro: файлы, настройки и калибровка.</p>
+      <div class="row">
+        <button id="spiBack">Выбрать копию SPI-флеш…</button>
+        <input id="spiBackFile" type="file" accept=".bin" hidden>
+      </div>
+
+      <h4>2. Восстановить прошивку</h4>
+      <p>Копия внутренней flash, 256 КБ. <b>Без неё вернуться на сток нельзя.</b></p>
+      <div class="row">
+        <button id="flashBack">Выбрать копию внутренней flash…</button>
+        <input id="flashBackFile" type="file" accept=".bin" hidden>
+      </div>
+      <progress id="backProgress" max="1" value="0" hidden></progress>
+      <p id="backStatus" role="status"></p>
     </div>
-    <progress id="installProgress" max="1" value="0" hidden></progress>
-    <p id="installStatus" role="status"></p>
-    <p class="hint">Если запись оборвётся уже после стирания, нажмите «Обновить» в начале раздела.</p>
+  </section>
 
-    <h4>3. Сохранить SPI-флеш</h4>
-    <p>Это внешняя память прибора: в ней калибровка и ключ активации стока. Установка её не стирает, поэтому копию можно снять и после: тогда NRST не нужен.</p>
-    <div class="row">
-      <button id="spiCopy" class="main">Снять копию SPI-флеш</button>
-      <button id="spiCheck" disabled>Проверить сохранённый файл</button>
-      <input id="spiFile" type="file" accept=".bin" hidden>
+  <section id="page-settings" role="tabpanel" aria-labelledby="tab-settings" class="stack" style="max-width: 720px" hidden>
+    <h2>Настройки</h2>
+    <div class="card stack">
+      <label class="row" id="address">Адрес ESP32 <input id="host" form="form" size="18" spellcheck="false" autocomplete="off"></label>
+      <p class="hint">Имя платы или IP-адрес. Подключает кнопка на панели.</p>
+      <label class="row">Тема страницы
+        <select id="theme">
+          <option value="">Как в системе</option>
+          <option value="light">Светлая</option>
+          <option value="dark">Тёмная</option>
+        </select>
+      </label>
     </div>
-    <progress id="spiProgress" max="1" value="0" hidden></progress>
-    <p id="spiStatus" role="status"></p>
-    <p class="hint">Копия ничего не стирает, но прибор на это время остановится. Пока в приборе сток, нужен NRST.</p>
-
-    <h3>Вернуть сток</h3>
-    <p>Нужны копии, снятые с этого же прибора. Пока в приборе open-dsoPro, NRST не нужен.</p>
-
-    <h4>1. Восстановить SPI-флеш</h4>
-    <p>Переписываются только отличающиеся секторы там, где пишет open-dsoPro: файлы, настройки и калибровка. Ключ активации не трогается.</p>
-    <div class="row">
-      <button id="spiBack">Выбрать копию SPI-флеш…</button>
-      <input id="spiBackFile" type="file" accept=".bin" hidden>
-    </div>
-
-    <h4>2. Восстановить прошивку</h4>
-    <p>Копия внутренней flash, 256 КБ. <b>Без неё вернуться на сток нельзя.</b></p>
-    <div class="row">
-      <button id="flashBack">Выбрать копию внутренней flash…</button>
-      <input id="flashBackFile" type="file" accept=".bin" hidden>
-    </div>
-    <progress id="backProgress" max="1" value="0" hidden></progress>
-    <p id="backStatus" role="status"></p>
   </section>
 </main>
 <!-- main.ts -->
