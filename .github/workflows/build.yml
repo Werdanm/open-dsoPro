@@ -1,0 +1,64 @@
+# Собирает три файла: прошивку прибора, страницу управления и прошивку ESP32-C3. Скачать: вкладка Actions, нужный запуск, Artifacts.
+# Тесты здесь не идут: симулятору нужен Windows, а его минуты на бесплатном аккаунте расходуются быстрее. Их гоняет tools/run_tests.sh.
+name: Сборка
+on:
+  push:
+    branches: [master]
+    paths-ignore: ['docs/**', '**.md']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.platformio/packages
+            ~/.platformio/platforms
+            ~/.platformio/.cache
+          key: platformio-${{ runner.os }}-${{ hashFiles('platformio.ini', 'esp32/platformio.ini') }}
+      - run: pip install platformio==6.2.0 esptool==5.4.0
+
+      # Порядок важен: прошивка прибора вкладывается в страницу, а страница в прошивку ESP32.
+      - name: Прошивка прибора
+        run: pio run -e dsopro
+      - name: Страница
+        run: npm ci --prefix web && npm run build --prefix web
+      - name: Прошивка ESP32-C3
+        run: |
+          mkdir -p esp32/.pio
+          pio run -d esp32 -e c3
+      - name: Собрать файлы
+        run: |
+          mkdir out
+          cp .pio/build/dsopro/firmware.bin out/dsopro-firmware.bin
+          cp web/dist/scope.html out/scope.html
+          # Всё, что нужно плате, одним файлом: он пишется с адреса 0.
+          cd esp32/.pio/build/c3
+          esptool --chip esp32c3 merge-bin -o "$GITHUB_WORKSPACE/out/esp32c3-full.bin" --flash-mode dio --flash-size 4MB \
+            0x0 bootloader.bin 0x8000 partitions.bin \
+            0xe000 ~/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin 0x10000 firmware.bin
+          ls -l "$GITHUB_WORKSPACE/out"
+
+      # archive: false отдаёт сам файл, без zip.
+      - uses: actions/upload-artifact@v7
+        with: { path: out/dsopro-firmware.bin, archive: false, if-no-files-found: error, retention-days: 30 }
+      - uses: actions/upload-artifact@v7
+        with: { path: out/scope.html, archive: false, if-no-files-found: error, retention-days: 30 }
+      - uses: actions/upload-artifact@v7
+        with: { path: out/esp32c3-full.bin, archive: false, if-no-files-found: error, retention-days: 30 }
