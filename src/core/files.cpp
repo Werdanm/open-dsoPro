@@ -71,7 +71,7 @@ int allocate(uint32_t writing) {
 }
 }  // namespace
 
-int list(uint32_t from, bool down, FileInfo* out, int n) {
+int list(uint32_t from, bool down, FileInfo* out, int n, uint32_t* crc) {
     int found = 0;
     Head h;
     for (uint32_t s = 0; s < hal::kFileSectors; ++s) {
@@ -84,6 +84,9 @@ int list(uint32_t from, bool down, FileInfo* out, int n) {
         if (found < n) ++found;
         std::move_backward(out + at, out + found - 1, out + found);
         out[at] = {k, h.size};
+        if (!crc) continue;
+        std::move_backward(crc + at, crc + found - 1, crc + found);
+        crc[at] = h.crc;
     }
     return found;
 }

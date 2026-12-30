@@ -1,6 +1,7 @@
 // «Почтовый ящик» прошивки: команды, снимки экрана, кнопки. Устройство ящика описано в src/core/remote.hpp,
 // то же самое на Python делает tools/scope.py.
 import { type Dap, type Op, TransferError, retry } from './dap.ts';
+import { crc32 } from './flash.ts';
 import { type Frame, kColumns, parse } from './screen.ts';
 
 const kRam = 0x2000_0000, kRamWords = 48 * 1024 / 4;
@@ -20,7 +21,7 @@ const sleep = (ms: number) => new Promise<void>(ok => setTimeout(ok, ms));
 
 class BadShot extends Error {}                                // пришло не всё, стоит спросить ещё раз
 
-export type StoredFile = { number: number; ext: 'png' | 'gz'; size: number };
+export type StoredFile = { number: number; ext: 'png' | 'gz'; size: number; crc?: number };   // crc не говорит только старая прошивка
 const fileKey = (f: StoredFile) => f.number << 2 | (f.ext === 'png' ? 1 : 2);   // fileKey и FileKind в src/core/files.hpp
 
 function join(parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
@@ -85,10 +86,12 @@ export class Scope {
   private async ready() {
     if ((await this.dap.read(this.box + kData, 1))[0] === kCrash)
       throw new Error('Прошивка прибора упала. Не выключая его, запустите scope.py crash: он покажет причину');
+    // RAM переживает сброс, и ящик мог остаться от прошлой прошивки. Живая прошивка двигает часы.
     const first = await this.ticks();
-    for (let i = 0; (await this.dap.read(this.box + kStage, 1))[0] < kRunning && await this.ticks() === first; i++) {
-      if (i === 100) throw new Error('Прибор не закончил запуск. Где застрял, покажет scope.py crash');
-      await sleep(100);
+    for (const from = Date.now(); await this.ticks() === first; await sleep(50)) {
+      if ((await this.dap.read(this.box + kStage, 1))[0] < kRunning) {
+        if (Date.now() - from > 10_000) throw new Error('Прибор не закончил запуск. Где застрял, покажет scope.py crash');
+      } else if (Date.now() - from > 5000) throw new Error('Прошивка в приборе не работает: её часы стоят. Выключите и включите прибор');
     }
     await this.drain();
   }
@@ -131,9 +134,9 @@ export class Scope {
   }
 
   /** Куски ответа. expect: сколько их будет, если известно. */
-  private async ask(cmd: number, expect?: number, arg = 0): Promise<{ kind: number; x: number; y: number; data: Uint8Array }[]> {
+  private async ask(cmd: number, expect?: number, arg = 0, data: number[] = []): Promise<{ kind: number; x: number; y: number; data: Uint8Array }[]> {
     const taken: Op = { write: this.box + kFull, values: [0] };
-    const parts = await this.dap.stream([taken, { write: this.box + kArg, values: [arg] }, { write: this.box + kCmd, values: [cmd] }],
+    const parts = await this.dap.stream([taken, ...data.length ? [{ write: this.box + kData, values: data }] : [], { write: this.box + kArg, values: [arg] }, { write: this.box + kCmd, values: [cmd] }],
                                         this.box + kFull, kHead - 1 + kDataWords, expect);
     return parts.map(m => ({ kind: m[0], x: m[1], y: m[2], data: new Uint8Array(m.buffer, (kHead - 1) * 4, Math.min(m[5], kDataWords * 4)) }));
   }
@@ -160,8 +163,8 @@ export class Scope {
     await this.last;
   }
 
-  private async words(cmd: number, expect?: number, arg = 0): Promise<Map<string, string>> {
-    const parts = await this.ask(cmd, expect, arg), text = new TextDecoder().decode(join(parts.filter(p => p.kind === Kind.Text).map(p => p.data)));
+  private async words(cmd: number, expect?: number, arg = 0, data: number[] = []): Promise<Map<string, string>> {
+    const parts = await this.ask(cmd, expect, arg, data), text = new TextDecoder().decode(join(parts.filter(p => p.kind === Kind.Text).map(p => p.data)));
     return new Map(text.split('\n').filter(Boolean).map(line => line.split('=', 2) as [string, string]));
   }
 
@@ -175,6 +178,7 @@ export class Scope {
       for (const [name, value] of await this.words(Cmd.Files)) {
         const m = /^(\d+)\.(png|gz)$/.exec(name);
         if (m) list.push({ number: +m[1], ext: m[2] as StoredFile['ext'], size: +value });
+        else if (name.endsWith('.crc') && list.length && name === `${list.at(-1)!.number}.${list.at(-1)!.ext}.crc`) list.at(-1)!.crc = +value;
         else if (name === 'free') free = +value;
       }
       return { list, free };
@@ -189,15 +193,17 @@ export class Scope {
       let at = 0;
       for (const p of parts) { if (p.x !== at) throw new BadShot('Потерян кусок файла'); at += p.data.length; }
       if (at !== parts[0].y) throw new BadShot('Файл пришёл не целиком');
+      if (f.crc !== undefined && crc32(all) !== f.crc) throw new Error(`Под номером ${f.number} на приборе уже другой файл. Обновите список`);
       return all;
     });
   }
 
   remove(f: StoredFile): Promise<void> {
     return this.command(async attempt => {
-      const reply = await this.words(Cmd.Delete, 1, fileKey(f)), why = reply.get('error');
-      if (reply.has('deleted') || why === 'missing' && attempt) return;   // удалила прошлая попытка, ответ потерялся
+      const reply = await this.words(Cmd.Delete, 1, fileKey(f), [f.crc ?? 0]), why = reply.get('error');
+      if (reply.has('deleted') || (why === 'missing' || why === 'changed') && attempt) return;   // удалила прошлая попытка, ответ потерялся
       throw new Error(why === 'roll' ? 'Идёт лента, удаление её порвало бы. Сначала нажмите RUN/STOP'
+        : why === 'changed' ? `Под номером ${f.number} на приборе уже другой файл, он не удалён`
         : why === 'missing' ? `Файла ${f.number}.${f.ext} на приборе уже нет`
         : why ? `Файл ${f.number}.${f.ext} не удалён: сбой флеш` : 'Прошивка в приборе старая: удалять файлы отсюда не умеет');
     });

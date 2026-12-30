@@ -5,9 +5,9 @@ import { gunzipSync } from 'node:zlib';
 import { niceStep } from '../src/plot.ts';
 import { parseRecording, seconds, toCsv, unpackRecording, volts } from '../src/raw.ts';
 import { Dap } from '../src/dap.ts';
-import { installed, parseImage, update } from '../src/flash.ts';
+import { imageCrc, inspect, installed, parseImage, update } from '../src/flash.ts';
 import { type Key, Scope, unpack } from '../src/scope.ts';
-import { start, type Fake } from './dap-sim.ts';
+import { type Chip, start, type Fake } from './dap-sim.ts';
 
 async function session(work: (scope: Scope, dap: Dap, fake: Fake) => Promise<void>) {
   const fake = await start();
@@ -142,6 +142,9 @@ test('файлы: список, скачивание, удаление', () => s
   assert.deepEqual((await scope.files()).list, list.slice(0, 3));
   await assert.rejects(scope.remove(list[3]), /уже нет/);
   await assert.rejects(scope.file(list[3]), /уже нет/);
+  await assert.rejects(scope.remove({ ...list[2], crc: list[2].crc! ^ 1 }), /другой файл/);   // номер тот же, файл новый
+  await assert.rejects(scope.file({ ...list[2], crc: list[2].crc! ^ 1 }), /другой файл/);
+  assert.equal((await scope.files()).list.length, 3);
   let once = true;
   fake.fail = d => d[2] > 100 && once ? (once = false, d[2] - 1) : 0;   // удалено, но подтверждение оборвалось
   await scope.remove(list[2]);
@@ -150,39 +153,113 @@ test('файлы: список, скачивание, удаление', () => s
   assert.deepEqual(gunzipSync(await scope.file(list[0])).subarray(0, 4).toString(), 'DSOR');
 }));
 
-test('прошивка: запись, сбои связи, прерванное обновление, чужая прошивка', () => session(async (scope, dap, fake) => {
+test('прошивка: обновление работающего прибора', () => session(async (scope, dap, fake) => {
   const { chip } = fake, old = firmwareFile(60_000, '0.3', 1), next = parseImage(firmwareFile(70_004, '0.4', 2));
-  const run = (image = next, ours = false, progress = (_: number) => {}) => update(dap, image, ours, progress);
   chip.flash.set(old);
-  assert.equal((await installed(dap))?.version, '0.3');
+  chip.eraseMs = 50;                                         // как на настоящем
+  assert.deepEqual(await installed(dap), { version: '0.3', id: parseImage(old).id, whole: true });
   await scope.stop();
   await assert.rejects(scope.info(), /занят/);
-
-  let n = 0;
-  fake.fail = d => d[2] > 200 && ++n % 7 === 0 ? 150 : 0;    // связь рвётся посреди записи и чтения
   const seen: number[] = [];
-  await run(next, true, share => seen.push(share));
-  fake.fail = null;
-  assert.ok(Buffer.from(chip.flash).subarray(0, 70_004).equals(next.data) && !chip.halted && chip.power);
-  assert.ok(chip.erased[0] === 0 && chip.erased.at(-1) === 0 && chip.erased.lastIndexOf(34) < chip.erased.lastIndexOf(0));
+  const work = inspect(dap).then(state => { assert.equal(state, 'ours'); return update(dap, next, state, share => seen.push(share)); });
+  await sleep(300);
+  await assert.rejects(update(dap, next, 'ours', () => {}), /уже идёт/);
+  await work;
+  assert.ok(Buffer.from(chip.flash).subarray(0, 70_004).equals(next.data) && !chip.halted && chip.runs);
+  assert.deepEqual([chip.wrong, chip.erased[0], chip.erased.at(-1), chip.erased.length, chip.resets], [[], 0, 0, 36, 2]);
   assert.ok(seen[0] === 0 && seen.at(-1) === 1 && seen.every((v, i) => !i || v >= seen[i - 1]));
-  assert.deepEqual(await installed(dap), { version: '0.4', id: next.id });
+  assert.equal((await installed(dap))?.id, next.id);
+  assert.ok((await (await Scope.find(dap)).info()).size > 5, 'прибор снова отвечает');
 
-  let left = 60;                                             // связь пропала совсем на середине
-  fake.fail = () => --left < 0 ? -1 : 0;
-  await assert.rejects(run(parseImage(old)), /ещё раз/);
-  fake.fail = null;
-  assert.ok(chip.flash.subarray(0, 2048).every(b => b === 0xFF), 'недописанная прошивка запустилась бы');
-  await dap.connect();
-  await run();                                               // прошивки уже нет, узнаём по пустому началу
-  assert.ok(Buffer.from(chip.flash).subarray(0, 70_004).equals(next.data) && chip.power);
+  chip.flash[40_000] ^= 1;
+  assert.equal((await installed(dap))?.whole, false);
+}));
 
-  chip.flash.fill(0x55);                                     // чужое не трогаем
-  chip.erased = [];
-  await assert.rejects(run(), /не open-dsoPro/);
+test('прошивка: старый ящик в RAM не выдаёт чужую flash за свою', () => session(async (_scope, dap, fake) => {
+  const { chip } = fake, next = parseImage(firmwareFile(6000, '0.4', 2));
+  chip.flash.fill(0x55);
+  chip.runs = false;
+  await dap.run({ write: 0x2000_2A40 + 28, values: [8] });   // ящик от прошивки, которая успела запуститься
+  await assert.rejects(Scope.find(dap), /часы стоят/);
+  const refused = async (why: RegExp) => { await assert.rejects(inspect(dap), why); assert.ok(!chip.erased.length && !chip.halted && !chip.resets); };
+  await refused(/не open-dsoPro/);
+  chip.flash.fill(0xFF, 0, 8);                               // пустое начало ещё не значит, что дальше наше
+  await refused(/не open-dsoPro/);
+  chip.flash.fill(0xFF);
+  assert.equal(await inspect(dap), 'empty');
+  chip.writeProtect = 0xFFFF_FFFE;
+  await refused(/от записи/);
   chip.protect = true;
-  await assert.rejects(run(), /сток/);
-  assert.ok(!chip.erased.length && !chip.halted && chip.flash.every(b => b === 0x55));
+  await refused(/сток/);
+  chip.protect = false;
+  chip.writeProtect = 0xFFFF_FFFF;
+  new DataView(chip.flash.buffer).setUint32(5000, 0x4F73_6444, true);   // прошивка до 0.3: паспорта нет, есть ящик
+  new DataView(chip.flash.buffer).setUint32(5004, 0x3178_6F42, true);
+  new DataView(chip.flash.buffer).setUint32(0, 0x2000_C000, true);
+  assert.equal(await inspect(dap), 'ours');
+  await update(dap, next, 'ours', () => {});
+  assert.ok(chip.runs && !chip.wrong.length);
+}));
+
+// Обновление обрывается на каждом обмене по очереди, тремя способами. После любого обрыва прибор либо цел, либо не запускается вовсе,
+// сообщение говорит правду, а повтор доводит дело до конца.
+test('прошивка: обрыв в любом месте', async () => {
+  const old = firmwareFile(5000, '0.3', 1), next = parseImage(firmwareFile(6100, '0.4', 2));
+  const whole = (chip: Chip, d: Uint8Array) => Buffer.from(chip.flash).subarray(0, d.length).equals(d);
+  async function attempt(cut: number, how: 'fail' | 'late' | 'silence' | 'wifi') {
+    const fake = await start(null), { chip } = fake, where = `${how} на обмене ${cut}`;
+    let dap = await Dap.open('127.0.0.1', fake.port);
+    try {
+      chip.flash.set(old);
+      await dap.connect();
+      const state = await inspect(dap), from = fake.exchanges;
+      const now = () => fake.exchanges - from - 1;           // обмен уже посчитан
+      if (how === 'fail') fake.fail = d => now() === cut ? Math.max(1, d[2] - 1) : 0;
+      if (how === 'late') fake.late = () => now() === cut ? -1 : 0;
+      if (how === 'silence') fake.fail = () => now() >= cut ? -1 : 0;
+      if (how === 'wifi') fake.fail = () => { if (now() === cut) fake.hangUp(); return 0; };
+      const error = await update(dap, next, state, () => {}).then(() => null, (e: Error) => e.message);
+      const total = fake.exchanges - from;
+      fake.fail = fake.late = null;
+      if (how === 'fail' || how === 'late') assert.equal(error, null, `${where}: один сбой страница исправляет сама`);
+      const started = chip.word(0) !== 0xFFFF_FFFF;
+      if (error === null) assert.ok(whole(chip, next.data) && chip.runs && !chip.halted, where);
+      else if (/не тронута/.test(error)) assert.ok(whole(chip, old) && !chip.erased.length, `${where}: ${error}`);
+      else if (/может не запуститься/.test(error)) assert.ok(!started || whole(chip, old), `${where}: ${error}`);
+      else if (/не закончено/.test(error)) assert.ok(!started || whole(chip, next.data), `${where}: ${error}`);
+      else { assert.match(error, /записана и сверена/); assert.ok(whole(chip, next.data), `${where}: ${error}`); }
+      if (error !== null) {
+        dap.close();
+        dap = await Dap.open('127.0.0.1', fake.port);
+        await dap.connect();
+        const state = await inspect(dap), again = fake.exchanges;   // и повтор обрывается, ближе к началу
+        if (cut % 2) {
+          fake.fail = () => fake.exchanges - again - 1 >= cut % 24 ? -1 : 0;
+          await update(dap, next, state, () => {}).catch(() => {});
+          fake.fail = null;
+          await dap.connect();
+        }
+        await update(dap, next, await inspect(dap), () => {});
+        assert.ok(whole(chip, next.data) && chip.runs && !chip.halted, `${where}: повтор`);
+      }
+      return total;
+    } finally { dap.close(); fake.close(); }
+  }
+  const total = await attempt(1 << 30, 'silence');
+  assert.ok(total > 40 && total < 150, `обменов ${total}`);
+  const jobs = (['fail', 'late', 'silence', 'wifi'] as const).flatMap(how => Array.from({ length: total }, (_, cut) => [cut, how] as const));
+  await Promise.all(Array.from({ length: 12 }, async () => { for (let job; (job = jobs.pop());) await attempt(...job); }));
+});
+
+test('после сбоя режим доступа к памяти восстанавливается', () => session(async (scope, dap, fake) => {
+  let left = 2;                                              // обрыв ожидания и следом неудачное восстановление
+  fake.fail = d => d[2] > 100 && left === 2 ? (left--, 3) : left === 1 && d[2] === 1 ? (left--, -1) : 0;
+  await assert.rejects(dap.stream([{ write: 0x2000_2A40 + 32, values: [0] }], 0x2000_2A40 + 32, 100), /Сбой связи|не отвечает|прибор нет/);
+  fake.fail = null;
+  assert.equal(left, 0);
+  const [a, b] = await dap.run({ read: 0x2000_2A40, count: 2 });
+  assert.deepEqual([a, b], [0x4F73_6444, 0x3178_6F42]);
+  assert.ok(await scope.ticks());
 }));
 
 test('кривая переживает сбои SWD', () => session(async (scope, _dap, fake) => {
@@ -203,7 +280,7 @@ test('снимок переживает сбои SWD', () => session(async (scop
   await tap(scope, 'run');
   const good = await scope.shot();
   let n = 0;
-  fake.fail = d => d[2] > 100 && ++n % 3 === 0 ? 40 : 0;     // чтение оборвалось, кусок остался в приборе
+  fake.fail = d => d[2] > 100 && ++n * 7 % 11 < 4 ? 40 : 0;   // чтение оборвалось, кусок остался в приборе; сбои неравномерные
   assert.equal(differ(good, await scope.shot()), 0);
   assert.ok(n > 3);
   let once = true;
@@ -283,19 +360,28 @@ function firmwareFile(size: number, version: string, seed: number) {
   for (let i = 0; i < size; i++) d[i] = (seed = seed * 48271 % 2147483647) >> 8;
   d.writeUInt32LE(0x2000_C000, 0);
   d.writeUInt32LE(0x0800_0201, 4);
-  d.write('dopoimag', 0x130, 'latin1');
+  d.write('dopoimg1', 0x130, 'latin1');
   d.writeUInt32LE(0x0800_0000 + size, 0x138);
+  d.writeUInt32LE(0x4F73_6444, size - 16);                   // ящик лежит в конце, среди начальных значений переменных
+  d.writeUInt32LE(0x3178_6F42, size - 12);
   d.fill(0, 0x13C, 0x144).write(version, 0x13C, 'latin1');
+  d.writeUInt32LE(imageCrc(d, 0x144), 0x144);
   return new Uint8Array(d);
 }
 
 test('файл прошивки: целый, обрезанный, чужой', () => {
   const good = firmwareFile(5000, '0.3', 1);
   assert.equal(parseImage(good).version, '0.3');
+  const file = Buffer.from(good);                            // так файл читает build.mjs: проверка не должна его менять
+  parseImage(file);
+  assert.ok(file.equals(good));
   assert.throws(() => parseImage(good.subarray(0, 4000)), /не целый/);
   assert.throws(() => parseImage(new Uint8Array(5000)), /не прошивка/);
   const chars = new TextEncoder().encode('не прошивка');
   assert.throws(() => parseImage(chars), /firmware.bin/);
+  const spoiled = good.slice();
+  spoiled.fill(0, 3000);
+  assert.throws(() => parseImage(spoiled), /испорчен/);
   const wrong = good.slice();
   wrong[3] = 0x10;                                           // стек не в RAM
   assert.throws(() => parseImage(wrong), /не прошивка/);

@@ -46,7 +46,7 @@ Run from the root. If `pio` is not in PATH, use `~/.platformio/penv/Scripts/pio.
 ```
 pio run -s -e tests                                  build the tests
 .pio/build/tests/program.exe "adcBits,menuRowsFit"   only the named tests
-sh tools/run_tests.sh                                all tests, scope.py check, bench.py --sim; about a minute
+sh tools/run_tests.sh                                all tests, web page, scope.py check, bench.py --sim; about a minute, needs Node 24
 pio run -e dsopro                                    firmware, prints RAM and flash usage
 python tools/check_board.py                          built firmware in the emulator (pip install unicorn)
 ```

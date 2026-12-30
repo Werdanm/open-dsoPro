@@ -1,7 +1,7 @@
 // Страница: экран прибора и его кнопки.
 import { Dap } from './dap.ts';
 import { type Key, kHeight, kKeys, kWidth, Scope } from './scope.ts';
-import { type Image, installed, parseImage, update } from './flash.ts';
+import { type Image, inspect, installed, interrupted, parseImage, update } from './flash.ts';
 import { FilePanel, save as saveFile } from './files.ts';
 import { Painter } from './screen.ts';
 
@@ -26,6 +26,8 @@ const kCodes: Record<string, Key> = {                        // место кл�
 const kHostKey = 'open-dsopro-host', kThemeKey = 'open-dsopro-theme';
 const kRest = 100, kCurveRest = 25;                          // мс между снимками и между кривыми, чтобы прибор успевал и мерить, и рисовать у себя
 
+let image: Image | null = null;                              // что записать в прибор
+let opening = false, flashing = false;                       // идёт подключение; идёт обновление прошивки
 let link: { dap: Dap; scope: Scope } | null = null;
 let wanted = false;                                          // нужна свежая картинка
 let asked = false;                                           // и именно снимок
@@ -81,11 +83,13 @@ async function dial() {
 
 /** ready: связь уже есть, прибор только что прошит. */
 async function open(ready?: Dap): Promise<boolean> {
-  connect.disabled = true;
+  opening = true;
+  lockButtons();
   say('Подключаюсь…');
   let dap = ready;
   try {
     dap ??= await dial();
+    if (await interrupted(dap)) throw new Error('В приборе нет рабочей прошивки, скорее всего прервано обновление. Откройте раздел «Прошивка» и нажмите «Обновить»');
     say('Ищу прошивку в памяти прибора…');
     const scope = await Scope.find(dap);
     if (!dap.isOpen) throw new Error('Соединение с ESP32 оборвалось');
@@ -103,7 +107,8 @@ async function open(ready?: Dap): Promise<boolean> {
     say((e as Error).message, true);
     return false;
   } finally {
-    connect.disabled = false;
+    opening = false;
+    lockButtons();
   }
 }
 
@@ -213,53 +218,79 @@ for (const t of kTabs) $(`tab-${t}`).onclick = e => { openTab(t); (e.currentTarg
 
 const updateButton = $<HTMLButtonElement>('update'), pick = $<HTMLButtonElement>('pick'), file = $<HTMLInputElement>('file');
 const progress = $<HTMLProgressElement>('progress'), flashStatus = $('flashStatus');
-let image: Image | null = null, flashing = false;
 const tell = (text: string, bad = false) => { flashStatus.textContent = text; flashStatus.classList.toggle('bad', bad); };
 const title = (b: { version: string; id: string }) => `${b.version}, сборка ${b.id}`;
+
+function lockButtons() {
+  connect.disabled = host.disabled = opening || flashing;
+  pick.disabled = flashing;
+  updateButton.disabled = opening || flashing || !image;
+}
 
 function choose(next: Image, from: string) {
   image = next;
   $('choice').textContent = `Будет записана версия ${title(next)}, ${from}.`;
-  updateButton.disabled = flashing;
+  lockButtons();
 }
 
-async function showCurrent() {
-  const mine = link, current = $('current');
-  if (flashing) return;
-  if (!mine) { current.textContent = 'Чтобы узнать версию в приборе, подключитесь к нему.'; return; }
+let ticket = 0;                                              // растёт с каждым чтением версии, прошлое чтение тогда бросает работу
+let reading: Promise<void> = Promise.resolve();
+
+function showCurrent() { const mine = ++ticket; reading = reading.then(() => readCurrent(mine)); return reading; }
+
+async function readCurrent(mine: number) {
+  const now = link, current = $('current'), go = () => mine === ticket && link === now && !flashing;
+  if (!go()) return;
+  if (!now) { current.textContent = 'Чтобы узнать версию в приборе, подключитесь к нему.'; return; }
   current.textContent = 'Читаю версию в приборе…';
   try {
-    const build = await installed(mine.dap);
-    if (link === mine) current.textContent = build ? `В приборе версия ${title(build)}.${build.id === image?.id ? ' Это та же самая сборка.' : ''}` : 'В приборе версия старше 0.3, её номер страница узнать не может.';
-  } catch (e) { if (link === mine) current.textContent = (e as Error).message; }
+    const build = await installed(now.dap, go);
+    if (go()) current.textContent = !build ? 'В приборе версия старше 0.3, её номер страница узнать не может.'
+      : !build.whole ? `Прошивка в приборе повреждена, версия ${title(build)}. Обновите её.`
+      : `В приборе версия ${title(build)}.${build.id === image?.id ? ' Это та же самая сборка.' : ''}`;
+  } catch (e) { if (go()) current.textContent = (e as Error).message; }
+}
+
+/** Остановить всё, что страница делает с прибором. null: он не отвечает, соединение закрыто. */
+async function quiet(old: NonNullable<typeof link>): Promise<Dap | null> {
+  releaseAll();
+  setLink(null);
+  old.dap.onclose = null;
+  const done = await Promise.race([Promise.all([old.scope.stop(), reading]).then(() => true, () => false), sleep(6000).then(() => false)]);
+  if (done && old.dap.isOpen) return old.dap;
+  old.dap.close();
+  await sleep(1000);                                         // ESP32 работает только с одной программой, дать ей это заметить
+  return null;
 }
 
 async function flash(next: Image) {
-  if (flashing) return;
-  const old = link;
-  let charge = '';
+  if (flashing || opening) return;
+  flashing = true;                                           // до первого ожидания: второе нажатие запустило бы второе обновление
+  lockButtons();
   updateButton.blur();
-  if (old) {
-    const battery = Number((await old.scope.info().catch(() => null))?.get('battery') ?? -1);
-    if (battery >= 0 && battery < 20) charge = ` Заряд всего ${battery} %, лучше сначала зарядить прибор.`;
-  }
-  if (!confirm(`Записать в прибор версию ${title(next)}?${charge} Не выключайте прибор, пока запись не закончится.`)) return;
-  flashing = true;
-  updateButton.disabled = pick.disabled = connect.disabled = host.disabled = true;
-  let dap: Dap | undefined;
+  const old = link;
+  let dap: Dap | null = null;
   try {
-    tell('Подключаюсь…');
-    if (old) {
-      releaseAll();
-      setLink(null);
-      dap = old.dap;
-      dap.onclose = null;
-      await old.scope.stop();
-    } else dap = await dial();
+    tell('Проверяю прибор…');
+    const info = old && await Promise.race([old.scope.info().catch(() => null), sleep(2000).then(() => null)]);
+    const battery = Number(info?.get('battery') ?? -1);
+    dap = old && await quiet(old) || await dial();
+    const state = await inspect(dap);
+    const notes = [
+      `Записать в прибор версию ${title(next)}?`,
+      state === 'empty' ? 'Внутренняя flash прибора пуста. Вернуть сток потом получится, только если сохранены его прошивка и копия SPI-флеш с ключом активации.' : '',
+      battery >= 0 && battery < 20 ? `Заряд всего ${battery} %, лучше сначала зарядить прибор.` : '',
+      'Не выключайте прибор, пока запись не закончится.',
+    ];
+    if (!confirm(notes.filter(Boolean).join(' '))) {
+      tell('');
+      if (old) await open(dap); else dap.close();
+      return;
+    }
     say('Идёт обновление прошивки');
     progress.hidden = false;
     const from = performance.now();
-    await update(dap, next, !!old, share => { progress.value = share; tell(share < 1 ? `Записываю и сверяю: ${Math.floor(share * 100)} %` : 'Записано, прибор запускается…'); });
+    await update(dap, next, state, share => { progress.value = share; tell(share < 1 ? `Записываю и сверяю: ${Math.floor(share * 100)} %` : 'Записано, прибор запускается…'); });
     const took = ((performance.now() - from) / 1000).toFixed(0);
     tell(await open(dap) ? `Готово за ${took} с: записано, сверено, прибор запустился с версией ${title(next)}.` : 'Прошивка записана и сверена, но прибор не ответил. Выключите и включите его, затем подключитесь.', !link);
   } catch (e) {
@@ -269,7 +300,7 @@ async function flash(next: Image) {
   } finally {
     flashing = false;
     progress.hidden = true;
-    updateButton.disabled = pick.disabled = connect.disabled = host.disabled = false;
+    lockButtons();
     void showCurrent();
   }
 }
@@ -310,7 +341,7 @@ addEventListener('pagehide', () => link?.dap.close());
 
 form.onsubmit = e => {
   e.preventDefault();
-  if (flashing) return;
+  if (flashing || opening) return;
   if (link) drop('Отключено'); else void open();
 };
 shot.onclick = () => { live.checked = false; wanted = asked = true; shot.blur(); };   // иначе кривая тут же закрыла бы его
@@ -325,4 +356,5 @@ save.onclick = () => {
 
 let saved: string | null = null;
 try { saved = localStorage.getItem(kHostKey); setTheme(localStorage.getItem(kThemeKey) ?? ''); } catch { /* хранилище запрещено */ }
-host.value = saved ?? 'dap.local';
+// Страницу отдала сама ESP32: тогда и прибор там же.
+host.value = location.protocol === 'http:' ? location.hostname : saved ?? 'dap.local';

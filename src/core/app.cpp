@@ -1838,17 +1838,19 @@ void App::openFiles(uint32_t near) {
     dirty_ |= PMenuAll;
 }
 
-const char* App::removeFile(uint32_t key) {
+const char* App::removeFile(uint32_t key, const uint32_t* crc) {
     if (rolling()) return "roll";
+    FileInfo f;
+    uint32_t now = 0;
+    if (!files::list(key + 1, true, &f, 1, &now) || f.key != key) return "missing";
+    if (crc && *crc != now) return "changed";
     // Сектор стирается от 45 мс до 400, выборки за это время некому забирать.
     if (running_) { acq_.stop(); startAfterDraw_ = true; acq_.resetWatch(); }
-    FileInfo f;
-    const bool found = files::list(key + 1, true, &f, 1) && f.key == key;
-    const bool gone = found && files::erase(key);
+    const bool gone = files::erase(key);
     // Удалить могли и с ПК, пока на экране список или меню этого файла.
     if (menu_.page == MenuPage::Files) openFiles(selected() ? selected() : ~0u);
     else if (menu_.page == MenuPage::File && file_.key == key) openFiles(key);
-    return gone ? nullptr : found ? "flash" : "missing";
+    return gone ? nullptr : "flash";
 }
 
 void App::fileKeys(Key k) {

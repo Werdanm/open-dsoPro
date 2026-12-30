@@ -96,8 +96,8 @@ constexpr Vectors makeVectors() {
 extern "C" __attribute__((section(".isr_vector"), used)) constinit const Vectors vectors = makeVectors();
 
 // Паспорт прошивки сразу после векторов. По нему страница в браузере узнаёт версию и целый ли файл: web/src/flash.ts.
-struct ImageInfo { char magic[8]; const void* end; char version[8]; };
-static_assert(sizeof(ImageInfo) == 20 && sizeof dso::kVersion == 8);
+struct ImageInfo { char magic[8]; const void* end; char version[8]; uint32_t crc; };   // crc вписывает tools/image_crc.py
+static_assert(sizeof(ImageInfo) == 24 && sizeof dso::kVersion == 8);
 extern "C" __attribute__((section(".image_info"), used)) constinit const ImageInfo imageInfo = {
-    {'d', 'o', 'p', 'o', 'i', 'm', 'a', 'g'}, &_image_end,
-    {dso::kVersion[0], dso::kVersion[1], dso::kVersion[2], dso::kVersion[3], dso::kVersion[4], dso::kVersion[5], dso::kVersion[6], dso::kVersion[7]}};
+    {'d', 'o', 'p', 'o', 'i', 'm', 'g', '1'}, &_image_end,
+    {dso::kVersion[0], dso::kVersion[1], dso::kVersion[2], dso::kVersion[3], dso::kVersion[4], dso::kVersion[5], dso::kVersion[6], dso::kVersion[7]}, 0xFFFFFFFF};

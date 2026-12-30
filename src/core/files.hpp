@@ -31,7 +31,8 @@ constexpr uint32_t kMaxParts = 16;
 extern Acquisition* feed;                   // этот захват идёт, пока мы читаем флеш: его надо обслуживать
 
 // До n файлов подряд, ближайших к from: down = старше него, иначе новее. Возвращает, сколько нашлось.
-int list(uint32_t from, bool down, FileInfo* out, int n);
+// crc: сюда же контрольные суммы. Номер удалённого файла достаётся следующему, и отличает их только сумма.
+int list(uint32_t from, bool down, FileInfo* out, int n, uint32_t* crc = nullptr);
 uint32_t nextNumber();                      // для нового файла; 0 = номера кончились
 uint32_t freeSectors();
 inline uint32_t freeKb() { return freeSectors() * (kData / 1000); }

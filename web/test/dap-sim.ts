@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { connect, type AddressInfo, type Socket } from 'node:net';
 import { resolve } from 'node:path';
+import { imageCrc } from '../src/flash.ts';
 
 const kSim = resolve(import.meta.dirname, '../../.pio/build/sim/program.exe');
 
@@ -31,72 +32,115 @@ class Memory {
   async write(a: number, v: number[]) { await this.run(`write_memory 0x${a.toString(16)} 32 {${v.join(' ')}}`); }
 }
 
-/** Процессор прибора без самой прошивки: внутренняя flash, её контроллер и сброс. Нарушение порядка записи это ошибка теста. */
+/**
+ * Процессор прибора без самой прошивки: внутренняя flash, её контроллер, остановка и сброс. Прошивку исполняет симулятор, а чип решает,
+ * работает ли она: пока процессор стоит или запускать нечего, страница видит RAM такой, какой она была, вместе со старым ящиком.
+ */
 export class Chip {
   flash = new Uint8Array(256 * 1024).fill(0xFF);
   protect = false;
+  writeProtect = 0xFFFF_FFFF;
   halted = false;
+  runs = true;                                               // прошивка исполняется
   erased: number[] = [];                                     // страницы по порядку
-  power = true;                                              // false: прошивка не запустилась, ящика в памяти нет
-  private catch = false;
+  wrong: string[] = [];                                      // что настоящий контроллер не принял бы
+  resets = 0;
+  eraseMs = 3;
+  private vectorCatch = false;
+  private wasReset = false;
   private locked = true;
+  private jammed = false;                                    // неверный ключ: закрыт до сброса
   private key = false;
   private cr = 0;
   private sr = 0;
   private ar = 0;
-  private busy = 0;
+  private until = 0;
+  get frozen() { return this.halted || !this.runs; }
+  get busy() { return performance.now() < this.until; }
   has(a: number) { return a < 0x2000_0000 || a >= 0x4000_0000; }
-  read(a: number): number {
-    if (a >= 0x0800_0000 && a < 0x0804_0000) return Buffer.from(this.flash.buffer).readUInt32LE(a - 0x0800_0000);
-    if (a === 0x4002_200C) return this.sr | (performance.now() < this.busy ? 1 : 0);
+  word(at: number) { return new DataView(this.flash.buffer).getUint32(at, true); }
+
+  /** Запустится ли то, что лежит во flash: таблица векторов на месте и прошивка целая. */
+  bootable() {
+    const info = Buffer.from(this.flash.buffer).subarray(0, 1024).indexOf('dopoimg1');
+    if (this.word(0) !== 0x2000_C000 || !(this.word(4) & 1)) return false;
+    if (info < 0) return true;                               // прошивка без паспорта, верим
+    const size = this.word(info + 8) - 0x0800_0000, crc = this.word(info + 20);
+    if (size > this.flash.length) return false;
+    return crc === 0xFFFF_FFFF || imageCrc(this.flash.subarray(0, size), info + 20) === crc;
+  }
+  private bad(what: string): null { this.wrong.push(what); return null; }
+
+  /** null: ошибка шины. */
+  read(a: number): number | null {
+    if (a >= 0x0800_0000 && a < 0x0804_0000) return this.word(a - 0x0800_0000);
+    if (a === 0x4002_200C) return this.sr | (this.busy ? 1 : 0);
     if (a === 0x4002_2010) return this.cr | (this.locked ? 0x80 : 0);
     if (a === 0x4002_201C) return this.protect ? 2 : 0;
+    if (a === 0x4002_2020) return this.writeProtect;
     if (a === 0xE000_ED00) return 0x412F_C231;
     if (a === 0x1FFF_F7E0) return 48 << 16 | 256;
-    if (a === 0xE000_EDF0) return this.halted ? 0x2_0000 : 0;
-    if (a === 0xE000_EDFC) return 0x0100_0000 | Number(this.catch);
-    throw new Error(`чтение 0x${a.toString(16)}`);
+    if (a === 0xE000_EDF0) { const v = (this.halted ? 0x2_0000 : 0) | (this.wasReset ? 0x200_0000 : 0); this.wasReset = false; return v; }
+    if (a === 0xE000_EDFC) return 0x0100_0000 | Number(this.vectorCatch);
+    return this.bad(`чтение 0x${a.toString(16)}`);
   }
-  write(a: number, v: number, halves: boolean) {
+  write(a: number, v: number, halves: boolean): true | null {
     if (a >= 0x0800_0000 && a < 0x0804_0000) {
-      if (!this.halted || this.locked || this.cr !== 1 || !halves) throw new Error(`запись во flash не по порядку, 0x${a.toString(16)}`);
-      const at = a - 0x0800_0000, word = Buffer.alloc(4);
-      word.writeUInt32LE(v);
-      if (this.flash.subarray(at, at + 4).some(b => b !== 0xFF)) { this.sr |= 4; return; }
-      this.flash.set(word, at);
-    } else if (a === 0x4002_2004) {
-      if (v === 0x4567_0123) this.key = true;
+      if (!this.halted) return this.bad('запись во flash при работающем процессоре');
+      if (this.locked || this.cr !== 1 || !halves) return this.bad(`запись во flash не по порядку, 0x${a.toString(16)}`);
+      const at = a - 0x0800_0000;
+      if (this.word(at) !== 0xFFFF_FFFF) { this.sr |= 4; this.bad('запись в нестёртое место'); return true; }
+      new DataView(this.flash.buffer).setUint32(at, v, true);
+      return true;
+    }
+    if (halves) return this.bad('регистр пишут половинами');
+    if (a === 0x4002_2004) {
+      if (this.jammed) return this.bad('ключ после неверного ключа');
+      if (!this.key && v === 0x4567_0123) this.key = true;
       else if (this.key && v === 0xCDEF_89AB) this.locked = false;
-      else throw new Error('неверный ключ: настоящий контроллер закрылся бы до сброса');
+      else { this.jammed = this.locked = true; return this.bad('неверный ключ'); }
     } else if (a === 0x4002_200C) this.sr &= ~v;
     else if (a === 0x4002_2014) this.ar = v;
     else if (a === 0x4002_2010) {
-      if (v & 0x80) { this.locked = true; this.key = false; }
+      if (v & 0x80) { this.locked = true; this.key = false; return true; }
+      if (this.locked) return this.bad('CR закрыт');
       this.cr = v & 0x3F;
       if (v === 0x42) {
-        if (this.locked || !this.halted || performance.now() < this.busy) throw new Error('стирание не по порядку');
+        if (!this.halted || this.busy) return this.bad('стирание не по порядку');
         const at = this.ar - 0x0800_0000 & ~2047;
         this.erased.push(at / 2048);
         this.flash.fill(0xFF, at, at + 2048);
-        this.busy = performance.now() + 3;
+        this.until = performance.now() + this.eraseMs;
       }
-    } else if (a === 0xE000_EDF0) this.halted = (v & 3) === 3;
-    else if (a === 0xE000_EDFC) this.catch = !!(v & 1);
+    } else if (a === 0xE000_EDF0) {
+      const was = this.halted;
+      this.halted = (v & 3) === 3;
+      if (was && !this.halted) this.runs = this.fresh && this.bootable();   // без сброса после записи исполнялось бы непонятно что
+      if (!was && this.halted) this.fresh = false;
+    } else if (a === 0xE000_EDFC) this.vectorCatch = !!(v & 1);
     else if (a === 0xE000_ED0C && v === 0x05FA_0004) {
-      this.halted = this.catch;
+      this.resets++;
+      this.wasReset = true;
+      this.halted = this.vectorCatch;
+      this.fresh = !this.halted;
       this.locked = true;
-      this.key = false;
-      this.cr = this.sr = 0;
-      if (!this.halted) this.power = Buffer.from(this.flash.buffer).readUInt32LE(0) === 0x2000_C000;
-    } else throw new Error(`запись 0x${a.toString(16)}`);
+      this.key = this.jammed = false;
+      this.cr = this.sr = this.until = 0;
+      if (!this.halted) this.runs = this.bootable();
+    } else return this.bad(`запись 0x${a.toString(16)}`);
+    return true;
   }
+  private fresh = true;                                      // после последнего сброса процессор пошёл сам
 }
 
 export type Fake = {
   chip: Chip;
   port: number;
   writes: number[];                                          // адреса, куда писала страница
+  exchanges: number;                                         // сколько было обменов с памятью
+  late: ((request: Buffer) => number) | null;                // то же, что fail, но обмен выполняется, теряется только ответ
   fail: ((request: Buffer) => number) | null;                // на каком обращении оборвать обмен, 0 = не обрывать, -1 = прибор молчит
+  hangUp(): void;                                            // оборвать соединение, как при пропаже Wi-Fi
   close(): void;
 };
 
@@ -110,18 +154,36 @@ async function dial(port: number) {
   }
 }
 
-export async function start(signal = 'sine', port = 0): Promise<Fake> {
+/** signal = null: без симулятора, прошивки нет, есть только чип. */
+export async function start(signal: string | null = 'sine', port = 0): Promise<Fake> {
   const simPort = 20_000 + Math.floor(Math.random() * 20_000);
-  const sim = spawn(kSim, ['--signal', signal, '--remote', String(simPort), '--realtime', '1'], { stdio: 'ignore' });
-  const mem = new Memory(await dial(simPort));
+  const sim = signal === null ? null : spawn(kSim, ['--signal', signal, '--remote', String(simPort), '--realtime', '1'], { stdio: 'ignore' });
+  const mem = sim ? new Memory(await dial(simPort)) : null;
+  let frozen: Map<number, number> | null = null;             // RAM остановленного процессора
+  const ram = {
+    async read(a: number, n: number) {
+      return frozen || !mem ? Array.from({ length: n }, (_, i) => frozen?.get(a + i * 4) ?? 0) : mem.read(a, n);
+    },
+    async write(a: number, v: number[]) { if (frozen || !mem) v.forEach((w, i) => frozen?.set(a + i * 4, w)); else await mem.write(a, v); },
+    async follow() {
+      if (!chip.frozen) frozen = null;
+      else if (!frozen) {
+        frozen = new Map();
+        for (let at = 0; mem && at < 12288; at += 256) for (const [i, w] of (await mem.read(0x2000_0000 + at * 4, 256)).entries()) frozen.set(0x2000_0000 + (at + i) * 4, w);
+      }
+    },
+  };
   const chip = new Chip();
-  let tar = 0, power = 0, grow = true, halves = false;
+  let tar = 0, power = 0, grow = true, halves = false, sticky = false;
 
   async function transfer(d: Buffer): Promise<Buffer> {
+    fake.exchanges++;
     const total = d[2], words: number[] = [];
     let at = 3, done = 0;
     const stop = fake.fail?.(d) ?? 0;
     if (stop < 0) return reply(0, 7, []);
+    const late = fake.late?.(d) ?? 0;
+    await ram.follow();
     const list: { q: number; v: number }[] = [];
     while (list.length < total) {
       const q = d[at++];
@@ -130,15 +192,17 @@ export async function start(signal = 'sine', port = 0): Promise<Fake> {
       if (value) at += 4;
     }
     while (done < total) {
-      if (stop && done === stop) return reply(done, 4, words);
+      if (stop && done === stop) { sticky = true; return reply(done, 4, words); }
       const { q, v } = list[done];
       let n = 1;
+      if (q === 0x00) sticky = false;                        // после ошибки память недоступна, пока её не сбросят
+      else if (sticky && q & 1) return reply(done, 4, words);
       if (q === 0x0F || q === 0x0D) while (done + n < total && list[done + n].q === q && done + n !== stop) n++;   // подряд одним обращением
       const next = tar + n * 4;
       if (q === 0x01) { grow = v !== 0x2300_0002; halves = v === 0x2300_0021; }
       else if (q === 0x1F) {
         if (grow) throw new Error('ожидание с растущим адресом');
-        for (const from = performance.now(); ((await mem.read(tar, 1))[0] & 3) !== v;) if (performance.now() - from > 4) return reply(done, 0x11, words);
+        for (const from = performance.now(); ((await ram.read(tar, 1))[0] & 3) !== v;) if (performance.now() - from > 4) return reply(done, 0x11, words);
       } else if (q === 0x05) tar = v;
       else if (q === 0x04) power = (v | 0xA000_0000) >>> 0;
       else if (q === 0x02) words.push(0x1BA0_1477);
@@ -147,14 +211,22 @@ export async function start(signal = 'sine', port = 0): Promise<Fake> {
         if (!grow && n > 1) throw new Error('адрес не растёт, а читается подряд');
         if (tar >>> 10 !== next - 4 >>> 10) throw new Error('адрес перешёл границу 1 КБ, настоящий процессор вернулся бы к её началу');
         if (chip.has(tar)) {
-          for (let i = 0; i < n; i++) if (q === 0x0F) words.push(chip.read(tar + i * 4)); else chip.write(tar + i * 4, list[done + i].v, halves);
-        } else if (q === 0x0F) words.push(...chip.power ? await mem.read(tar, n) : Array<number>(n).fill(0));
+          for (let i = 0; i < n; i++) {
+            const a = tar + i * 4;
+            while (a < 0x2000_0000 && chip.busy) await new Promise(ok => setTimeout(ok, 1));   // flash занята: процессор ждал бы
+            const v = q === 0x0F ? chip.read(a) : chip.write(a, list[done + i].v, halves);
+            if (v === null) { sticky = true; return reply(done + i, 4, words); }
+            if (q === 0x0F) words.push(v as number);
+          }
+          await ram.follow();
+        } else if (q === 0x0F) words.push(...await ram.read(tar, n));
         else if (halves) throw new Error('в RAM пишут половинами слов');
-        else { fake.writes.push(tar); await mem.write(tar, list.slice(done, done + n).map(x => x.v)); }
+        else { fake.writes.push(tar); await ram.write(tar, list.slice(done, done + n).map(x => x.v)); }
         if (grow) tar = next;
       }
       done += n;
     }
+    if (late) return reply(late < 0 ? 0 : late, late < 0 ? 7 : 4, []);
     return reply(done, 1, words);
   }
   function reply(done: number, ack: number, words: number[]) {
@@ -165,8 +237,10 @@ export async function start(signal = 'sine', port = 0): Promise<Fake> {
     return out;
   }
 
-  const server = createServer();
+  const server = createServer(), sockets = new Set<import('node:stream').Duplex>();
   server.on('upgrade', (req, s) => {
+    sockets.add(s);
+    s.on('close', () => sockets.delete(s));
     const key = createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
     s.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${key}\r\n\r\n`);
     s.on('error', () => {});
@@ -192,8 +266,9 @@ export async function start(signal = 'sine', port = 0): Promise<Fake> {
   });
   await new Promise<void>(ok => server.listen(port, '127.0.0.1', ok));
   const fake: Fake = {
-    port: (server.address() as AddressInfo).port, chip, writes: [], fail: null,
-    close() { server.close(); server.closeAllConnections(); sim.kill(); },
+    port: (server.address() as AddressInfo).port, chip, writes: [], exchanges: 0, late: null, fail: null,
+    hangUp() { for (const s of sockets) s.destroy(); },
+    close() { server.close(); server.closeAllConnections(); for (const s of sockets) s.destroy(); sim?.kill(); },
   };
   return fake;
 }

@@ -247,6 +247,12 @@ export class FilePanel {
     if (!files.length) return;
     const what = files.length === 1 ? `файл ${name(files[0])}` : `файлы, всего ${files.length}: ${files.slice(0, 6).map(name).join(', ')}${files.length > 6 ? '…' : ''}`;
     if (!confirm(`Удалить с прибора ${what}? Вернуть их будет нельзя.`)) return;
+    // Номер удалённого файла прибор выдаёт следующему: за старой строкой списка мог оказаться новый файл.
+    const now = (await scope.files()).list;
+    if (files.some(f => !now.some(n => n.number === f.number && n.ext === f.ext && n.size === f.size && n.crc === f.crc))) {
+      await this.load(scope, 'Файлы на приборе изменились, ничего не удалено. Проверьте список и повторите', true);
+      return;
+    }
     let gone = 0, trouble = '';
     try {
       for (const file of files) {

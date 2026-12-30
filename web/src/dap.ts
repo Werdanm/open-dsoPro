@@ -32,6 +32,8 @@ export class Dap {
   private readonly waiting: { ok: (r: Uint8Array) => void; fail: (e: Error) => void }[] = [];   // ответы приходят по порядку
   private last: Promise<unknown> = Promise.resolve();        // операции идут строго по одной
 
+  private lost = false;                                      // последний обмен не удался и связь ещё не восстановлена
+
   private constructor(ws: WebSocket) { this.ws = ws; }
 
   static open(host: string, port = 3240): Promise<Dap> {
@@ -55,6 +57,17 @@ export class Dap {
 
   close() { this.ws.close(); }
   get isOpen() { return this.ws.readyState === WebSocket.OPEN; }
+
+  /** Обмен с памятью прибора. Если прошлый кончился ошибкой, режим доступа мог остаться чужим: сначала восстановить связь. */
+  private memory<T>(work: () => Promise<T>): Promise<T> {
+    return this.exclusive(async () => {
+      if (this.lost) await this.attach();
+      this.lost = true;
+      const result = await work();
+      this.lost = false;
+      return result;
+    });
+  }
 
   private exclusive<T>(work: () => Promise<T>): Promise<T> {
     const result = this.last.then(work);
@@ -122,6 +135,7 @@ export class Dap {
       if (i === 20) throw new Error('Отладочная часть процессора не включилась');
     await this.register(kMatchMask, 3);
     await this.register(CSW, kGrow);
+    this.lost = false;
   }
 
   private encode(ops: Op[]) {
@@ -147,7 +161,7 @@ export class Dap {
   /** Все операции одним обменом, по порядку. Возвращает прочитанные слова подряд. */
   run(...ops: Op[]): Promise<Uint32Array> {
     const { bytes, ends, transfers, reads } = this.encode(ops);
-    return this.exclusive(async () => {
+    return this.memory(async () => {
       const r = await this.send(0x05, 0, transfers, ...bytes);
       if (r[1] !== transfers || r[2] !== 1) {
         // Запись подтверждает только следующее обращение, поэтому последнее из прошедших не считаем.
@@ -181,7 +195,7 @@ export class Dap {
     const request = (value: number) => [CSW, ...u32(kStay), TAR, ...u32(flag), DRW_READ, kMatchDrw, ...u32(value), CSW, ...u32(kGrow), ...rest];
     if (total > 255 || request(1).length + kFrame > kBuffer) throw new Error('Слишком большой кусок');
 
-    return this.exclusive(async () => {
+    return this.memory(async () => {
       const out: Uint32Array[] = [], sent: { reply: Promise<Uint8Array>; size: number; value: number }[] = [];
       let done = false, broken = false, stays = false, errors = 0, moved = Date.now();
       const post = (transfers: number, bytes: number[], value: number) => {
@@ -227,8 +241,9 @@ export class Dap {
           else if (now === 1 && expect === out.length + 1) expect = Infinity;   // кусков больше, чем ждали
           if (Date.now() - moved > 15_000) throw new Error('Прибор не ответил');
         } else {
+          if (!broken) errors++;                             // после ошибки память недоступна, и всё отправленное следом тоже вернётся ошибкой
           broken = true;                                     // дочитать отправленное, потом восстановить связь
-          if (passed > untouched || ++errors > 20) throw new TransferError(ack, 0);
+          if (passed > untouched || errors > 20) throw new TransferError(ack, 0);
         }
       }
     });

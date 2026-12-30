@@ -3260,7 +3260,12 @@ static void fileList() {
 }
 // Удаление с ПК: только названный файл, захват после него идёт дальше, ленту не рвёт, список на экране обновляется.
 static void pcDeletesFiles() {
-    const auto ask = [](App& app, uint32_t key) {
+    const auto ask = [](App& app, uint32_t key, uint32_t wrong = 0) {
+        FileInfo f;
+        uint32_t crc = 0;
+        files::list(key + 1, true, &f, 1, &crc);              // чужая сумма, если файла нет: всё равно ответит missing
+        crc ^= wrong;
+        for (int i = 0; i < 4; ++i) remoteBox.data[i] = uint8_t(crc >> i * 8);
         remoteBox.arg = key;
         remoteBox.cmd = uint32_t(remote::Cmd::Delete);
         remote::service(app, [](remote::Text&) {});
@@ -3272,6 +3277,7 @@ static void pcDeletesFiles() {
     App& app = freshApp("sine", true, 12);
     for (uint32_t i = 1; i <= 3; ++i) { CHECK(store(fileKey(i, FileKind::Raw), noise(9000, i))); CHECK(store(fileKey(i, FileKind::Png), noise(300, i))); }
     runFor(app, 300);
+    CHECK(ask(app, fileKey(2, FileKind::Raw), 1) == "error=changed\n" && load(fileKey(2, FileKind::Raw)) == noise(9000, 2));
     CHECK(ask(app, fileKey(2, FileKind::Raw)) == "deleted=1\n");
     CHECK(load(fileKey(2, FileKind::Raw)).empty() && load(fileKey(2, FileKind::Png)) == noise(300, 2) && load(fileKey(3, FileKind::Raw)) == noise(9000, 3));
     CHECK(ask(app, fileKey(2, FileKind::Raw)) == "error=missing\n" && ask(app, 0) == "error=missing\n");

@@ -89,12 +89,15 @@ void sendFlash() {
 void sendList() {
     uint32_t from = ~0u;
     dso::FileInfo f[8];
-    while (const int n = dso::files::list(from, true, f, 8)) {
+    uint32_t crc[8];
+    while (const int n = dso::files::list(from, true, f, 8, crc)) {
         Text t;
         for (int i = 0; i < n; ++i) {
             char name[24];
             dso::put(dso::si(name, f[i].number(), 0, ""), f[i].kind() == dso::FileKind::Png ? ".png" : ".gz");
             t.add(name, f[i].size);
+            dso::put(name + std::strlen(name), ".crc");
+            t.add(name, crc[i]);
         }
         if (!send(Kind::Text, 0, 0, 0, 0, t.data(), t.size())) return;
         from = f[n - 1].key;
@@ -251,7 +254,9 @@ void service(dso::App& app, void (*board)(Text&)) {
             return;
         case Cmd::Put: receiveFile(app, arg); break;
         case Cmd::Delete: {
-            const char* const why = app.removeFile(arg);
+            uint32_t crc = 0;
+            for (int i = 0; i < 4; ++i) crc |= uint32_t(remoteBox.data[i]) << i * 8;
+            const char* const why = app.removeFile(arg, &crc);
             Text t;
             if (why) t.add("error", why); else t.add("deleted", 1);
             send(Kind::Text, 0, 0, 0, 0, t.data(), t.size(), true);

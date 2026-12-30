@@ -46,7 +46,7 @@ public:
     uint32_t capacity() const { return capPoints_; }      // точек в записи, число внизу
     const Popup* popup() const { return scene_.popup; }
     void menuValue(MenuItem item, char* out) const;       // что написано справа от пункта
-    const char* removeFile(uint32_t key);                 // nullptr = удалён, иначе почему нет: roll, missing или flash
+    const char* removeFile(uint32_t key, const uint32_t* crc = nullptr);   // nullptr = удалён, иначе почему нет: roll, missing, changed, flash
     void requestShot() { shotAt_ = hal::now() | 1; }   // снимок экрана для ПК
     void report(remote::Text& t) const;     // состояние словами «имя=число»
     bool reportScreen(remote::Text& t) const;             // всё, кроме кривой и надписей, для рисования на ПК; false: экран так не описать
