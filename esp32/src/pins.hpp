@@ -31,6 +31,9 @@ public:
             dedic_gpio_get_in_mask(bundle_, &mask);
             in_ = mask & ~(mask & -mask);
             gpio_set_pull_mode(gpio_num_t(kDio), GPIO_PULLUP_ONLY);
+            // Самый слабый выход. С обычным фронт такой крутой, что на проводе звенит, прибор насчитывает лишние такты
+            // и ответ приходит без части битов: на 100 кГц так же, как на 8 МГц.
+            for (const int pin : pins) gpio_set_drive_capability(gpio_num_t(pin), GPIO_DRIVE_CAP_0);
             dedic_gpio_cpu_ll_write_all(clk_ | dio_);
             dedic_gpio_cpu_ll_enable_output(clk_ | dio_);
         } else {
@@ -47,21 +50,43 @@ public:
     void sleep(uint32_t us) { if (us >= 2000) delay(us / 1000); else delayMicroseconds(us); }
 
     // Прибор читает SWDIO по нарастанию SWCLK и по нему же меняет свои данные, поэтому мы пишем и читаем при нуле.
-    void put(bool bit) { edge(bit ? dio_ : 0); edge(bit ? dio_ | clk_ : clk_); }
-    bool get() {
-        edge(dio_);
-        const bool bit = dedic_gpio_cpu_ll_read_in() & in_;
-        edge(dio_ | clk_);
-        return bit;
+    // Биты идут младшими вперёд. Код лежит в RAM: из flash он то и дело ждал бы, пока Wi-Fi освободит кэш.
+    IRAM_ATTR __attribute__((noinline)) void out(uint32_t v, unsigned n) {
+        const uint32_t clk = clk_, dio = dio_, half = half_;
+        if (half > kFree) for (; n--; v >>= 1) { const uint32_t bit = v & 1 ? dio : 0; edge(bit, half); edge(bit | clk, half); }
+        else for (; n--; v >>= 1) {
+            const uint32_t bit = v & 1 ? dio : 0;
+            dedic_gpio_cpu_ll_write_all(bit);
+            asm volatile("nop; nop; nop");                    // данным надо установиться до нарастания
+            dedic_gpio_cpu_ll_write_all(bit | clk);
+        }
+    }
+    IRAM_ATTR __attribute__((noinline)) uint32_t in(unsigned n) {
+        const uint32_t clk = clk_, high = in_, half = half_;
+        uint32_t v = 0;
+        const unsigned rest = 32 - n;
+        if (half > kFree) for (; n--;) {
+            edge(0, half);
+            v = v >> 1 | (dedic_gpio_cpu_ll_read_in() & high ? 1u << 31 : 0);
+            edge(clk, half);
+        } else for (; n--;) {
+            dedic_gpio_cpu_ll_write_all(0);
+            asm volatile("nop; nop; nop; nop");               // ножка доходит до процессора за несколько его тактов
+            const uint32_t now = dedic_gpio_cpu_ll_read_in();
+            dedic_gpio_cpu_ll_write_all(clk);
+            v = v >> 1 | (now & high ? 1u << 31 : 0);
+        }
+        return v >> rest;
     }
     void drive(bool on) { dedic_gpio_cpu_ll_enable_output(on ? clk_ | dio_ : clk_); }
 
 private:
+    static constexpr uint32_t kFree = 8;                       // от 10 МГц паузы не нужны: сами команды занимают больше
     // Пауза отсчитывается от самого фронта: прерывание Wi-Fi может её растянуть, но не укоротить.
-    void edge(uint32_t value) {
+    static inline __attribute__((always_inline)) void edge(uint32_t value, uint32_t half) {
         dedic_gpio_cpu_ll_write_all(value);
         const uint32_t from = esp_cpu_get_cycle_count();
-        while (esp_cpu_get_cycle_count() - from < half_) {}
+        while (esp_cpu_get_cycle_count() - from < half) {}
     }
     dedic_gpio_bundle_handle_t bundle_ = nullptr;
     uint32_t clk_ = 0, dio_ = 0, in_ = 0, half_ = 80;

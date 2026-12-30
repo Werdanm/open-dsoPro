@@ -19,6 +19,7 @@ struct Target {
     int waits = 0, badParity = 0, clash = 0;                  // ответить WAIT, испортить чётность, оба держат провод
     bool alive = true, on = false, held = false;
     std::vector<uint32_t> writes;
+    uint32_t flag = 0, chunks = 0;                            // прибор отдаёт куски: сразу после очистки флага готов следующий
 
     enum { Lost, Idle, Request, Turn, Ack, Read, ReadTurn, WriteTurn, Write } state = Lost;
     unsigned bit = 0, ones = 0, head = 0, ack = 0;
@@ -44,7 +45,7 @@ struct Target {
     void write(uint32_t v) {
         const unsigned a = head >> 3 & 3;
         if (!(head & 2)) { if (a == 1) ctrl = v; return; }
-        if (a == 0) csw = v; else if (a == 1) tar = v; else { memory[tar] = v; writes.push_back(tar); step(); }
+        if (a == 0) csw = v; else if (a == 1) tar = v; else { memory[tar] = v; writes.push_back(tar); if (tar == flag && chunks && --chunks) memory[tar] = chunks == 1 ? 2 : 1; step(); }
     }
     void step() { if (csw & 0x30) tar = (tar & ~0x3FFu) | ((tar + 4) & 0x3FF); }
 
@@ -100,7 +101,11 @@ struct Target {
         }
     }
 };
-struct Pins : Target { uint8_t state() { return state8(); } };
+struct Pins : Target {
+    uint8_t state() { return state8(); }
+    void out(uint32_t v, unsigned n) { for (; n--; v >>= 1) put(v & 1); }
+    uint32_t in(unsigned n) { uint32_t v = 0; for (unsigned i = 0; i < n; ++i) v |= uint32_t(get()) << i; return v; }
+};
 
 struct Rig {
     Pins t;
@@ -184,6 +189,38 @@ void matching() {
     CHECK(a[1] == 4 && a[2] == 0x11 && a.size() == 7 && r.t.writes.empty());
 }
 
+void ownCommands() {
+    Rig r;
+    r.start();
+    for (uint32_t i = 0; i < 2100; ++i) r.t.memory[0x20000000 + i * 4] = i * 0x01234567 + 5;
+    Bytes c{0x80}; add(c, 0x20000008); c.push_back(1500 & 255); c.push_back(1500 >> 8);
+    Bytes a = r.send(c);
+    CHECK(a.size() == 4 + 6000 && a[1] == 1 && a[2] + a[3] * 256 == 1500);
+    for (uint32_t i = 0; i < 1500; ++i) if (word(a, 4 + i * 4) != (i + 2) * 0x01234567 + 5) { CHECK(!"память"); break; }
+    c[6] = 0xFF;                                              // не поместилось бы
+    a = r.send(c);
+    CHECK(a.size() == 4 && a[1] == 8);
+
+    const uint32_t flag = 0x200003F0;                         // кусок переходит границу 1 КБ
+    Bytes s{0x81}; add(s, flag); s.push_back(160); s.push_back(0);
+    r.t.chunks = 15; r.t.flag = flag; r.t.memory[flag] = 1;   // в ответ влезает 12
+    a = r.send(s);
+    CHECK(a.size() == 4 + 12 * 640 && a[1] == 12 && a[2] == 1 && a[3] == 1);
+    CHECK(word(a, 4) == 253u * 0x01234567 + 5 && word(a, 4 + 11 * 640 + 636) == 412u * 0x01234567 + 5);
+    a = r.send(s);
+    CHECK(a[1] == 3 && a[2] == 1 && a[3] == 2 && r.t.memory[flag] == 0);
+    r.t.writes.clear();
+    a = r.send(s);                                            // больше ничего нет: подождали и вернулись, ничего не записав
+    CHECK(a == Bytes({0x81, 0, 1, 0}) && r.t.writes.empty());
+    r.t.memory[flag] = 2;
+    r.t.badParity = 90;                                       // кусок испорчен по дороге: остаётся в приборе
+    a = r.send(s);
+    CHECK(a[1] == 0 && a[2] == 8 && r.t.memory[flag] == 2);
+    r.t.alive = false;
+    CHECK(r.send(s)[2] == 7);
+    CHECK(r.t.clash == 0);
+}
+
 void broken() {
     Rig r;
     r.t.alive = false;
@@ -222,7 +259,7 @@ void web() {
 }
 
 int main() {
-    transfers(); matching(); broken(); web();
+    transfers(); matching(); ownCommands(); broken(); web();
     std::printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

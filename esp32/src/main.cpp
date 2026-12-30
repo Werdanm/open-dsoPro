@@ -24,7 +24,19 @@ bool wasOnline = false;
 SemaphoreHandle_t lock;                                      // сеть меняют и главный цикл, и обработчики страниц
 struct Lock { Lock() { xSemaphoreTake(lock, portMAX_DELAY); } ~Lock() { xSemaphoreGive(lock); } };
 
-String ssid() { return store.getString("ssid"); }
+// Пробел в конце дописывает клавиатура телефона, а сетей с настоящим пробелом по краям почти не бывает.
+String ssid() { String s = store.getString("ssid"); s.trim(); return s; }
+
+volatile uint8_t reason = 0;                                 // почему не удалось подключиться, код WIFI_REASON
+const char* why() {
+    switch (reason) {
+        case 0: return "";
+        case WIFI_REASON_NO_AP_FOUND: return "сеть не найдена";
+        case WIFI_REASON_AUTH_EXPIRE: case WIFI_REASON_AUTH_FAIL: case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT: case WIFI_REASON_HANDSHAKE_TIMEOUT:
+            return "скорее всего, не подошёл пароль";
+        default: return "роутер не принял подключение";
+    }
+}
 
 void ownNet(bool on) {
     if (on == own) return;
@@ -37,12 +49,13 @@ void ownNet(bool on) {
         dns.stop();
         WiFi.softAPdisconnect(true);
     }
-    log_i("своя сеть: %d", on);
+    Serial.printf("своя сеть: %s\n", on ? "включена" : "выключена");
 }
 
 void join() {
     const String name = ssid(), password = store.getString("password");
     WiFi.disconnect();
+    reason = 0;
     if (name.length()) WiFi.begin(name.c_str(), password.length() ? password.c_str() : nullptr);
     since = millis();
     wasOnline = false;
@@ -75,7 +88,7 @@ esp_err_t getWifi(httpd_req_t* r) {
     Lock l;
     const bool online = WiFi.status() == WL_CONNECTED;
     return json(r, "{\"ssid\":" + ws::quoted(ssid().c_str()) + ",\"connected\":" + (online ? "true" : "false") +
-                   ",\"ip\":" + ws::quoted(online ? WiFi.localIP().toString().c_str() : "") + "}");
+                   ",\"ip\":" + ws::quoted(online ? WiFi.localIP().toString().c_str() : "") + ",\"why\":" + ws::quoted(online ? "" : why()) + "}");
 }
 esp_err_t getScan(httpd_req_t* r) {
     if (!ours(r)) return refuse(r);
@@ -119,8 +132,13 @@ esp_err_t lost(httpd_req_t* r, httpd_err_code_t) {            // сюда поп
 
 void setup() {
     Serial.begin(115200);
+    Serial.setTxTimeoutMs(0);                                 // без компьютера на USB вывод просто теряется, ждать его нельзя
     lock = xSemaphoreCreateMutex();
     store.begin("wifi");
+    WiFi.onEvent([](arduino_event_id_t, arduino_event_info_t e) {
+        const uint8_t code = e.wifi_sta_disconnected.reason;
+        if (code != WIFI_REASON_ASSOC_LEAVE) reason = code;   // это мы отключились сами
+    }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
     WiFi.persistent(false);                                   // пароль храним сами, один раз
     WiFi.setHostname(kName);
     WiFi.mode(WIFI_STA);
@@ -150,7 +168,7 @@ void loop() {
         Lock l;
         if (own) dns.processNextRequest();
         const bool online = WiFi.status() == WL_CONNECTED;
-        if (online != wasOnline) { wasOnline = online; since = millis(); if (online) log_i("адрес %s", WiFi.localIP().toString().c_str()); }
+        if (online != wasOnline) { wasOnline = online; since = millis(); Serial.printf("сеть: %s\n", online ? WiFi.localIP().toString().c_str() : "нет связи"); }
         const uint32_t ms = millis() - since;
         const bool guests = own && WiFi.softAPgetStationNum();
         if (online) { if (own && ms > kOwnOffMs && !guests) ownNet(false); }
@@ -158,6 +176,14 @@ void loop() {
             ownNet(true);
             if (!guests) join(); else since = millis();       // поиск своей сети сбивает канал, гостю он порвал бы связь
         }
+    }
+    if (Serial.available()) {                                 // любая клавиша в мониторе порта: рассказать, что происходит
+        while (Serial.available()) Serial.read();
+        Lock l;
+        Serial.printf("сеть «%s»: %s %s (%d), своя сеть %s, гостей %d, прибором %s, памяти свободно %lu, работает %lu с\n", ssid().c_str(),
+                      WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str() : "нет связи", why(), reason, own ? "включена" : "выключена",
+                      own ? WiFi.softAPgetStationNum() : 0, dapBusy() ? "управляют" : "никто не управляет",
+                      (unsigned long)ESP.getFreeHeap(), (unsigned long)(millis() / 1000));
     }
     delay(own ? 5 : 100);
 }

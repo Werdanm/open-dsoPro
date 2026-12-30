@@ -155,7 +155,8 @@ async function dial(port: number) {
 }
 
 /** signal = null: без симулятора, прошивки нет, есть только чип. */
-export async function start(signal: string | null = 'sine', port = 0): Promise<Fake> {
+/** own: на ESP32 своя прошивка, с командами 0x80 и 0x81. */
+export async function start(signal: string | null = 'sine', port = 0, own = false): Promise<Fake> {
   const simPort = 20_000 + Math.floor(Math.random() * 20_000);
   const sim = signal === null ? null : spawn(kSim, ['--signal', signal, '--remote', String(simPort), '--realtime', '1'], { stdio: 'ignore' });
   const mem = sim ? new Memory(await dial(simPort)) : null;
@@ -177,7 +178,6 @@ export async function start(signal: string | null = 'sine', port = 0): Promise<F
   let tar = 0, power = 0, grow = true, halves = false, sticky = false;
 
   async function transfer(d: Buffer): Promise<Buffer> {
-    fake.exchanges++;
     const total = d[2], words: number[] = [];
     let at = 3, done = 0;
     const stop = fake.fail?.(d) ?? 0;
@@ -229,6 +229,50 @@ export async function start(signal: string | null = 'sine', port = 0): Promise<F
     if (late) return reply(late < 0 ? 0 : late, late < 0 ? 7 : 4, []);
     return reply(done, 1, words);
   }
+  /** Свои команды прошивки ESP32, собранные из обычных обменов: сбои в тестах тогда действуют и на них. */
+  const mem1 = async (...ops: (number | [number, number])[]) => {
+    const r = await transfer(Buffer.from([5, 0, ops.length, ...ops.flatMap(o => typeof o === 'number' ? [o] : [o[0], o[1] & 255, o[1] >>> 8 & 255, o[1] >>> 16 & 255, o[1] >>> 24])]));
+    return { ack: r[1] === ops.length || r[2] !== 1 ? r[2] : 7, data: r.subarray(3) };
+  };
+  async function readWords(at: number, count: number) {
+    const parts: Buffer[] = [];
+    for (let done = 0; done < count;) {
+      const a = at + done * 4, n = Math.min(250, count - done, (0x400 - (a & 0x3FF)) / 4), r = await mem1([0x05, a], ...Array<number>(n).fill(0x0F));
+      if (r.ack !== 1) return { ack: r.ack, data: Buffer.concat(parts) };
+      parts.push(r.data);
+      done += n;
+    }
+    return { ack: 1, data: Buffer.concat(parts) };
+  }
+  async function ownCommand(d: Buffer): Promise<Buffer> {
+    const at = d.readUInt32LE(1), count = d.readUInt16LE(5), size = count * 4;
+    if (4 + size > 8192) throw new Error('ответ длиннее 8 КБ');
+    if (d[0] === 0x80) {
+      const g = await mem1([0x01, 0x2300_0012]), r = g.ack === 1 ? await readWords(at, count) : { ack: g.ack, data: Buffer.alloc(0) };
+      return Buffer.concat([Buffer.from([0x80, r.ack, r.data.length / 4 & 255, r.data.length / 4 >> 8]), r.data]);
+    }
+    const chunks: Buffer[] = [];
+    let ack = 1, last = 0;
+    while (last !== 2 && 4 + (chunks.length + 1) * size <= 8192) {
+      let f = await mem1([0x01, 0x2300_0002], [0x05, at], 0x0F);
+      for (const from = performance.now(); f.ack === 1 && !f.data[0] && performance.now() - from < 100;) f = await mem1(0x0F);
+      ack = f.ack;
+      if (ack !== 1) break;
+      last = f.data[0];
+      if (!last) break;
+      ack = (await mem1([0x01, 0x2300_0012])).ack;
+      if (ack !== 1) break;
+      const r = await readWords(at + 4, count);
+      ack = r.ack;
+      if (ack !== 1) break;
+      ack = (await mem1([0x05, at], [0x0D, 0])).ack;
+      if (ack !== 1) { ack |= 0x80; break; }
+      chunks.push(r.data);
+    }
+    if (ack === 1) ack = (await mem1([0x01, 0x2300_0012])).ack;
+    return Buffer.concat([Buffer.from([0x81, chunks.length, ack, last]), ...chunks]);
+  }
+
   function reply(done: number, ack: number, words: number[]) {
     const out = Buffer.alloc(3 + words.length * 4);
     out.set([5, done, ack]);
@@ -258,7 +302,9 @@ export async function start(signal: string | null = 'sine', port = 0): Promise<F
         buf = buf.subarray(head + n);
         if (code === 8) { s.end(); return; }
         last = last.then(async () => {
-          const r = body[0] === 5 ? await transfer(body) : Buffer.from([body[0], body[0] === 2 ? 1 : 0]);
+          if (body[0] === 5 || own && body[0] >= 0x80) fake.exchanges++;
+          const r = body[0] === 5 ? await transfer(body) : own && body[0] >= 0x80 ? await ownCommand(body)
+            : own && body[0] === 0 ? Buffer.concat([Buffer.from([0, 12]), Buffer.from('open-dsoPro\0')]) : Buffer.from([body[0], body[0] === 2 ? 1 : 0]);
           s.write(Buffer.concat([r.length < 126 ? Buffer.from([0x82, r.length]) : Buffer.from([0x82, 126, r.length >> 8, r.length & 255]), r]));
         }).catch(e => { console.error('поддельный DAP:', e); s.destroy(); });
       }

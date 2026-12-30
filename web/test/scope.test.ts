@@ -9,8 +9,9 @@ import { imageCrc, inspect, installed, parseImage, update } from '../src/flash.t
 import { type Key, Scope, unpack } from '../src/scope.ts';
 import { type Chip, start, type Fake } from './dap-sim.ts';
 
-async function session(work: (scope: Scope, dap: Dap, fake: Fake) => Promise<void>) {
-  const fake = await start();
+type Work = (scope: Scope, dap: Dap, fake: Fake) => Promise<void>;
+async function withScope(own: boolean, work: Work) {
+  const fake = await start('sine', 0, own);
   let dap: Dap | undefined;
   try {
     dap = await Dap.open('127.0.0.1', fake.port);
@@ -29,7 +30,8 @@ async function tap(scope: Scope, key: Key) {
   while (!scope.keys.quiet) await sleep(10);
 }
 
-describe('страница', { concurrency: true }, () => {
+for (const own of [false, true]) describe(own ? 'страница, ESP32 с нашей прошивкой' : 'страница, ESP32 с wireless-esp8266-dap', { concurrency: true }, () => {
+const session = (work: Work) => withScope(own, work);
 test('снимок, кнопки, долгое и парное нажатие', () => session(async (scope, dap, fake) => {
   const field = async (name: string) => (await scope.info()).get(name);
   const state = await field('state');
@@ -207,7 +209,7 @@ test('прошивка: обрыв в любом месте', async () => {
   const old = firmwareFile(5000, '0.3', 1), next = parseImage(firmwareFile(6100, '0.4', 2));
   const whole = (chip: Chip, d: Uint8Array) => Buffer.from(chip.flash).subarray(0, d.length).equals(d);
   async function attempt(cut: number, how: 'fail' | 'late' | 'silence' | 'wifi') {
-    const fake = await start(null), { chip } = fake, where = `${how} на обмене ${cut}`;
+    const fake = await start(null, 0, own), { chip } = fake, where = `${how} на обмене ${cut}`;
     let dap = await Dap.open('127.0.0.1', fake.port);
     try {
       chip.flash.set(old);
@@ -253,7 +255,8 @@ test('прошивка: обрыв в любом месте', async () => {
 
 test('после сбоя режим доступа к памяти восстанавливается', () => session(async (scope, dap, fake) => {
   let left = 2;                                              // обрыв ожидания и следом неудачное восстановление
-  fake.fail = d => d[2] > 100 && left === 2 ? (left--, 3) : left === 1 && d[2] === 1 ? (left--, -1) : 0;
+  const waits = (d: Buffer) => own ? d[2] === 3 && d[3] === 0x01 : d[2] > 100;   // запрос, который ждёт кусок
+  fake.fail = d => waits(d) && left === 2 ? (left--, own ? 2 : 3) : left === 1 && d[2] === 1 && d[3] !== 0x0F ? (left--, -1) : 0;
   await assert.rejects(dap.stream([{ write: 0x2000_2A40 + 32, values: [0] }], 0x2000_2A40 + 32, 100), /Сбой связи|не отвечает|прибор нет/);
   fake.fail = null;
   assert.equal(left, 0);
@@ -290,7 +293,7 @@ test('снимок переживает сбои SWD', () => session(async (scop
 }));
 
 test('прибор не отвечает', async () => {
-  const fake = await start();
+  const fake = await start('sine', 0, own);
   try {
     const dap = await Dap.open('127.0.0.1', fake.port);
     fake.fail = () => -1;
@@ -300,7 +303,7 @@ test('прибор не отвечает', async () => {
 });
 
 test('на быстром SWD прибор молчит, на медленном отвечает', async () => {
-  const fake = await start();
+  const fake = await start('sine', 0, own);
   try {
     const dap = await Dap.open('127.0.0.1', fake.port);
     let n = 0;

@@ -29,20 +29,23 @@ $('form').onsubmit = async e => {
   e.preventDefault();
   const button = document.querySelector('button'), say = t => { $('status').textContent = t; };
   button.disabled = true;
+  const name = $('ssid').value.trim();                       // пробел в конце дописывает клавиатура телефона
+  let why = '';
   try {
-    const r = await fetch('/api/wifi', { method: 'POST', body: $('ssid').value + '\n' + $('password').value });
+    const r = await fetch('/api/wifi', { method: 'POST', body: name + '\n' + $('password').value });
     if (!r.ok) throw new Error(await r.text());
     say('Подключаюсь…');
     for (let i = 0; i < 25; i++) {
       await sleep(1000);
       const s = await state().catch(() => null);              // плата меняет канал, связь может пропасть
-      if (s?.connected && s.ssid === $('ssid').value) {
+      if (s?.connected && s.ssid === name) {
         show(s);
         say(`Готово. Вернитесь в свою сеть и откройте http://dsopro.local или http://${s.ip}`);
         return;
       }
+      why = s?.why || why;
     }
-    say('Не получилось. Проверьте имя и пароль. Если телефон отключился от сети open-dsoPro, подключите его снова');
+    say(`Не получилось${why && ': ' + why}. Проверьте имя и пароль. Если телефон отключился от сети open-dsoPro, подключите его снова`);
   } catch (e) { say(e.message); } finally { button.disabled = false; }
 };
 </script>

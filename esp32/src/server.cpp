@@ -14,6 +14,7 @@
 namespace {
 constexpr uint16_t kPort = 3240;
 constexpr uint8_t kLink[4] = {0x8A, 0x65, 0x6C, 0x70};       // приветствие elaphureLink
+constexpr uint8_t kEnvelope = 0x88, kCommand = 1, kEnter = 2;   // elaphureLink 1.0: обычная команда отладчика, начало работы
 SwdPins pins;
 dap::Dap<SwdPins> probe(pins);
 uint8_t in[dap::kPacket + 2048], out[dap::kPacket + 16];
@@ -90,10 +91,27 @@ void openocd(int s) {
     if (in[4] | in[5] | in[6] | in[7]) return;                // единственная команда приветствия, 0
     uint8_t hello[12] = {};
     memcpy(hello, kLink, 4);
-    hello[11] = 1;                                            // версия без дополнительных команд
+    hello[9] = 1;                                             // версия 1.0.0, более старые OpenOCD не принимает
     drop(12);
     if (!sendAll(s, hello, sizeof hello)) return;
     for (;;) {
+        // С версии 1.0 команды идут в конверте: 0x88, вид, длина(2, старший байт первым), содержимое. В ответе вместо вида 0 или ошибка.
+        if (have && in[0] == kEnvelope) {
+            const size_t size = have < 4 ? 0 : size_t(in[2] << 8 | in[3]);
+            if (size > dap::kPacket) return;
+            if (have < 4 || have < 4 + size) { if (!more(s)) return; continue; }
+            size_t k = 0;
+            uint8_t status = 0;
+            if (in[1] == kCommand) {
+                const size_t whole = dap::commandLength(in + 4, size);
+                if (whole == dap::kUnknown || whole == dap::kIncomplete) { out[4] = 0xFF; k = 1; }
+                else k = probe.execute(in + 4, size, out + 4);
+            } else if (in[1] != kEnter) status = 1;           // ускоренная запись flash и прочее: не умеем, OpenOCD обойдётся
+            drop(4 + size);
+            out[0] = kEnvelope; out[1] = status; out[2] = uint8_t(k >> 8); out[3] = uint8_t(k);
+            if (!sendAll(s, out, 4 + k)) return;
+            continue;
+        }
         const size_t n = dap::commandLength(in, have);
         if (n == dap::kIncomplete) { if (!more(s)) return; continue; }
         if (n == dap::kUnknown) {                             // длина неизвестна: считаем, что пришла она одна

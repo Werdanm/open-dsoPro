@@ -11,6 +11,9 @@ const kMatchMask = 0x20, kMatchDrw = 0x1F, kMismatch = 0x10; // ESP32 сама �
 const kMatchTries = 100;                                     // несколько миллисекунд
 const kBuffer = 1400, kFrame = 11;                           // отправленное вперёд должно влезть в буфер DAP, 1500 байт; 11 на заголовки
 const kMostWords = 250;                                      // у DAP счётчик в один байт и буфер ответа 1200 байт
+const kReadMemory = 0x80, kStream = 0x81, kUnsure = 0x80;      // команды своей прошивки ESP32, описаны в esp32/src/dap.hpp
+const kOwnWords = 2000;                                      // её ответ не длиннее 8 КБ
+const kRam = 0x2000_0000;
 const kNoTarget = 7;                                         // на проводах SWD тишина
 
 const u32 = (v: number) => [v & 255, v >>> 8 & 255, v >>> 16 & 255, v >>> 24];
@@ -33,6 +36,8 @@ export class Dap {
   private last: Promise<unknown> = Promise.resolve();        // операции идут строго по одной
 
   private lost = false;                                      // последний обмен не удался и связь ещё не восстановлена
+
+  private own = false;                                       // на ESP32 наша прошивка: ходить по Wi-Fi можно реже
 
   private constructor(ws: WebSocket) { this.ws = ws; }
 
@@ -107,10 +112,18 @@ export class Dap {
 
   /** Включить SWD. Процессор не останавливается и не сбрасывается. */
   async connect() {
-    // С 2 МГц и выше этот DAP заданную частоту не держит, а работает без пауз: прибор тогда не отвечает.
-    try { await this.start(1_900_000); } catch (e) {
-      if (!(e instanceof TransferError)) throw e;
-      await this.start(1_000_000);                           // длинные провода
+    const name = await this.exclusive(() => this.send(0x00, 9));
+    this.own = new TextDecoder().decode(name.subarray(2, 2 + name[1])).startsWith('open-dsoPro');
+    // wireless-esp8266-dap с 2 МГц и выше заданную частоту не держит, а работает без пауз: прибор тогда не отвечает.
+    const speeds = this.own ? [5_000_000, 1_900_000, 1_000_000] : [1_900_000, 1_000_000];   // медленнее для длинных проводов
+    for (const hz of speeds) {
+      try {
+        await this.start(hz);
+        if (hz > 2_000_000) for (let i = 0; i < 2; i++) await this.memory(() => this.bulk(kRam, kOwnWords));   // выдерживают ли её провода
+        return;
+      } catch (e) {
+        if (!(e instanceof TransferError) || hz === speeds.at(-1)) throw e;
+      }
     }
   }
 
@@ -158,6 +171,39 @@ export class Dap {
     return { bytes, ends, transfers, reads };
   }
 
+  private async bulk(address: number, count: number): Promise<Uint32Array> {
+    const r = await this.send(kReadMemory, ...u32(address), count & 255, count >> 8), view = new DataView(r.buffer, r.byteOffset);
+    if (r[1] !== 1 || view.getUint16(2, true) !== count) throw new TransferError(r[1], 0);
+    return Uint32Array.from({ length: count }, (_, i) => view.getUint32(4 + i * 4, true));
+  }
+
+  /** То же, что stream, но куски забирает сама ESP32 и отдаёт по многу сразу. */
+  private async ownStream(start: { transfers: number; bytes: number[] }, flag: number, count: number): Promise<Uint32Array[]> {
+    const out: Uint32Array[] = [], request = () => this.send(kStream, ...u32(flag), count & 255, count >> 8);
+    const begun = this.send(0x05, 0, start.transfers, ...start.bytes);
+    let next = request(), errors = 0, moved = Date.now();    // вдогонку, не дожидаясь ответа
+    next.catch(() => {});
+    const b = await begun;
+    if (b[1] !== start.transfers || b[2] !== 1) {
+      await next;
+      await this.attach().catch(() => {});
+      throw new TransferError(b[2], 0);
+    }
+    for (;;) {
+      const r = await next, [, chunks, ack, last] = r, view = new DataView(r.buffer, r.byteOffset + 4);
+      for (let k = 0; k < chunks; k++) out.push(Uint32Array.from({ length: count }, (_, i) => view.getUint32((k * count + i) * 4, true)));
+      if (chunks) { moved = Date.now(); errors = 0; }
+      if (ack === 1) {
+        if (chunks && last === 2) return out;
+        if (Date.now() - moved > 15_000) throw new Error('Прибор не ответил');
+      } else {
+        if (ack & kUnsure || ++errors > 20) throw new TransferError(ack & ~kUnsure, 0);
+        await this.attach();
+      }
+      next = request();
+    }
+  }
+
   /** Все операции одним обменом, по порядку. Возвращает прочитанные слова подряд. */
   run(...ops: Op[]): Promise<Uint32Array> {
     const { bytes, ends, transfers, reads } = this.encode(ops);
@@ -183,6 +229,7 @@ export class Dap {
    */
   stream(first: Op[], flag: number, count: number, expect = Infinity): Promise<Uint32Array[]> {
     const start = this.encode(first), rest: number[] = [];
+    if (this.own) return this.memory(() => this.ownStream(start, flag, count));
     let total = 5;
     for (let i = 0, a = flag + 4; i < count; i++, a += 4) {
       if (!i || !(a & 0x3FF)) { rest.push(TAR, ...u32(a)); total++; }
@@ -253,8 +300,8 @@ export class Dap {
   async read(address: number, count: number): Promise<Uint32Array> {
     const out = new Uint32Array(count);
     for (let done = 0; done < count;) {
-      const n = Math.min(kMostWords, count - done);
-      out.set(await retry(() => this.run({ read: address + done * 4, count: n })), done);
+      const n = Math.min(this.own ? kOwnWords : kMostWords, count - done), at = address + done * 4;
+      out.set(await retry(() => this.own ? this.memory(() => this.bulk(at, n)) : this.run({ read: at, count: n })), done);
       done += n;
     }
     return out;
