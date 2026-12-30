@@ -5,8 +5,8 @@ import { gunzipSync } from 'node:zlib';
 import { niceStep } from '../src/plot.ts';
 import { parseRecording, seconds, toCsv, unpackRecording, volts } from '../src/raw.ts';
 import { Dap } from '../src/dap.ts';
-import { imageCrc, inspect, installed, parseImage, update } from '../src/flash.ts';
-import { copySpi, haltUnderReset, keyEmpty, letRun, StillHeld } from '../src/stock.ts';
+import { imageCrc, inspect, installed, installOverStock, moreRam, parseImage, update } from '../src/flash.ts';
+import { copySpi, haltForCopy, haltUnderReset, keyEmpty, letRun, sameDevice, StillHeld } from '../src/stock.ts';
 import { type Key, Scope, unpack } from '../src/scope.ts';
 import { type Chip, start, type Fake } from './dap-sim.ts';
 
@@ -375,6 +375,79 @@ test('сток: подключение под сбросом и копия SPI-�
   } finally { dap.close(); fake.close(); }
 });
 
+test('сток: снятие защиты и установка', async () => {
+  const fake = await start(null, 0, own), { chip } = fake;
+  const dap = await Dap.open('127.0.0.1', fake.port);
+  const image = parseImage(firmwareFile(20_000, '1.0', 1));
+  try {
+    for (let i = 0; i < chip.spi.length; i += 97) chip.spi[i] = i;
+    chip.flash.fill(0x5A);
+    chip.stock = chip.protect = true;
+    await haltUnderReset(dap);
+    assert.ok(await sameDevice(dap, chip.spi.slice()));
+    const other = chip.spi.slice();
+    other[0x19_0000] ^= 1;
+    assert.ok(!await sameDevice(dap, other), 'копия другого прибора');
+
+    chip.stubborn = true;
+    await assert.rejects(installOverStock(dap, image, () => {}), /не снялась/);
+    assert.ok(chip.protect && chip.flash[0] === 0x5A, 'сток на месте');
+
+    chip.stubborn = chip.stock = false;                      // стёртая flash SWD не отключает
+    await haltUnderReset(dap);
+    await installOverStock(dap, image, () => {});
+    assert.ok(!chip.protect && chip.runs);
+    assert.ok(Buffer.from(chip.flash.subarray(0, image.data.length)).equals(image.data));
+    assert.ok(chip.flash.subarray(image.data.length).every(v => v === 0xFF), 'от стока ничего не осталось');
+    assert.deepEqual([chip.spiWrites, chip.wrong], [[], []]);
+  } finally { dap.close(); fake.close(); }
+});
+
+test('сток без защиты: стирается весь, обрыв доделывает обновление', async () => {
+  const fake = await start(null, 0, own), { chip } = fake;
+  const dap = await Dap.open('127.0.0.1', fake.port);
+  const image = parseImage(firmwareFile(20_000, '1.0', 1));
+  try {
+    chip.flash.fill(0x5A);
+    await haltUnderReset(dap);
+    assert.equal(await moreRam(dap), false);
+    chip.ramKb = 64;
+    assert.equal(await moreRam(dap), true);
+    chip.flashKb = 512;
+    await assert.rejects(installOverStock(dap, image, () => {}), /не тронута.*не процессор/);
+    assert.ok(chip.flash.every(v => v === 0x5A), 'отказ до стирания');
+    chip.ramKb = 48;
+    chip.flashKb = 256;
+
+    await haltUnderReset(dap);
+    fake.fail = () => chip.flash[0] === 0xFF ? -1 : 0;       // связь пропала сразу после стирания
+    await assert.rejects(installOverStock(dap, image, () => {}), /неизвестно|уже стёрта/);
+    fake.fail = null;
+    assert.ok(chip.flash.every(v => v === 0xFF));
+    assert.equal(await inspect(dap), 'empty');
+    await update(dap, image, 'empty', () => {});
+    assert.ok(chip.runs);
+
+    chip.flash.fill(0x5A);
+    await haltUnderReset(dap);
+    await installOverStock(dap, image, () => {});
+    assert.ok(chip.flash.subarray(image.data.length).every(v => v === 0xFF), 'от стока ничего не осталось');
+    assert.deepEqual(chip.wrong, []);
+  } finally { dap.close(); fake.close(); }
+});
+
+test('защищённый чип другого объёма: сообщение говорит, что прошивка стёрта', async () => {
+  const fake = await start(null, 0, own), { chip } = fake;
+  const dap = await Dap.open('127.0.0.1', fake.port);
+  try {
+    chip.flash.fill(0x5A);
+    chip.protect = true;
+    chip.flashKb = 512;
+    await haltUnderReset(dap);
+    await assert.rejects(installOverStock(dap, parseImage(firmwareFile(20_000, '1.0', 1)), () => {}), /уже стёрта.*не процессор/);
+  } finally { dap.close(); fake.close(); }
+});
+
 test('копия SPI-флеш прибора с open-dsoPro: потом он работает дальше', () => session(async (scope, dap, fake) => {
   const { chip } = fake;
   chip.flash.set(firmwareFile(6000, '0.3', 1));
@@ -393,6 +466,13 @@ test('копия SPI-флеш прибора с open-dsoPro: потом он р�
   assert.ok(keyEmpty(copy.data));
   assert.equal(await letRun(dap), true);
   assert.ok(chip.runs && !chip.halted && !chip.erased.length);
+
+  chip.wired = false;                                        // со своей прошивкой копию снимают и без NRST
+  await haltForCopy(dap);
+  assert.ok(Buffer.from((await copySpi(dap, () => {})).data).equals(copy.data));
+  assert.equal(await letRun(dap), true);
+  chip.stock = chip.protect = true;                          // а стоку без него не обойтись
+  await assert.rejects(haltForCopy(dap), /NRST/);
   assert.deepEqual(chip.wrong, []);
 }));
 

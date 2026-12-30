@@ -19,10 +19,11 @@
   * { box-sizing: border-box; min-width: 0; }
   [hidden] { display: none !important; }
   body { margin: 0; background: var(--bg); color: var(--text); }
-  h1, h2, h3, p, ul { margin: 0; padding: 0; }
+  h1, h2, h3, h4, p, ul { margin: 0; padding: 0; }
   h1 { font-size: 20px; }
   h2 { font-size: 26px; line-height: 1.2; }
   h3 { font-size: 18px; }
+  h4 { font-size: 16px; }
   button, input, select { font: inherit; color: inherit; min-height: 44px; border-radius: 8px; }
   button { cursor: pointer; padding: 8px 16px; border: 1px solid var(--frame); background: none; }
   button:disabled { opacity: .45; cursor: default; }
@@ -176,17 +177,39 @@
     <p class="hint">Файлы, настройки и калибровка остаются. Экран прибора на время погаснет. Не выключайте прибор и ESP32 и не закрывайте страницу.
       Если обновление прервётся, прибор не запустится: подайте питание, откройте страницу и нажмите «Обновить» ещё раз, подключаться заранее не нужно.</p>
     <h3>Поставить поверх стока</h3>
-    <p>Стоковая прошивка при этом стирается, поэтому сначала сохраняют SPI-флеш, внешнюю память прибора: в ней калибровка и ключ активации стока.
-      Со страницы пока можно сделать только эту копию. Дальше нужен компьютер с папкой проекта, порядок описан в <code>docs/ru/flashing.md</code>.</p>
-    <p><b>Для возврата на сток этой копии мало:</b> нужна ещё сама стоковая прошивка. Обычно она защищена от чтения, тогда сохранить её нельзя и возврат не гарантирован.</p>
+    <p>Стоковая прошивка при этом стирается безвозвратно, поэтому сначала сохраняют внутреннюю flash. Для установки нужен четвёртый провод, NRST: на ESP32-C3 это GPIO5.</p>
+
+    <h4>1. Сохранить внутреннюю flash</h4>
+    <p>Копия стоковой прошивки процессора — её возвращают на сток вместе с копией SPI-флеш. Flash только читается, ничего не стирается.</p>
     <div class="row">
-      <button id="spiCopy" class="main">1. Снять копию SPI-флеш</button>
-      <button id="spiCheck" disabled>2. Проверить сохранённый файл</button>
+      <!-- Вариант 1 чтение с подлючением к Reset пину процессора -->
+      <button id="var2">Вариант 2</button>
+      <button id="var2Check" disabled>Проверить сохранённый файл</button>
+      <input id="var2File" type="file" accept=".bin" hidden>
+    </div>
+    <progress id="varProgress" max="1" value="0" hidden></progress>
+    <p id="varStatus" role="status"></p>
+    <p class="hint">Вариант 2. После успешной копии выключите и включите прибор. Копия читается дважды и сверяется.</p>
+
+    <h4>2. Поставить open-dsoPro</h4>
+    <p>Запишется прошивка, выбранная выше. <b>Без копии внутренней flash вернуться на сток не получится.</b></p>
+    <div class="row">
+      <button id="install" class="main" disabled>Стереть сток и поставить</button>
+    </div>
+    <progress id="installProgress" max="1" value="0" hidden></progress>
+    <p id="installStatus" role="status"></p>
+    <p class="hint">Если запись оборвётся уже после стирания, нажмите «Обновить» в начале раздела.</p>
+
+    <h4>3. Сохранить SPI-флеш</h4>
+    <p>Это внешняя память прибора: в ней калибровка и ключ активации стока. Установка её не стирает, поэтому копию можно снять и после: тогда NRST не нужен.</p>
+    <div class="row">
+      <button id="spiCopy" class="main">Снять копию SPI-флеш</button>
+      <button id="spiCheck" disabled>Проверить сохранённый файл</button>
       <input id="spiFile" type="file" accept=".bin" hidden>
     </div>
     <progress id="spiProgress" max="1" value="0" hidden></progress>
     <p id="spiStatus" role="status"></p>
-    <p class="hint">Нужен четвёртый провод, NRST: на ESP32-C3 это GPIO5. Копия ничего не стирает, но прибор на это время остановится.</p>
+    <p class="hint">Копия ничего не стирает, но прибор на это время остановится. Пока в приборе сток, нужен NRST.</p>
   </section>
 </main>
 <!-- main.ts -->

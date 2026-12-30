@@ -1,17 +1,21 @@
 // Обновление open-dsoPro со страницы: внутренняя flash процессора пишется прямо через отладчик, без помощи прошивки.
 // Поэтому прерванное обновление можно просто повторить, даже если прибор уже не запускается.
-// Стоковую прошивку страница не трогает: копию SPI-флеш снимает stock.ts, а снять защиту умеет пока только scope.py.
+// Здесь же установка поверх стока: снятие защиты от чтения стирает сток. Копию SPI-флеш снимает stock.ts, до или после.
 import { type Dap, TransferError, retry } from './dap.ts';
 
 const kFlash = 0x0800_0000, kFlashSize = 256 * 1024, kPage = 2048;
-const kRam = 0x2000_0000, kRamSize = 48 * 1024;
+const kRam = 0x2000_0000, kRamSize = 48 * 1024;                                      // столько у GD32F103RC из прибора
 const kKeyr = 0x4002_2004, kSr = 0x4002_200C, kCr = 0x4002_2010, kObr = 0x4002_201C, kWrpr = 0x4002_2020;   // контроллер flash, FMC
-const kProgram = 1, kErase = 2, kStart = 0x40, kLock = 0x80;                           // биты CR
+const kProgram = 1, kErase = 2, kMassErase = 4, kStart = 0x40, kLock = 0x80;                           // биты CR
 const kBusy = 1, kFailed = 0x14, kClear = 0x34;                                       // биты SR: занят; запись не удалась, страница защищена
 const kDhcsr = 0xE000_EDF0, kDemcr = 0xE000_EDFC, kAircr = 0xE000_ED0C, kCpuid = 0xE000_ED00;
 const kHalted = 0x2_0000, kWasReset = 0x200_0000;                                     // биты DHCSR; второй снимается чтением
 const kSizes = 0x1FFF_F7E0;                                                           // сколько у чипа flash и RAM, КБ
 const kBlank = 0xFFFF_FFFF;
+// Option bytes, служебные байты настроек чипа: в первом из них защита от чтения.
+const kObKeyr = 0x4002_2008, kOptions = 0x1FFF_F800, kChip = 0xE004_2000;
+const kOptionProgram = 0x10, kOptionErase = 0x20, kOptionOpen = 0x200;                 // биты CR
+const kNoProtection = 0xFFFF_5AA5;                                                    // 0xA5 снимает защиту
 
 const tag = (s: string) => [0, 4].map(at => [...s.slice(at, at + 4)].reduceRight((v, c) => v << 8 | c.charCodeAt(0), 0) >>> 0);
 const kInfo = tag('dopoimg1');                                                        // ImageInfo в src/target/startup.cpp
@@ -86,7 +90,7 @@ export async function inspect(dap: Dap): Promise<State> {
   const [cpu] = await dap.read(kCpuid, 1), foreign = 'Это не процессор FNIRSI DSO Pro, прошивать нельзя';
   if ((cpu >>> 4 & 0xFFF) !== 0xC23) throw new Error(foreign);
   // До чтения kSizes: на защищённом чипе оно кончается ошибкой, и вместо причины был бы сбой связи.
-  if (await isProtected(dap)) throw new Error('Flash защищена от чтения: в приборе сток. Первую прошивку страница пока не умеет, порядок описан ниже');
+  if (await isProtected(dap)) throw new Error('Flash защищена от чтения: в приборе сток. Первую прошивку ставят ниже, «Поставить поверх стока»');
   const [sizes] = await dap.read(kSizes, 1);
   if ((sizes & 0xFFFF) !== kFlashSize / 1024) throw new Error(foreign);
   if ((await dap.read(kWrpr, 1))[0] !== kBlank) throw new Error('Часть flash защищена от записи: обновление остановилось бы посередине. Прибор не тронут');
@@ -96,7 +100,7 @@ export async function inspect(dap: Dap): Promise<State> {
   const all = await dap.read(kFlash, kFlashSize / 4);
   if (find(all, kBox) >= 0) return empty ? 'interrupted' : 'ours';
   if (all.every(v => v === kBlank)) return 'empty';
-  throw new Error('В приборе не open-dsoPro. Первую прошивку страница пока не умеет: стоковую надо сначала сохранить');
+  throw new Error('В приборе не open-dsoPro. Первую прошивку ставят ниже, «Поставить поверх стока»');
 }
 
 /** Сбросить процессор и убедиться, что сброс был: сам он может оборвать обмен, но обмен мог оборваться и до него. */
@@ -111,7 +115,7 @@ async function reset(dap: Dap) {
 }
 
 /** Остановить до первой команды: всё выключено, прошивка flash не читает. */
-async function resetHalt(dap: Dap) {
+export async function resetHalt(dap: Dap) {
   await retry(() => dap.run({ write: kDhcsr, values: [0xA05F_0003] }, { write: kDemcr, values: [0x0100_0001] }));
   await reset(dap);
   for (let i = 0; !((await dap.read(kDhcsr, 1))[0] & kHalted); i++) {
@@ -129,14 +133,14 @@ export async function resetRun(dap: Dap) {
 
 class BadPage extends Error {}
 
-async function idle(dap: Dap) {
+async function idle(dap: Dap, limit = 3000) {
   for (const from = Date.now(); ;) {
     const [sr] = await dap.read(kSr, 1);
     if (!(sr & kBusy)) {
       if (sr & kFailed) throw new BadPage(`контроллер flash сообщил об ошибке, SR = ${sr.toString(16)}`);
       return;
     }
-    if (Date.now() - from > 3000) throw new BadPage('стирание не закончилось');   // обычно 50 мс, по описанию чипа до 500
+    if (Date.now() - from > limit) throw new BadPage('стирание не закончилось');   // обычно 50 мс, по описанию чипа до 500
   }
 }
 
@@ -155,6 +159,84 @@ async function erase(dap: Dap, at: number) {
 
 async function same(dap: Dap, at: number, w: Uint32Array, what: string) {
   if ((await dap.read(at, w.length)).some((v, i) => v !== w[i])) throw new BadPage(what);
+}
+
+/**
+ * Снять защиту от чтения: стереть option bytes и записать в них «защиты нет». На этой записи чип сам стирает всю внутреннюю flash,
+ * вернуть её нельзя. То же делает unlock в tools/scope.py (командой OpenOCD stm32f1x unlock). Новое значение действует после сброса.
+ */
+async function unprotect(dap: Dap, erasing: () => void) {
+  await resetHalt(dap);
+  await unlock(dap);
+  await dap.run({ write: kObKeyr, values: [0x4567_0123] }, { write: kObKeyr, values: [0xCDEF_89AB] });
+  if (!((await dap.read(kCr, 1))[0] & kOptionOpen)) throw new Error('option bytes не открылись');
+  await dap.run({ write: kSr, values: [kClear] }, { write: kCr, values: [kOptionOpen | kOptionErase] },
+    { write: kCr, values: [kOptionOpen | kOptionErase | kStart] });
+  await idle(dap);
+  await dap.run({ write: kCr, values: [kOptionOpen | kOptionProgram] });
+  // Стирание всей flash долгое, обмен может не дождаться. Тогда только переждать и судить по итогу.
+  erasing();
+  try {
+    await dap.run({ write: kOptions, values: [kNoProtection], halves: true });
+    await idle(dap, 30_000);
+  } catch (e) {
+    if (!(e instanceof TransferError)) throw e;
+    await sleep(5000);
+  }
+  await resetHalt(dap);
+  if (await isProtected(dap)) throw new Error('защита от чтения не снялась');
+}
+
+/** Стереть всю flash незащищённого чипа: обычное обновление трогает только страницы новой прошивки, остальное осталось бы от стока. */
+async function massErase(dap: Dap) {
+  await resetHalt(dap);
+  await unlock(dap);
+  await dap.run({ write: kCr, values: [0] }, { write: kSr, values: [kClear] });
+  await dap.run({ write: kCr, values: [kMassErase] }, { write: kCr, values: [kMassErase | kStart] });
+  await idle(dap, 30_000);
+  await dap.run({ write: kCr, values: [0] });
+  if ((await dap.read(kFlash, kFlashSize / 4)).some(v => v !== kBlank)) throw new BadPage('flash стёрлась не вся');
+}
+
+/**
+ * Памяти у чипа больше, чем у прибора: значит, это не тот чип. Объём flash под защитой от чтения не прочитать, а RAM отладчику доступна.
+ * У GD32F103 с 256 КБ flash её 48 КБ, у старших 64. На приборе этот признак не проверялся, поэтому по нему только переспрашивают.
+ */
+export async function moreRam(dap: Dap) {
+  return dap.read(kRam + kRamSize, 1).then(() => true, e => { if (!(e instanceof TransferError)) throw e; return false; });
+}
+
+/**
+ * Первая прошивка поверх стока. Прибор уже остановлен haltUnderReset, дальше сток стирается безвозвратно. SPI-флеш не трогается.
+ * Каждая ошибка отсюда говорит, цела ли прежняя прошивка. Оборвавшуюся запись доделывает обычное обновление, NRST ему не нужен.
+ */
+export async function installOverStock(dap: Dap, image: Image, progress: (share: number) => void) {
+  const foreign = 'Это не процессор FNIRSI DSO Pro, прошивать нельзя';
+  const wrongSize = async () => ((await dap.read(kSizes, 1))[0] & 0xFFFF) !== kFlashSize / 1024;
+  const writeProtected = async () => (await dap.read(kWrpr, 1))[0] !== kBlank;
+  let stock = 'intact' as 'intact' | 'unsure' | 'erased';
+  try {
+    const [cpu] = await dap.read(kCpuid, 1), [kind] = await dap.read(kChip, 1);
+    if ((cpu >>> 4 & 0xFFF) !== 0xC23 || (kind & 0xFFF) !== 0x414) throw new Error(foreign);
+    if (await isProtected(dap)) {
+      // Объём и защиту от записи до снятия защиты от чтения не проверить.
+      await unprotect(dap, () => { stock = 'unsure'; });
+      stock = 'erased';
+      if (await wrongSize()) throw new Error(foreign);
+      if (await writeProtected()) throw new Error('Часть flash защищена от записи. Выключите и включите прибор и нажмите «Стереть сток и поставить» ещё раз');
+    } else {
+      if (await wrongSize()) throw new Error(foreign);
+      if (await writeProtected()) throw new Error('Часть flash защищена от записи');
+      stock = 'unsure';
+      await massErase(dap);
+      stock = 'erased';
+    }
+    await update(dap, image, 'empty', progress);
+  } catch (e) {
+    const what = { intact: 'Прошивка в приборе не тронута', unsure: 'Стёрлась ли прежняя прошивка, неизвестно. Выключите и включите прибор и нажмите «Стереть сток и поставить» ещё раз',
+      erased: 'Прежняя прошивка уже стёрта' }[stock];
+    throw new Error(`${what}. ${(e as Error).message}`);
+  }
 }
 
 /** Записать в стёртое место и сразу сверить. */

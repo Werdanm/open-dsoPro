@@ -1,10 +1,11 @@
 // Страница: экран прибора и его кнопки.
 import { Dap } from './dap.ts';
 import { type Key, kHeight, kKeys, kWidth, Scope } from './scope.ts';
-import { copySpi, haltUnderReset, keyEmpty, letRun, type SpiCopy, StillHeld } from './stock.ts';
-import { crc32, type Image, inspect, installed, interrupted, parseImage, update } from './flash.ts';
+import { copySpi, haltForCopy, haltUnderReset, keyEmpty, letRun, sameDevice, type SpiCopy, StillHeld } from './stock.ts';
+import { crc32, type Image, inspect, installed, installOverStock, interrupted, moreRam, parseImage, update } from './flash.ts';
 import { FilePanel, save as saveFile } from './files.ts';
 import { Painter } from './screen.ts';
+import { readVariant2 } from './transfer/image.ts';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const form = $<HTMLFormElement>('form'), host = $<HTMLInputElement>('host'), connect = $<HTMLButtonElement>('connect');
@@ -221,7 +222,12 @@ const updateButton = $<HTMLButtonElement>('update'), pick = $<HTMLButtonElement>
 const progress = $<HTMLProgressElement>('progress'), flashStatus = $('flashStatus');
 const tell = (text: string, bad = false) => { flashStatus.textContent = text; flashStatus.classList.toggle('bad', bad); };
 const spiButton = $<HTMLButtonElement>('spiCopy'), spiCheck = $<HTMLButtonElement>('spiCheck'), spiFile = $<HTMLInputElement>('spiFile');
+const var2 = $<HTMLButtonElement>('var2'), varBar = $<HTMLProgressElement>('varProgress');
+const var2Check = $<HTMLButtonElement>('var2Check'), var2File = $<HTMLInputElement>('var2File');
+const installButton = $<HTMLButtonElement>('install'), installBar = $<HTMLProgressElement>('installProgress');
 let spi: SpiCopy | null = null;                              // последняя снятая копия, с ней сверяется выбранный файл
+let spiSaved = false;                                        // файл этой копии проверен и ключ в ней есть: по нему узнаём прибор
+let flashCopy: Uint8Array | null = null, flashSaved = false; // то же про копию внутренней flash
 const title = (b: { version: string; id: string }) => `${b.version}, сборка ${b.id}`;
 
 function lockButtons() {
@@ -230,6 +236,9 @@ function lockButtons() {
   updateButton.disabled = opening || flashing || !image;
   spiButton.disabled = opening || flashing;
   spiCheck.disabled = flashing || !spi;
+  var2.disabled = opening || flashing;
+  var2Check.disabled = flashing || !flashCopy;
+  installButton.disabled = opening || flashing || !image;
 }
 
 function choose(next: Image, from: string) {
@@ -316,13 +325,14 @@ async function saveSpi() {
   if (flashing || opening) return;
   flashing = true;
   spi = null;
+  spiSaved = false;
   lockButtons();
   spiButton.blur();
   const bar = $<HTMLProgressElement>('spiProgress'), old = link;
   let dap: Dap | null = null, touched = false, halted = false;
-  const halt = (d: Dap) => { touched = true; return haltUnderReset(d); };
+  const halt = (d: Dap) => { touched = true; return haltForCopy(d); };
   try {
-    tellSpi('Подключаюсь под сбросом…');
+    tellSpi('Подключаюсь…');
     say('Идёт копирование SPI-флеш');
     dap = old && await quiet(old);
     if (dap) await halt(dap); else dap = await dial(halt);
@@ -362,10 +372,108 @@ spiFile.onchange = async () => {
   // Сохранил ли браузер файл, странице не видно. Поэтому сверяем сам файл, целиком.
   const d = chosen.size === copy.data.length ? new Uint8Array(await chosen.arrayBuffer().catch(() => new ArrayBuffer(0))) : null;
   const good = d?.length === copy.data.length && d.every((v, i) => v === copy.data[i]);
+  if (copy !== spi) return;                                  // пока читался файл, начали снимать другую копию
+  spiSaved = good && !keyEmpty(copy.data);
+  lockButtons();
   tellSpi(good ? `Файл ${chosen.name} совпадает с памятью прибора. Храните его: он подходит только к этому прибору. ${keyEmpty(copy.data) ? 'Ключа активации в нём нет, на сток с ним не вернуться.'
       : 'Здесь калибровка и ключ активации, но не сама стоковая прошивка. Подходит ли ключ, страница не проверяет.'}`
     : `${chosen.name}: это не та копия или она записалась не целиком. Выберите другой файл или снимите копию снова.`, !good || keyEmpty(copy.data));
 };
+
+// ---- копия внутренней flash, Вариант 2
+const tellVar = (text: string, bad = false) => { $('varStatus').textContent = text; $('varStatus').classList.toggle('bad', bad); };
+
+async function grab2() {
+  if (flashing || opening) return;
+  flashing = true;
+  flashCopy = null;
+  flashSaved = false;
+  lockButtons();
+  var2.blur();
+  const old = link;
+  let dap: Dap | null = null, running = false;
+  try {
+    tellVar('Подключаюсь, прибор должен быть включён и работать…');
+    say('Идёт копирование внутренней flash');
+    dap = old && await quiet(old) || await dial();
+    running = true;
+    varBar.hidden = false;
+    const copy = await readVariant2(dap, share => { varBar.value = share; tellVar(`Читаю дважды: ${Math.floor(share * 100)} %`); });
+    const day = new Date(), two = (v: number) => String(v).padStart(2, '0'), sum = copy.crc.toString(16).padStart(8, '0');
+    const file = `dsopro-flash-${day.getFullYear()}-${two(day.getMonth() + 1)}-${two(day.getDate())}-${sum}.bin`;
+    saveFile(file, new Blob([copy.data]));
+    flashCopy = copy.data;
+    dap.close();
+    say('Не подключено');
+    tellVar(`Копия внутренней flash снята, браузер сохраняет ${file}. CRC32 ${sum}. Выключите и включите прибор. `
+      + 'Для возврата на сток нужна ещё копия SPI-флеш с ключом активации, ее проще снять после перепрошивки');
+  } catch (e) {
+    dap?.close();
+    tellVar(`Копия не снята: ${(e as Error).message}.${running ? ' Если экран прибора замер, выключите и включите его.' : ''}`, true);
+    say('Не подключено');
+  } finally {
+    flashing = false;
+    varBar.hidden = true;
+    lockButtons();
+    void showCurrent();
+  }
+}
+var2.onclick = () => void grab2();
+var2Check.onclick = () => { var2Check.blur(); var2File.click(); };
+var2File.onchange = async () => {
+  const chosen = var2File.files?.[0], copy = flashCopy;
+  var2File.value = '';
+  if (!chosen || !copy) return;
+  const d = chosen.size === copy.length ? new Uint8Array(await chosen.arrayBuffer().catch(() => new ArrayBuffer(0))) : null;
+  if (copy !== flashCopy) return;
+  flashSaved = d?.length === copy.length && d.every((v, i) => v === copy[i]);
+  tellVar(flashSaved ? `Файл ${chosen.name} совпадает с памятью прибора. Храните его вместе с копией SPI-флеш.`
+    : `${chosen.name}: это не та копия или она записалась не целиком. Выберите другой файл или снимите копию снова.`, !flashSaved);
+};
+
+// ---- установка поверх стока
+const tellInstall = (text: string, bad = false) => { $('installStatus').textContent = text; $('installStatus').classList.toggle('bad', bad); };
+
+/** copy: проверенная копия SPI-флеш этого прибора, если её сняли до установки. */
+async function install(next: Image, copy: SpiCopy | null) {
+  if (flashing || opening) return;
+  installButton.blur();
+  if (!flashSaved && !confirm('Проверенной копии внутренней flash нет. Вернуться на сток после установки НЕ получится. Всё равно продолжить?')) return;
+  if (!confirm(`Стоковая прошивка будет стёрта безвозвратно, вместо неё запишется версия ${title(next)}. Зарядите прибор и не выключайте его, `
+    + 'пока запись не закончится. Поставить?')) return;
+  flashing = true;
+  lockButtons();
+  const old = link;
+  let dap: Dap | null = null, halted = false, writing = false;
+  try {
+    tellInstall('Подключаюсь под сбросом…');
+    say('Идёт установка прошивки');
+    dap = old && await quiet(old);
+    if (dap) await haltUnderReset(dap); else dap = await dial(haltUnderReset);
+    halted = true;
+    if (copy && !await sameDevice(dap, copy.data)) throw new Error('Копия SPI-флеш снята с другого прибора. Подключите тот прибор или обновите страницу');
+    if (await moreRam(dap) && !confirm('У этого чипа памяти больше, чем у DSO Pro: возможно, это другое устройство. Его прошивка сотрётся безвозвратно. Всё равно продолжить?'))
+      throw new Error('Отменено');
+    installBar.hidden = false;
+    installBar.removeAttribute('value');                     // сколько займёт снятие защиты, неизвестно
+    tellInstall('Снимаю защиту, сток стирается…');
+    writing = true;
+    await installOverStock(dap, next, share => { installBar.value = share; tellInstall(share < 1 ? `Записываю и сверяю: ${Math.floor(share * 100)} %` : 'Записано, прибор запускается…'); });
+    tellInstall(await open(dap) ? `Готово: прибор запустился с версией ${title(next)}.${copy ? '' : ' Теперь снимите копию SPI-флеш, шаг 3.'}` : 'Прошивка записана и сверена, но прибор не ответил. Выключите и включите его, затем подключитесь.', !link);
+  } catch (e) {
+    const runs = !writing && halted && dap?.isOpen && await letRun(dap).catch(() => false);
+    dap?.close();
+    tellInstall(`${writing ? '' : 'Установка не началась, прошивка не тронута: '}${(e as Error).message}.`
+      + (writing || runs || e instanceof StillHeld ? '' : ' Если экран прибора погас или застыл, выключите и включите его.'), true);
+    say('Не подключено');
+  } finally {
+    flashing = false;
+    installBar.hidden = true;
+    lockButtons();
+    void showCurrent();
+  }
+}
+installButton.onclick = () => { if (image) void install(image, spiSaved ? spi : null); };
 
 updateButton.onclick = () => { if (image) void flash(image); };
 pick.onclick = () => { pick.blur(); file.click(); };

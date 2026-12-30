@@ -62,6 +62,13 @@ export class Chip {
   private readonly regs = new Map<number, number>();
   private data = 0;
   private selected = false;
+  private optionKey = false;
+  private optionOpen = false;                                // можно менять option bytes
+  private optionsErased = false;
+  private unprotected = false;                               // защита снята, но подействует после сброса
+  ramKb = 48;
+  flashKb = 256;
+  stubborn = false;                                          // защита не снимается
   private command: number[] = [];
   private answer = 0;
   private readonly setup = new Map<number, number>();
@@ -93,6 +100,8 @@ export class Chip {
     this.fresh = !this.halted;
     this.locked = true;
     this.key = this.jammed = false;
+    this.optionKey = this.optionOpen = false;
+    if (this.unprotected) this.protect = this.unprotected = false;
     this.cr = this.sr = this.until = 0;
     if (!this.halted) this.runs = this.stock || this.bootable();
   }
@@ -129,11 +138,11 @@ export class Chip {
     if (a === 0x4001_300C) return this.answer;
     if (a >= 0x0800_0000 && a < 0x0804_0000) return this.word(a - 0x0800_0000);
     if (a === 0x4002_200C) return this.sr | (this.busy ? 1 : 0);
-    if (a === 0x4002_2010) return this.cr | (this.locked ? 0x80 : 0);
+    if (a === 0x4002_2010) return this.cr | (this.locked ? 0x80 : 0) | (this.optionOpen ? 0x200 : 0);
     if (a === 0x4002_201C) return this.protect ? 2 : 0;
     if (a === 0x4002_2020) return this.writeProtect;
     if (a === 0xE000_ED00) return 0x412F_C231;
-    if (a === 0x1FFF_F7E0) return 48 << 16 | 256;
+    if (a === 0x1FFF_F7E0) return this.ramKb << 16 | this.flashKb;
     if (a === 0xE000_EDF0) { const v = 0x1_0000 | (this.halted && !this.working ? 0x2_0000 : 0) | (this.wasReset ? 0x200_0000 : 0); this.wasReset = false; return v; }
     if (a === 0xE000_EDFC) return 0x0100_0000 | Number(this.vectorCatch);
     return this.bad(`чтение 0x${a.toString(16)}`);
@@ -149,6 +158,16 @@ export class Chip {
     if ([0x4002_1018, 0x4001_1000, 0x4001_0800, 0x4001_3000].includes(a)) { this.setup.set(a, v); return true; }
     if (a === 0xE000_EDF0 && this.halted && (v & 3) === 1 && this.regs.has(15)) { this.exec!(this.regs); this.regs.clear(); this.reading = performance.now() + this.readMs; this.stopped = true; return true; }
     if (a === 0xE000_EDF0 && this.stopped && v & 1) return true;   // снова встал на том же bkpt
+    if (a === 0x1FFF_F800) {
+      if (!this.halted || !this.optionOpen || this.cr !== 0x10 || !this.optionsErased || !halves || this.busy) return this.bad('option bytes не по порядку');
+      if ((v & 0xFFFF) === 0x5AA5 && !this.stubborn) {       // чип при этом стирает всю flash
+        this.flash.fill(0xFF);
+        this.unprotected = true;
+        this.until = performance.now() + this.eraseMs;
+      }
+      this.optionsErased = false;
+      return true;
+    }
     if (a >= 0x0800_0000 && a < 0x0804_0000) {
       if (!this.halted) return this.bad('запись во flash при работающем процессоре');
       if (this.locked || this.cr !== 1 || !halves) return this.bad(`запись во flash не по порядку, 0x${a.toString(16)}`);
@@ -163,12 +182,26 @@ export class Chip {
       if (!this.key && v === 0x4567_0123) this.key = true;
       else if (this.key && v === 0xCDEF_89AB) this.locked = false;
       else { this.jammed = this.locked = true; return this.bad('неверный ключ'); }
+    } else if (a === 0x4002_2008) {
+      if (this.locked) return this.bad('ключ option bytes при закрытом контроллере');
+      if (!this.optionKey && v === 0x4567_0123) this.optionKey = true;
+      else if (this.optionKey && v === 0xCDEF_89AB) this.optionOpen = true;
+      else return this.bad('неверный ключ option bytes');
     } else if (a === 0x4002_200C) this.sr &= ~v;
     else if (a === 0x4002_2014) this.ar = v;
     else if (a === 0x4002_2010) {
       if (v & 0x80) { this.locked = true; this.key = false; return true; }
       if (this.locked) return this.bad('CR закрыт');
       this.cr = v & 0x3F;
+      if (v === 0x44) {                                      // стирание всей flash
+        if (!this.halted || this.busy || this.protect || this.writeProtect !== 0xFFFF_FFFF) return this.bad('стирание всей flash не по порядку');
+        this.flash.fill(0xFF);
+        this.until = performance.now() + this.eraseMs;
+      }
+      if (v & 0x20) {                                        // стирание option bytes
+        if (!this.halted || !this.optionOpen || this.busy) return this.bad('стирание option bytes не по порядку');
+        if (v & 0x40) { this.optionsErased = true; this.until = performance.now() + this.eraseMs; }
+      }
       if (v === 0x42) {
         if (!this.halted || this.busy) return this.bad('стирание не по порядку');
         const at = this.ar - 0x0800_0000 & ~2047;
@@ -266,6 +299,7 @@ export async function start(signal: string | null = 'sine', port = 0, own = fals
       else if (sticky && q & 1) return reply(done, 4, words);
       if (q === 0x0F || q === 0x0D) while (done + n < total && list[done + n].q === q && done + n !== stop) n++;   // подряд одним обращением
       const next = tar + n * 4;
+      if ((q === 0x0F || q === 0x0D) && tar >= 0x2000_0000 + chip.ramKb * 1024 && tar < 0x4000_0000) { sticky = true; return reply(done, 4, words); }
       if (q === 0x01) { grow = v !== 0x2300_0002; halves = v === 0x2300_0021; }
       else if (q === 0x1F) {
         if (grow) throw new Error('ожидание с растущим адресом');

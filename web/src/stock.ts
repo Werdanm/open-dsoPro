@@ -1,7 +1,7 @@
 // Подготовка к установке поверх стока. Пока только то, что ничего не стирает: подключиться под сбросом и снять копию SPI-флеш,
 // внешней памяти прибора. В ней калибровка и ключ активации стока, без них на сток не вернуться.
 import { type Dap, retry, TransferError } from './dap.ts';
-import { isProtected, resetRun } from './flash.ts';
+import { isProtected, resetHalt, resetRun } from './flash.ts';
 
 const kDhcsr = 0xE000_EDF0, kDcrsr = 0xE000_EDF4, kDcrdr = 0xE000_EDF8, kDemcr = 0xE000_EDFC;   // отладка ядра; номер регистра и его значение
 const kHalted = 0x2_0000, kWasReset = 0x200_0000, kRegisterReady = 0x1_0000;   // биты DHCSR; второй снимается чтением
@@ -77,8 +77,14 @@ async function ask(dap: Dap, command: number[], size: number): Promise<Uint8Arra
   return new Uint8Array((await dap.read(kBuffer, Math.ceil(size / 4))).buffer).subarray(0, size);
 }
 
-/** Копия SPI-флеш. Прибор уже остановлен haltUnderReset. Во flash ничего не пишет, но содержимое RAM прибора теряется. */
-export async function copySpi(dap: Dap, progress: (share: number) => void): Promise<SpiCopy> {
+/** Остановить для копии SPI-флеш. Если прибор отвечает и не защищён, это не сток: хватает программного сброса, NRST не нужен. */
+export async function haltForCopy(dap: Dap) {
+  const open = await dap.connect().then(() => isProtected(dap)).then(v => !v, e => { if (!dap.isOpen) throw e; return false; });
+  if (open) await resetHalt(dap); else await haltUnderReset(dap);
+}
+
+/** Настроить SPI и разбудить микросхему. Возвращает функцию «команда и ответ» и степень двойки размера. */
+async function openSpi(dap: Dap) {
   const [cpu] = await dap.read(kCpuid, 1), [kind] = await dap.read(kChip, 1);
   if ((cpu >>> 4 & 0xFFF) !== 0xC23 || (kind & 0xFFF) !== 0x414) throw new Error('Это не процессор FNIRSI DSO Pro');
   await retry(() => dap.run(
@@ -94,7 +100,19 @@ export async function copySpi(dap: Dap, progress: (share: number) => void): Prom
   // Размер берётся отсюда. Ошибка в нём дала бы короткую копию без ключа, похожую на настоящую.
   if (String(await get([0x9F], 3)) !== String(name) || power < kLeastPower || power > 24) throw new Error('SPI-флеш прибора назвала неверный размер');
   if ((await get([0x05], 1))[0] & 1) throw new Error('SPI-флеш прибора занята записью. Повторите');
+  return { get, power };
+}
 
+/** Тот ли это прибор, с которого снята копия: ключ активации у каждого свой. Прибор уже остановлен haltUnderReset. */
+export async function sameDevice(dap: Dap, copy: Uint8Array): Promise<boolean> {
+  const { get } = await openSpi(dap);
+  const key = await get([3, kKeyAt >> 16, kKeyAt >> 8 & 255, kKeyAt & 255], kKeyEnd - kKeyAt);
+  return key.every((v, i) => v === copy[kKeyAt + i]);
+}
+
+/** Копия SPI-флеш. Прибор уже остановлен haltForCopy. Во flash ничего не пишет, но содержимое RAM прибора теряется. */
+export async function copySpi(dap: Dap, progress: (share: number) => void): Promise<SpiCopy> {
+  const { get, power } = await openSpi(dap);
   const data = new Uint8Array(1 << power);
   for (const pass of [0, 1]) for (let at = 0; at < data.length; at += kBlock) {
     progress((pass + at / data.length) / 2);
