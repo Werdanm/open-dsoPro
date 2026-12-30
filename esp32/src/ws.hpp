@@ -68,10 +68,11 @@ inline std::string_view header(std::string_view request, std::string_view name) 
 
 inline std::string_view hostOnly(std::string_view h) { return h.substr(0, h.find(':')); }
 
-/** Наше ли это имя: IP-адрес или что-то.local. Чужой сайт может направить своё имя на наш адрес, но не такое. */
+/** Наше ли это имя: IP-адрес, что-то.local или dsopro, так плату называют роутеры. Чужой сайт может направить на наш адрес своё имя, но не такое. */
 inline bool ourHost(std::string_view host) {
     host = hostOnly(host);
     if (host.empty()) return false;
+    if (same(host, "dsopro")) return true;
     if (host.size() > 6 && same(host.substr(host.size() - 6), ".local")) return true;
     for (const char c : host) if (!std::isdigit(uint8_t(c)) && c != '.') return false;
     return true;
@@ -79,13 +80,24 @@ inline bool ourHost(std::string_view host) {
 
 /**
  * Можно ли этой странице управлять прибором. Браузер сам пишет в Origin, откуда страница. Любой открытый сайт иначе мог бы стереть прибор.
- * file: пускать и страницу, открытую файлом с диска. Без Origin приходят программы, а не браузер.
+ * file: пускать и страницу, открытую файлом с диска. У неё Origin null, но такой же себе может сделать любой сайт, поэтому по умолчанию нельзя.
+ * Без Origin приходят программы, а не браузер.
  */
 inline bool allowed(std::string_view origin, std::string_view host, bool file) {
     if (!ourHost(host)) return false;
     if (origin.empty()) return true;
     if (same(origin, "null") || same(origin, "file://")) return file;
     return origin.substr(0, 7) == "http://" && same(hostOnly(origin.substr(7)), hostOnly(host));
+}
+
+/** Заголовок, прочитанный библиотекой сервера. bad: он есть, но прочитать не удалось, например слишком длинный. Это не то же, что его нет. */
+struct Field { std::string value; bool bad = false; };
+inline bool allowed(const Field& origin, const Field& host) { return !origin.bad && !host.bad && allowed(origin.value, host.value, false); }
+
+inline std::string_view trim(std::string_view s) {
+    while (!s.empty() && std::isspace(uint8_t(s.front()))) s.remove_prefix(1);
+    while (!s.empty() && std::isspace(uint8_t(s.back()))) s.remove_suffix(1);
+    return s;
 }
 
 /** Строка в кавычках для JSON. Имя сети может быть любым набором байт. */

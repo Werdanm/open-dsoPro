@@ -17,6 +17,7 @@ struct Target {
     std::map<uint32_t, uint32_t> memory;
     uint32_t csw = 0, tar = 0, rdbuff = 0, ctrl = 0, now = 0, hz = 0;
     int waits = 0, badParity = 0, clash = 0;                  // ответить WAIT, испортить чётность, оба держат провод
+    int cut = -1;                                             // через сколько обращений прибор замолчит
     bool alive = true, on = false, held = false;
     std::vector<uint32_t> writes;
     uint32_t flag = 0, chunks = 0;                            // прибор отдаёт куски: сразу после очистки флага готов следующий
@@ -59,6 +60,7 @@ struct Target {
             case Request:
                 head |= unsigned(b) << bit;
                 if (++bit < 8) break;
+                if (cut >= 0 && cut-- == 0) alive = false;
                 {
                     const unsigned r = head >> 1 & 15, p = (r ^ r >> 1 ^ r >> 2 ^ r >> 3) & 1;
                     if ((head >> 5 & 1) != p || head >> 6 != 2 || !alive) { state = Lost; was50 = false; return; }
@@ -221,6 +223,45 @@ void ownCommands() {
     CHECK(r.t.clash == 0);
 }
 
+// Обрыв на каждом обращении по очереди. Кусок либо отдан, либо остался в приборе, либо честно сказано, что неясно.
+void cutStream() {
+    const uint32_t flag = 0x20000100;
+    Bytes s{0x81}; add(s, flag); s.push_back(4); s.push_back(0);
+    int whole = 0, afterLast = 0;
+    for (int cut = 0; cut < 60; ++cut) {
+        Rig r;
+        r.start();
+        for (uint32_t i = 1; i <= 4; ++i) r.t.memory[flag + i * 4] = i;
+        r.t.flag = flag; r.t.chunks = 2; r.t.memory[flag] = 1;
+        r.t.cut = cut;
+        const Bytes a = r.send(s);
+        const bool unsure = a[2] != 1 && a[2] & 0x80;
+        CHECK(a.size() == 4u + a[1] * 16u);
+        const unsigned left = r.t.memory[flag] == 1 ? 2 : r.t.memory[flag] == 2 ? 1 : 0;   // сколько кусков прибор ещё держит
+        CHECK(a[1] + left == 2 || (unsure && a[1] + left == 1));
+        CHECK((a[3] == 2) == (a[1] == 2));                    // флаг 2 только тогда, когда последний кусок в ответе
+        if (a[3] == 2 && a[2] != 1) ++afterLast;
+        if (a[2] == 1) ++whole;
+    }
+    CHECK(afterLast > 0 && whole > 0);
+}
+
+void letters() {
+    Rig r;
+    r.start();
+    uint8_t d[] = {0x88, 1, 0, 2, 0, 0xFF, 3}, out[64];
+    for (size_t i = 0; i < 6; ++i) CHECK(!dap::letter(d, i).total);
+    dap::Letter l = dap::letter(d, 7);
+    CHECK(l.total == 6 && l.kind == 1 && l.size == 2);
+    CHECK(dap::answer(r.d, l, out) == 8 && Bytes(out, out + 8) == Bytes({0x88, 0, 0, 4, 0, 2, 0, 2}));
+    l.size = 1;                                               // команда обрывается: не читать дальше конверта
+    CHECK(dap::answer(r.d, l, out) == 5 && out[4] == 0xFF);
+    l.kind = 2; CHECK(dap::answer(r.d, l, out) == 4 && !out[1]);
+    l.kind = 8; CHECK(dap::answer(r.d, l, out) == 4 && out[1] == 1);
+    const uint8_t huge[] = {0x88, 1, 0xFF, 0xFF};
+    CHECK(dap::letter(huge, 4).bad);
+}
+
 void broken() {
     Rig r;
     r.t.alive = false;
@@ -255,11 +296,14 @@ void web() {
     CHECK(!ws::allowed("http://evil.com", "192.168.0.7", true) && !ws::allowed("http://evil.com", "evil.com", true));
     CHECK(!ws::allowed("https://192.168.0.7.evil.com", "192.168.0.7", true) && !ws::allowed("http://192.168.0.8", "192.168.0.7", true));
     CHECK(ws::allowed("null", "dsopro.local", true) && !ws::allowed("null", "dsopro.local", false) && ws::allowed("", "10.0.0.1:3240", false));
+    CHECK(ws::allowed("http://dsopro", "dsopro", false) && !ws::allowed("http://evil", "evil", true) && !ws::allowed("http://dsopro.evil.com", "dsopro.evil.com", true));
+    CHECK(ws::allowed({""}, {"dsopro.local"}) && !ws::allowed({"", true}, {"dsopro.local"}) && !ws::allowed({""}, {"", true}) && !ws::allowed({"null"}, {"dsopro.local"}));
+    CHECK(ws::trim("  a b \t") == "a b" && ws::trim("   ").empty() && ws::trim("").empty());
     CHECK(ws::quoted("a\"\\\n") == "\"a\\\"\\\\\\u000a\"");
 }
 
 int main() {
-    transfers(); matching(); ownCommands(); broken(); web();
+    transfers(); matching(); ownCommands(); cutStream(); letters(); broken(); web();
     std::printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

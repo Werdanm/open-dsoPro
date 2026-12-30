@@ -252,14 +252,14 @@ export async function start(signal: string | null = 'sine', port = 0, own = fals
       return Buffer.concat([Buffer.from([0x80, r.ack, r.data.length / 4 & 255, r.data.length / 4 >> 8]), r.data]);
     }
     const chunks: Buffer[] = [];
-    let ack = 1, last = 0;
+    let ack = 1, last = 0;                                   // last: флаг последнего забранного куска
     while (last !== 2 && 4 + (chunks.length + 1) * size <= 8192) {
       let f = await mem1([0x01, 0x2300_0002], [0x05, at], 0x0F);
       for (const from = performance.now(); f.ack === 1 && !f.data[0] && performance.now() - from < 100;) f = await mem1(0x0F);
       ack = f.ack;
       if (ack !== 1) break;
-      last = f.data[0];
-      if (!last) break;
+      const flag = f.data[0];
+      if (!flag) break;
       ack = (await mem1([0x01, 0x2300_0012])).ack;
       if (ack !== 1) break;
       const r = await readWords(at + 4, count);
@@ -268,6 +268,7 @@ export async function start(signal: string | null = 'sine', port = 0, own = fals
       ack = (await mem1([0x05, at], [0x0D, 0])).ack;
       if (ack !== 1) { ack |= 0x80; break; }
       chunks.push(r.data);
+      last = flag;
     }
     if (ack === 1) ack = (await mem1([0x01, 0x2300_0012])).ack;
     return Buffer.concat([Buffer.from([0x81, chunks.length, ack, last]), ...chunks]);
@@ -282,12 +283,15 @@ export async function start(signal: string | null = 'sine', port = 0, own = fals
   }
 
   const server = createServer(), sockets = new Set<import('node:stream').Duplex>();
-  server.on('upgrade', (req, s) => {
-    sockets.add(s);
+  server.on('upgrade', async (req, s) => {
+    s.on('error', () => {});
+    for (let i = 0; own && sockets.size && i < 20; i++) await new Promise(ok => setTimeout(ok, 50));   // своя прошивка ждёт, пока уйдёт прошлый
+    const why = own && sockets.size ? 4001 : own && req.headers.origin === 'null' ? 4003 : 0;
+    if (!why) sockets.add(s);
     s.on('close', () => sockets.delete(s));
     const key = createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
     s.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${key}\r\n\r\n`);
-    s.on('error', () => {});
+    if (why) { s.end(Buffer.from([0x88, 2, why >> 8, why & 255])); return; }
     let buf = Buffer.alloc(0), last = Promise.resolve();
     s.on('data', (d: Buffer) => {
       buf = Buffer.concat([buf, d]);

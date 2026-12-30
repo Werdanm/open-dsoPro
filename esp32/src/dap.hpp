@@ -19,7 +19,8 @@ constexpr uint32_t kChunkUs = 100'000;                       // и скольк�
 // Свои команды, номера для них отведены стандартом. Нужны, чтобы реже ходить по Wi-Fi: там каждый обмен стоит 5 мс.
 //   0x80 адрес(4) слов(2)          прочитать память. Ответ: 0x80, код, прочитано слов(2), слова
 //   0x81 адрес флага(4) слов(2)    забрать готовые куски, сколько влезет в ответ. Слово флага: 0 = не готов, 1 = готов, 2 = готов последний,
-//                                  за ним сам кусок; забрав кусок, пишем во флаг 0. Ответ: 0x81, кусков, код, последний флаг, куски подряд.
+//                                  за ним сам кусок; забрав кусок, пишем во флаг 0. Ответ: 0x81, кусков, код, флаг последнего забранного,
+//                                  куски подряд. Флаг 2 в ответе значит, что забрано всё, даже если код говорит о сбое после этого.
 //                                  К коду прибавлено kUnsure, если неясно, узнал ли прибор, что кусок забрали.
 constexpr uint8_t kReadMemory = 0x80, kStream = 0x81, kUnsure = 0x80;
 
@@ -308,8 +309,8 @@ private:
     size_t stream(uint32_t flag, unsigned count, uint8_t* out) {
         size_t at = 4;
         uint8_t ack = count && 4 + count * 4 <= kPacket ? kOk : kError, chunks = 0;
-        uint32_t v = 0;
-        while (ack == kOk && v != 2 && at + count * 4 <= kPacket && chunks < 255) {
+        uint32_t v = 0, last = 0;
+        while (ack == kOk && last != 2 && at + count * 4 <= kPacket && chunks < 255) {
             if ((ack = set(kCsw, kStay)) != kOk || (ack = set(kTar, flag)) != kOk || (ack = access(kDrwRead, nullptr)) != kOk) break;
             for (const uint32_t from = p_.micros(); (ack = access(kDrwRead, &v)) == kOk && !v && p_.micros() - from < kChunkUs;) p_.sleep(20);
             if (ack != kOk || !v) break;
@@ -319,12 +320,13 @@ private:
             if ((ack = set(kDrw, 0)) != kOk || (ack = access(kRdbuff, nullptr)) != kOk) { ack |= kUnsure; break; }
             at += count * 4;
             ++chunks;
+            last = v;
         }
         if (ack == kOk) ack = set(kCsw, kGrow);
         settle();
         out[1] = chunks;
         out[2] = ack;
-        out[3] = uint8_t(v);
+        out[3] = uint8_t(last);
         return at;
     }
 
@@ -335,5 +337,35 @@ private:
     unsigned idle_ = 0, turn_ = 1;
     uint32_t waits_ = 100, matches_ = 0, mask_ = 0;
 };
+
+// elaphureLink 1.0, так говорит OpenOCD. Команды идут в конверте: 0x88, вид, длина(2, старший байт первым), содержимое.
+// В ответе вместо вида 0 или ошибка.
+constexpr uint8_t kEnvelope = 0x88, kPlain = 1, kEnter = 2;     // обычная команда отладчика, начало работы
+struct Letter { size_t total = 0; uint8_t kind = 0; const uint8_t* data = nullptr; size_t size = 0; bool bad = false; };
+
+/** total = 0: пришёл не весь. */
+inline Letter letter(const uint8_t* d, size_t n) {
+    Letter l;
+    if (n < 4) return l;
+    l.size = size_t(d[2] << 8 | d[3]);
+    l.bad = l.size > kPacket;
+    if (l.bad || n < 4 + l.size) return l;
+    l.kind = d[1];
+    l.data = d + 4;
+    l.total = 4 + l.size;
+    return l;
+}
+template <class Probe>
+size_t answer(Probe& probe, const Letter& l, uint8_t* out) {
+    size_t n = 0;
+    uint8_t status = 0;
+    if (l.kind == kPlain) {
+        const size_t whole = commandLength(l.data, l.size);
+        if (whole == kUnknown || whole == kIncomplete) { out[4] = 0xFF; n = 1; }
+        else n = probe.execute(l.data, l.size, out + 4);
+    } else if (l.kind != kEnter) status = 1;                  // ускоренная запись flash и прочее: не умеем, OpenOCD обойдётся
+    out[0] = kEnvelope; out[1] = status; out[2] = uint8_t(n >> 8); out[3] = uint8_t(n);
+    return 4 + n;
+}
 
 }  // namespace dap

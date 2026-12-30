@@ -5,6 +5,7 @@
 #include <ESPmDNS.h>
 #include <Preferences.h>
 #include <WiFi.h>
+#include <atomic>
 #include <esp_http_server.h>
 
 #include "server.hpp"
@@ -16,11 +17,15 @@ extern const uint8_t setupStart[] asm("_binary_src_setup_html_start"), setupEnd[
 namespace {
 constexpr char kName[] = "dsopro", kOwnNet[] = "open-dsoPro", kOwnPassword[] = "dsopro123";   // пароль описан в документации
 constexpr uint32_t kGiveUpMs = 20'000, kOwnOffMs = 60'000;
+constexpr uint32_t kRetryMs = 12'000, kGuestMs = 300'000, kGuestRetryMs = 60'000;   // как часто искать свою сеть; гостю первые 5 минут не мешать
 Preferences store;
 DNSServer dns;
 bool own = false;
 uint32_t since = 0;                                          // с какого времени связь есть или её нет
 bool wasOnline = false;
+uint32_t tried = 0, alone = 0;                               // когда подключались в последний раз; когда в нашей сети последний раз не было гостей
+uint8_t tries = 0;                                           // сколько ещё раз попробовать только что заданную сеть, даже при госте
+std::atomic<bool> fromDisk = false;
 SemaphoreHandle_t lock;                                      // сеть меняют и главный цикл, и обработчики страниц
 struct Lock { Lock() { xSemaphoreTake(lock, portMAX_DELAY); } ~Lock() { xSemaphoreGive(lock); } };
 
@@ -34,6 +39,8 @@ const char* why() {
         case WIFI_REASON_NO_AP_FOUND: return "сеть не найдена";
         case WIFI_REASON_AUTH_EXPIRE: case WIFI_REASON_AUTH_FAIL: case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT: case WIFI_REASON_HANDSHAKE_TIMEOUT:
             return "скорее всего, не подошёл пароль";
+        case WIFI_REASON_NO_AP_FOUND_W_COMPATIBLE_SECURITY: case WIFI_REASON_NO_AP_FOUND_IN_AUTHMODE_THRESHOLD:
+            return "не подходит защита сети, проверьте, нужен ли ей пароль";
         default: return "роутер не принял подключение";
     }
 }
@@ -55,18 +62,33 @@ void ownNet(bool on) {
 void join() {
     const String name = ssid(), password = store.getString("password");
     WiFi.disconnect();
-    reason = 0;
+    tried = millis();
     if (name.length()) WiFi.begin(name.c_str(), password.length() ? password.c_str() : nullptr);
-    since = millis();
-    wasOnline = false;
 }
 
-std::string field(httpd_req_t* r, const char* name) {
+ws::Field field(httpd_req_t* r, const char* name) {
     char v[96];
-    return httpd_req_get_hdr_value_str(r, name, v, sizeof v) == ESP_OK ? v : "";
+    const esp_err_t e = httpd_req_get_hdr_value_str(r, name, v, sizeof v);
+    return e == ESP_OK ? ws::Field{v} : ws::Field{"", e != ESP_ERR_NOT_FOUND};
 }
-esp_err_t refuse(httpd_req_t* r) { return httpd_resp_send_err(r, HTTPD_403_FORBIDDEN, "Запрос не с этой страницы"); }
-bool ours(httpd_req_t* r) { return ws::allowed(field(r, "Origin"), field(r, "Host"), false); }
+esp_err_t fail(httpd_req_t* r, const char* status, const char* why) {
+    httpd_resp_set_status(r, status);
+    httpd_resp_set_type(r, "text/plain; charset=utf-8");
+    return httpd_resp_sendstr(r, why);
+}
+esp_err_t refuse(httpd_req_t* r) { return fail(r, "403 Forbidden", "Запрос не с этой страницы"); }
+bool ours(httpd_req_t* r) { return ws::allowed(field(r, "Origin"), field(r, "Host")); }
+/** Тело запроса целиком. false: ответ об ошибке уже отправлен или связь пропала. */
+bool body(httpd_req_t* r, char* d, size_t most, size_t& n) {
+    n = 0;
+    if (r->content_len > most) { fail(r, "400 Bad Request", "Слишком длинное имя или пароль"); return false; }
+    while (n < r->content_len) {
+        const int k = httpd_req_recv(r, d + n, r->content_len - n);
+        if (k <= 0) return false;
+        n += size_t(k);
+    }
+    return true;
+}
 esp_err_t json(httpd_req_t* r, const std::string& s) {
     httpd_resp_set_type(r, "application/json");
     httpd_resp_set_hdr(r, "Cache-Control", "no-store");
@@ -88,14 +110,17 @@ esp_err_t getWifi(httpd_req_t* r) {
     Lock l;
     const bool online = WiFi.status() == WL_CONNECTED;
     return json(r, "{\"ssid\":" + ws::quoted(ssid().c_str()) + ",\"connected\":" + (online ? "true" : "false") +
-                   ",\"ip\":" + ws::quoted(online ? WiFi.localIP().toString().c_str() : "") + ",\"why\":" + ws::quoted(online ? "" : why()) + "}");
+                   ",\"ip\":" + ws::quoted(online ? WiFi.localIP().toString().c_str() : "") + ",\"why\":" + ws::quoted(online ? "" : why()) +
+                   ",\"file\":" + (fromDisk ? "true" : "false") + "}");
 }
-esp_err_t getScan(httpd_req_t* r) {
+esp_err_t postScan(httpd_req_t* r) {                         // POST: с ним браузер всегда сообщает, с какого сайта запрос
     if (!ours(r)) return refuse(r);
-    if (dapBusy()) return json(r, "[]");                      // поиск сетей на секунды прервал бы связь с прибором
+    if (dapBusy()) return fail(r, "409 Conflict", "Прибором сейчас управляют, поиск сетей прервал бы связь");
     Lock l;
-    std::string s = "[";
+    if (WiFi.status() != WL_CONNECTED) { WiFi.disconnect(); delay(100); tried = millis(); }   // во время подключения поиск не работает
     const int n = WiFi.scanNetworks();
+    if (n < 0) return fail(r, "503 Service Unavailable", "Поиск сетей не удался");
+    std::string s = "[";
     for (int i = 0; i < n; ++i) if (WiFi.SSID(i).length()) s += (s.size() > 1 ? "," : "") + ws::quoted(WiFi.SSID(i).c_str());
     WiFi.scanDelete();
     return json(r, s + "]");
@@ -104,24 +129,34 @@ esp_err_t postWifi(httpd_req_t* r) {
     if (!ours(r)) return refuse(r);
     char d[128];
     size_t n = 0;
-    if (r->content_len >= sizeof d) return httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "Слишком длинное имя или пароль");
-    while (n < r->content_len) {
-        const int k = httpd_req_recv(r, d + n, r->content_len - n);
-        if (k <= 0) return ESP_FAIL;
-        n += size_t(k);
-    }
+    if (!body(r, d, sizeof d, n)) return ESP_FAIL;
     const std::string_view all(d, n);
     const size_t line = all.find('\n');
-    if (line == std::string_view::npos || !line || line > 32) return httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "Не задано имя сети");
-    const std::string name(all.substr(0, line)), password(all.substr(line + 1));
-    if (password.size() > 63 || (!password.empty() && password.size() < 8)) return httpd_resp_send_err(r, HTTPD_400_BAD_REQUEST, "В пароле Wi-Fi от 8 до 63 знаков");
+    const std::string name(ws::trim(all.substr(0, line)));
+    if (line == std::string_view::npos || name.empty() || name.size() > 32) return fail(r, "400 Bad Request", "Не задано имя сети");
+    const std::string password(all.substr(line + 1));
+    if (password.size() > 63 || (!password.empty() && password.size() < 8)) return fail(r, "400 Bad Request", "В пароле Wi-Fi от 8 до 63 знаков");
     httpd_resp_sendstr(r, "ok");
     delay(300);                                               // ответу надо уйти до смены сети
     Lock l;
     store.putString("ssid", name.c_str());
     store.putString("password", password.c_str());
+    reason = 0;
+    tries = 2;
+    since = millis();
+    wasOnline = false;
     join();
     return ESP_OK;
+}
+esp_err_t postFile(httpd_req_t* r) {
+    if (!ours(r)) return refuse(r);
+    char d[4];
+    size_t n = 0;
+    if (!body(r, d, sizeof d, n)) return ESP_FAIL;
+    fromDisk = n == 1 && d[0] == '1';
+    Lock l;
+    store.putBool("file", fromDisk);
+    return httpd_resp_sendstr(r, "ok");
 }
 esp_err_t lost(httpd_req_t* r, httpd_err_code_t) {            // сюда попадает и проверка интернета, которую делает телефон
     httpd_resp_set_status(r, "302 Found");
@@ -130,15 +165,19 @@ esp_err_t lost(httpd_req_t* r, httpd_err_code_t) {            // сюда поп
 }
 }  // namespace
 
+bool fileAllowed() { return fromDisk; }
+
 void setup() {
     Serial.begin(115200);
     Serial.setTxTimeoutMs(0);                                 // без компьютера на USB вывод просто теряется, ждать его нельзя
     lock = xSemaphoreCreateMutex();
     store.begin("wifi");
+    fromDisk = store.getBool("file", false);
     WiFi.onEvent([](arduino_event_id_t, arduino_event_info_t e) {
         const uint8_t code = e.wifi_sta_disconnected.reason;
-        if (code != WIFI_REASON_ASSOC_LEAVE) reason = code;   // это мы отключились сами
+        if (code != WIFI_REASON_ASSOC_LEAVE && code != WIFI_REASON_STA_LEAVING) reason = code;   // это мы отключились сами
     }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+    WiFi.setAutoReconnect(false);                             // повторяем сами: библиотека искала бы сеть без остановки и мешала гостю
     WiFi.persistent(false);                                   // пароль храним сами, один раз
     WiFi.setHostname(kName);
     WiFi.mode(WIFI_STA);
@@ -158,7 +197,8 @@ void setup() {
     on("/wifi", HTTP_GET, getSetup);
     on("/api/wifi", HTTP_GET, getWifi);
     on("/api/wifi", HTTP_POST, postWifi);
-    on("/api/scan", HTTP_GET, getScan);
+    on("/api/scan", HTTP_POST, postScan);
+    on("/api/file", HTTP_POST, postFile);
     httpd_register_err_handler(h, HTTPD_404_NOT_FOUND, lost);
     startDapServer();
 }
@@ -168,13 +208,23 @@ void loop() {
         Lock l;
         if (own) dns.processNextRequest();
         const bool online = WiFi.status() == WL_CONNECTED;
-        if (online != wasOnline) { wasOnline = online; since = millis(); Serial.printf("сеть: %s\n", online ? WiFi.localIP().toString().c_str() : "нет связи"); }
-        const uint32_t ms = millis() - since;
+        const uint32_t now = millis();
+        if (online != wasOnline) {
+            wasOnline = online;
+            since = now;
+            tried = now - kRetryMs;                           // пропала: искать сразу
+            Serial.printf("сеть: %s\n", online ? WiFi.localIP().toString().c_str() : "нет связи");
+        }
         const bool guests = own && WiFi.softAPgetStationNum();
-        if (online) { if (own && ms > kOwnOffMs && !guests) ownNet(false); }
-        else if (ssid().length() && ms > kGiveUpMs) {
-            ownNet(true);
-            if (!guests) join(); else since = millis();       // поиск своей сети сбивает канал, гостю он порвал бы связь
+        if (!guests) alone = now;
+        if (online && now - since > 5000) tries = 0;          // не сразу: прежняя сеть отключается с задержкой
+        if (online) { if (own && now - since > kOwnOffMs && !guests) ownNet(false); }
+        else if (!ssid().length()) ownNet(true);
+        else {
+            if (now - since > kGiveUpMs) ownNet(true);
+            // Поиск своей сети сбивает канал и рвёт гостю связь. Но совсем не искать нельзя: телефон, запомнивший open-dsoPro, не пустил бы нас домой.
+            const bool wait = guests && !tries && now - alone < kGuestMs;
+            if (!wait && now - tried >= (guests && !tries ? kGuestRetryMs : kRetryMs)) { if (tries) --tries; join(); }
         }
     }
     if (Serial.available()) {                                 // любая клавиша в мониторе порта: рассказать, что происходит

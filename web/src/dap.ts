@@ -14,6 +14,10 @@ const kMostWords = 250;                                      // у DAP счёт�
 const kReadMemory = 0x80, kStream = 0x81, kUnsure = 0x80;      // команды своей прошивки ESP32, описаны в esp32/src/dap.hpp
 const kOwnWords = 2000;                                      // её ответ не длиннее 8 КБ
 const kRam = 0x2000_0000;
+const kRefused: Record<number, string> = {                   // коды отказа нашей прошивки ESP32, esp32/src/server.cpp
+  4001: 'Прибором уже управляет другая программа или вкладка. Закройте её и подключитесь снова',
+  4003: 'Плата не пускает страницу, открытую файлом с диска. Откройте страницу с самой платы, http://dsopro.local, или разрешите это в её настройках, http://dsopro.local/wifi',
+};
 const kNoTarget = 7;                                         // на проводах SWD тишина
 
 const u32 = (v: number) => [v & 255, v >>> 8 & 255, v >>> 16 & 255, v >>> 24];
@@ -35,8 +39,10 @@ export class Dap {
   private readonly waiting: { ok: (r: Uint8Array) => void; fail: (e: Error) => void }[] = [];   // ответы приходят по порядку
   private last: Promise<unknown> = Promise.resolve();        // операции идут строго по одной
 
+  private torn = false;                                      // данные пришли целиком, но связь после них надо восстановить
   private lost = false;                                      // последний обмен не удался и связь ещё не восстановлена
 
+  private gone = 'Соединение с ESP32 оборвалось';
   private own = false;                                       // на ESP32 наша прошивка: ходить по Wi-Fi можно реже
 
   private constructor(ws: WebSocket) { this.ws = ws; }
@@ -51,10 +57,11 @@ export class Dap {
       }, 5000);
       ws.onopen = () => { clearTimeout(timer); ok(dap); };
       ws.onmessage = e => dap.waiting.shift()?.ok(new Uint8Array(e.data as ArrayBuffer));
-      ws.onclose = () => {
+      ws.onclose = e => {
         clearTimeout(timer);
+        dap.gone = kRefused[e.code] ?? dap.gone;
         fail(new Error('Нет соединения с ESP32: неверный адрес или браузер запретил доступ к локальной сети'));
-        for (const w of dap.waiting.splice(0)) w.fail(new Error('Соединение с ESP32 оборвалось'));
+        for (const w of dap.waiting.splice(0)) w.fail(new Error(dap.gone));
         dap.onclose?.();
       };
     });
@@ -68,8 +75,9 @@ export class Dap {
     return this.exclusive(async () => {
       if (this.lost) await this.attach();
       this.lost = true;
+      this.torn = false;
       const result = await work();
-      this.lost = false;
+      this.lost = this.torn;
       return result;
     });
   }
@@ -81,7 +89,7 @@ export class Dap {
   }
 
   private async send(...bytes: number[]): Promise<Uint8Array> {
-    if (!this.isOpen) throw new Error('Соединение с ESP32 закрыто');
+    if (!this.isOpen) throw new Error(this.gone);
     let timer;
     try {
       const reply = await new Promise<Uint8Array>((ok, fail) => {
@@ -193,8 +201,11 @@ export class Dap {
       const r = await next, [, chunks, ack, last] = r, view = new DataView(r.buffer, r.byteOffset + 4);
       for (let k = 0; k < chunks; k++) out.push(Uint32Array.from({ length: count }, (_, i) => view.getUint32((k * count + i) * 4, true)));
       if (chunks) { moved = Date.now(); errors = 0; }
+      if (chunks && last === 2 && !(ack & kUnsure)) {         // забрано всё, даже если потом был сбой
+        this.torn = ack !== 1;
+        return out;
+      }
       if (ack === 1) {
-        if (chunks && last === 2) return out;
         if (Date.now() - moved > 15_000) throw new Error('Прибор не ответил');
       } else {
         if (ack & kUnsure || ++errors > 20) throw new TransferError(ack & ~kUnsure, 0);

@@ -292,6 +292,26 @@ test('снимок переживает сбои SWD', () => session(async (scop
   assert.equal(once, false);
 }));
 
+if (own) test('второй программе плата называет причину отказа', () => session(async (scope, _dap, fake) => {
+  const second = await Dap.open('127.0.0.1', fake.port);
+  await assert.rejects(second.connect(), /уже управляет другая/);
+  assert.ok(await scope.ticks(), 'первой это не мешает');
+}));
+
+if (own) test('сбой после последнего куска ничего не портит', () => session(async (scope, _dap, fake) => {
+  let after = false, once = true;                             // кусок забран, не прошло только возвращение режима
+  const started = performance.now();
+  fake.fail = d => {
+    const taken = d[2] === 2 && d[3] === 0x05 && d[8] === 0x0D;
+    if (after && once && d[2] === 1 && d[3] === 0x01) { once = false; return -1; }
+    after = taken;
+    return 0;
+  };
+  assert.ok((await scope.info()).size > 5);
+  assert.equal(once, false);
+  assert.ok(await scope.ticks() && performance.now() - started < 5000);
+}));
+
 test('прибор не отвечает', async () => {
   const fake = await start('sine', 0, own);
   try {

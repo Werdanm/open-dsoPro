@@ -7,37 +7,57 @@
   label { display: block; margin: 12px 0; }
   select, input, button { box-sizing: border-box; width: 100%; min-height: 44px; padding: 8px 12px; font: inherit; border: 1px solid #8894b4; border-radius: 8px; }
   button { background: #f9b429; color: #111827; border: 0; font-weight: 600; }
+  h2 { margin-top: 32px; font-size: 18px; }
+  .check { display: flex; gap: 12px; align-items: center; }
+  .check input { width: 24px; min-height: 24px; flex: none; }
 </style>
 <h1>Wi-Fi для осциллографа</h1>
 <p id="now">Смотрю, к какой сети подключена плата…</p>
 <form id="form">
-  <label>Сеть, только 2,4 ГГц<input id="ssid" list="nets" maxlength="32" required autocomplete="off"><datalist id="nets"></datalist></label>
+  <label>Сеть, только 2,4 ГГц<input id="ssid" list="nets" maxlength="40" required autocomplete="off"><datalist id="nets"></datalist></label>
+  <p id="scan">Ищу сети…</p>
   <label>Пароль<input id="password" type="password" maxlength="63" autocomplete="off"></label>
   <button>Подключить</button>
 </form>
 <p id="status" role="status"></p>
+<h2>Страница с диска</h2>
+<label class="check"><input id="file" type="checkbox" disabled>Пускать к прибору страницу, открытую файлом с диска</label>
+<p>Риск: пока включено, любой сайт, открытый в браузере, может управлять прибором и стереть его прошивку. Странице с самой платы это не нужно.</p>
+<p id="fileStatus" role="status"></p>
 <p><a href="/">Страница осциллографа</a></p>
 <script>
 const $ = id => document.getElementById(id), sleep = ms => new Promise(ok => setTimeout(ok, ms));
-const state = async () => (await fetch('/api/wifi')).json();
+const state = async () => (await fetch('/api/wifi', { signal: AbortSignal.timeout(2000) })).json();
 const show = s => { $('now').textContent = s.connected ? `Плата в сети «${s.ssid}», адрес ${s.ip}` : s.ssid ? `Сеть «${s.ssid}» задана, но плата к ней не подключена` : 'Сеть ещё не задана'; };
 (async () => {
-  try { show(await state()); } catch { $('now').textContent = 'Плата не отвечает'; }
-  try { for (const n of await (await fetch('/api/scan')).json()) $('nets').append(new Option(n)); } catch { /* имя можно вписать самому */ }
+  try {
+    const s = await state();
+    show(s);
+    $('file').checked = s.file;
+    $('file').disabled = false;
+  } catch { $('now').textContent = 'Плата не отвечает'; }
+  try {
+    const r = await fetch('/api/scan', { method: 'POST', signal: AbortSignal.timeout(20000) });
+    if (!r.ok) throw new Error(await r.text());
+    const nets = [...new Set(await r.json())];
+    for (const n of nets) $('nets').append(new Option(n));
+    $('scan').textContent = nets.length ? 'Начните вписывать имя, плата подскажет найденные сети' : 'Сетей не нашлось, впишите имя сами';
+  } catch (e) { $('scan').textContent = `${e.name === 'Error' ? e.message : 'Список сетей не пришёл'}. Впишите имя сами`; }
 })();
 $('form').onsubmit = async e => {
   e.preventDefault();
   const button = document.querySelector('button'), say = t => { $('status').textContent = t; };
   button.disabled = true;
   const name = $('ssid').value.trim();                       // пробел в конце дописывает клавиатура телефона
-  let why = '';
+  let why = '', silent = true;
   try {
     const r = await fetch('/api/wifi', { method: 'POST', body: name + '\n' + $('password').value });
     if (!r.ok) throw new Error(await r.text());
     say('Подключаюсь…');
-    for (let i = 0; i < 25; i++) {
+    for (const end = Date.now() + 40000; Date.now() < end;) {
       await sleep(1000);
       const s = await state().catch(() => null);              // плата меняет канал, связь может пропасть
+      silent = !s;
       if (s?.connected && s.ssid === name) {
         show(s);
         say(`Готово. Вернитесь в свою сеть и откройте http://dsopro.local или http://${s.ip}`);
@@ -45,8 +65,18 @@ $('form').onsubmit = async e => {
       }
       why = s?.why || why;
     }
-    say(`Не получилось${why && ': ' + why}. Проверьте имя и пароль. Если телефон отключился от сети open-dsoPro, подключите его снова`);
+    if (silent) say('Плата ушла из этой сети, возможно, уже в вашу. Вернитесь в свою сеть и откройте http://dsopro.local. Если не открылось, подключитесь к open-dsoPro снова');
+    else say(`Не получилось${why && ': ' + why}. Проверьте имя и пароль. Если телефон отключился от сети open-dsoPro, подключите его снова`);
   } catch (e) { say(e.message); } finally { button.disabled = false; }
+};
+$('file').onchange = async () => {
+  const box = $('file'), want = box.checked;
+  box.disabled = true;
+  try {
+    const r = await fetch('/api/file', { method: 'POST', body: want ? '1' : '0', signal: AbortSignal.timeout(5000) });
+    if (!r.ok) throw new Error(await r.text());
+    $('fileStatus').textContent = want ? 'Включено. Выключите, когда страница с диска станет не нужна' : 'Выключено';
+  } catch (e) { box.checked = !want; $('fileStatus').textContent = 'Не сохранилось: ' + e.message; } finally { box.disabled = false; }
 };
 </script>
 </html>

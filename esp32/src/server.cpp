@@ -14,7 +14,7 @@
 namespace {
 constexpr uint16_t kPort = 3240;
 constexpr uint8_t kLink[4] = {0x8A, 0x65, 0x6C, 0x70};       // приветствие elaphureLink
-constexpr uint8_t kEnvelope = 0x88, kCommand = 1, kEnter = 2;   // elaphureLink 1.0: обычная команда отладчика, начало работы
+constexpr uint16_t kBusy = 4001, kFromDisk = 4003;           // почему отказали, страница переводит их в слова: dap.ts
 SwdPins pins;
 dap::Dap<SwdPins> probe(pins);
 uint8_t in[dap::kPacket + 2048], out[dap::kPacket + 16];
@@ -39,6 +39,43 @@ bool more(int s) {
 }
 void drop(size_t n) { have -= n; memmove(in, in + n, have); }
 
+/** Сколько ждать следующих байтов, 0 = без срока. */
+void patience(int s, int seconds) {
+    const timeval t{seconds, 0};
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &t, sizeof t);
+}
+void refuse(int s) {
+    static const char no[] = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    sendAll(s, reinterpret_cast<const uint8_t*>(no), sizeof no - 1);
+}
+/** Согласиться на WebSocket. */
+bool greet(int s, std::string_view key) {
+    const std::string text = std::string(key) + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+    uint8_t hash[20], code[40];
+    size_t size = 0;
+    mbedtls_md(mbedtls_md_info_from_type(MBEDTLS_MD_SHA1), reinterpret_cast<const uint8_t*>(text.data()), text.size(), hash);
+    mbedtls_base64_encode(code, sizeof code, &size, hash, sizeof hash);
+    const std::string hello = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " +
+                              std::string(reinterpret_cast<char*>(code), size) + "\r\n\r\n";
+    return sendAll(s, reinterpret_cast<const uint8_t*>(hello.data()), hello.size());
+}
+/** Согласиться и сразу закрыть с причиной: ответ с ошибкой браузер странице не показывает. */
+void dismiss(int s, std::string_view key, uint16_t why) {
+    const uint8_t bye[] = {0x88, 2, uint8_t(why >> 8), uint8_t(why)};
+    if (!greet(s, key) || !sendAll(s, bye, sizeof bye)) return;
+    shutdown(s, SHUT_WR);
+    patience(s, 1);
+    uint8_t rest[64];
+    for (int i = 0; i < 8 && recv(s, rest, sizeof rest, 0) > 0; ++i) {}   // иначе непрочитанное оборвало бы связь раньше, чем дойдёт причина
+}
+/** Ключ WebSocket, если этой странице можно. Пустой: ответ уже отправлен. */
+std::string_view admit(int s, std::string_view request) {
+    const std::string_view key = ws::header(request, "Sec-WebSocket-Key"), origin = ws::header(request, "Origin"), host = ws::header(request, "Host");
+    if (key.empty() || key.size() > 64 || !ws::allowed(origin, host, true)) { refuse(s); return {}; }
+    if (!ws::allowed(origin, host, fileAllowed())) { dismiss(s, key, kFromDisk); return {}; }
+    return key;
+}
+
 void browser(int s) {
     std::string_view request;
     for (;;) {
@@ -47,21 +84,10 @@ void browser(int s) {
         if (end != std::string_view::npos) { request = request.substr(0, end + 4); break; }
         if (have > 4000 || !more(s)) return;
     }
-    const std::string_view key = ws::header(request, "Sec-WebSocket-Key");
-    if (key.empty() || key.size() > 64 || !ws::allowed(ws::header(request, "Origin"), ws::header(request, "Host"), true)) {
-        static const char no[] = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-        sendAll(s, reinterpret_cast<const uint8_t*>(no), sizeof no - 1);
-        return;
-    }
-    const std::string text = std::string(key) + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-    uint8_t hash[20], code[40];
-    size_t size = 0;
-    mbedtls_md(mbedtls_md_info_from_type(MBEDTLS_MD_SHA1), reinterpret_cast<const uint8_t*>(text.data()), text.size(), hash);
-    mbedtls_base64_encode(code, sizeof code, &size, hash, sizeof hash);
-    const std::string hello = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " +
-                              std::string(reinterpret_cast<char*>(code), size) + "\r\n\r\n";
+    const std::string_view key = admit(s, request);
+    if (key.empty() || !greet(s, key)) return;
     drop(request.size());
-    if (!sendAll(s, reinterpret_cast<const uint8_t*>(hello.data()), hello.size())) return;
+    patience(s, 0);
     for (;;) {
         const ws::Frame f = ws::frame(in, have, dap::kPacket);
         if (f.bad) return;
@@ -93,23 +119,16 @@ void openocd(int s) {
     memcpy(hello, kLink, 4);
     hello[9] = 1;                                             // версия 1.0.0, более старые OpenOCD не принимает
     drop(12);
+    patience(s, 0);
     if (!sendAll(s, hello, sizeof hello)) return;
     for (;;) {
-        // С версии 1.0 команды идут в конверте: 0x88, вид, длина(2, старший байт первым), содержимое. В ответе вместо вида 0 или ошибка.
-        if (have && in[0] == kEnvelope) {
-            const size_t size = have < 4 ? 0 : size_t(in[2] << 8 | in[3]);
-            if (size > dap::kPacket) return;
-            if (have < 4 || have < 4 + size) { if (!more(s)) return; continue; }
-            size_t k = 0;
-            uint8_t status = 0;
-            if (in[1] == kCommand) {
-                const size_t whole = dap::commandLength(in + 4, size);
-                if (whole == dap::kUnknown || whole == dap::kIncomplete) { out[4] = 0xFF; k = 1; }
-                else k = probe.execute(in + 4, size, out + 4);
-            } else if (in[1] != kEnter) status = 1;           // ускоренная запись flash и прочее: не умеем, OpenOCD обойдётся
-            drop(4 + size);
-            out[0] = kEnvelope; out[1] = status; out[2] = uint8_t(k >> 8); out[3] = uint8_t(k);
-            if (!sendAll(s, out, 4 + k)) return;
+        if (have && in[0] == dap::kEnvelope) {
+            const dap::Letter l = dap::letter(in, have);
+            if (l.bad) return;
+            if (!l.total) { if (!more(s)) return; continue; }
+            const size_t k = dap::answer(probe, l, out);
+            drop(l.total);
+            if (!sendAll(s, out, k)) return;
             continue;
         }
         const size_t n = dap::commandLength(in, have);
@@ -129,6 +148,7 @@ void openocd(int s) {
 void serve(void* arg) {
     const int s = int(intptr_t(arg));
     have = 0;
+    patience(s, 3);                                           // молчащий гость не должен держать прибор
     while (have < 4 && more(s)) {}
     if (have >= 4) {
         if (!memcmp(in, kLink, 4)) openocd(s);
@@ -140,6 +160,24 @@ void serve(void* arg) {
     close(s);
     taken = false;
     vTaskDelete(nullptr);
+}
+
+/** Прибор занят: сказать об этом странице. Буфер свой, общий сейчас у того, кто управляет. */
+void turnAway(int s) {
+    static char d[2048];
+    size_t n = 0;
+    patience(s, 1);
+    while (n < sizeof d) {
+        const int k = recv(s, d + n, sizeof d - n, 0);
+        if (k <= 0) return;
+        n += size_t(k);
+        const std::string_view request(d, n);
+        if (n >= 4 && request.substr(0, 4) != "GET ") return;
+        if (request.find("\r\n\r\n") == std::string_view::npos) continue;
+        const std::string_view key = admit(s, request);
+        if (!key.empty()) dismiss(s, key, kBusy);
+        return;
+    }
 }
 
 void listenTask(void*) {
@@ -157,20 +195,20 @@ void listenTask(void*) {
         if (c < 0) { delay(100); continue; }
         // Прибор один, поэтому и программа одна. Пропавшую без прощания (телефон уснул) узнаём за 8 секунд.
         const int idle = 5, step = 1, tries = 3;
-        const timeval patience{8, 0};
+        const timeval slow{8, 0};
         setsockopt(c, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
         setsockopt(c, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof on);
         setsockopt(c, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof idle);
         setsockopt(c, IPPROTO_TCP, TCP_KEEPINTVL, &step, sizeof step);
         setsockopt(c, IPPROTO_TCP, TCP_KEEPCNT, &tries, sizeof tries);
-        setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, &patience, sizeof patience);
+        setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, &slow, sizeof slow);
         for (int i = 0; taken && i < 20; ++i) delay(50);      // страницу перезагрузили: прошлое соединение вот-вот закроется
-        if (taken) { close(c); continue; }
+        if (taken) { turnAway(c); close(c); continue; }
         taken = true;
         if (xTaskCreate(serve, "dap", 8192, reinterpret_cast<void*>(intptr_t(c)), 5, nullptr) != pdPASS) { close(c); taken = false; }
     }
 }
 }  // namespace
 
-void startDapServer() { xTaskCreate(listenTask, "dap-listen", 4096, nullptr, 5, nullptr); }
+void startDapServer() { xTaskCreate(listenTask, "dap-listen", 6144, nullptr, 5, nullptr); }
 bool dapBusy() { return taken; }

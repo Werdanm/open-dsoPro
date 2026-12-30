@@ -36,6 +36,7 @@ see [how to search them](docs/development.md#reading-the-code).
 | `src/tests/main.cpp` | all tests; list them in `main()` at the end of the file, otherwise they don't run |
 | `tools` | device control, board emulator, checks, signal generator: [details](docs/development.md#tools) |
 | `web` | page for a browser: device screen and buttons through the ESP32 (DAP), TypeScript; [details](docs/development.md#tools) |
+| `esp32` | separate PlatformIO project: ESP32-C3 firmware, SWD debugger over Wi-Fi, serves the `web` page; [details](docs/ru/esp32.md) |
 | `docs` | `development.md` working on the code, `hardware-limits.md` hardware limits, `raw-format.md` record format; `ru/` user documentation in Russian: device behavior, flashing, PC tools |
 | `local/` | stock firmware analysis, flash dumps, `dap.md`; not in git, so only in the main checkout |
 
