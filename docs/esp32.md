@@ -38,7 +38,7 @@ The board keeps one scope firmware for the “Firmware” and “Stock” sectio
 - Before erasing anything in the scope, the page downloads the whole firmware and checks it. Losing Wi-Fi during the download is harmless.
 - Address: `http://dsopro.local/firmware.bin`, GET returns the firmware, POST replaces it. The built-in one is sent compressed, so save it with `curl --compressed`. Other sites are refused by the same rule as for controlling the scope.
 
-Verified on an ESP32-C3 on 31.12.2026: reading, replacing, an interrupted replacement, the refusal of other sites, and updating the board itself with the Wi-Fi settings kept. Updating the scope from this copy has been verified only with the simulator, switching the power off during a replacement has not been verified.
+Verified on an ESP32-C3 on 31.12.2026: reading, replacing, an interrupted replacement, the refusal of other sites, and updating the board itself with the Wi-Fi settings kept. The firmware from the ESP32 was installed on the scope over stock the same day. Switching the power off during a replacement has not been verified.
 
 ## Setting up Wi-Fi
 

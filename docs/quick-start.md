@@ -9,7 +9,7 @@ everything is done in a browser. Details and other ways: [Flashing the scope](fl
 
 - **You can return to the stock firmware if you have a copy of it.** The page takes a copy before installing and checks the file; on our scope stock
   has already been restored from a copy. **We recommend flashing only if the copy has been taken and checked.**
-- **Installing over stock this way has been tested on one scope,** on 30.12.2026. With another version of the stock firmware things may go differently.
+- **Installing over stock this way has been tested on one scope,** on 30.12.2026 and again, with version 0.4, on 31.12.2026. With another version of the stock firmware things may go differently.
   If the page doesn't manage, there is [a way through `scope.py`](flashing.md#before-the-first-flashing), it is harder.
 - **You don't have to open the scope, but it is better to be safe:** open the case, compare the board with [a photo of ours](board.jpg) and read the full
   marking of the processor, it must be `GD32F103RCT6`. If the board or the processor is different, don't flash.

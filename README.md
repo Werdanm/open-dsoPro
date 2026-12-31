@@ -202,6 +202,7 @@ Version 0.4, running on a real scope since 24.12.2026.
 - **Frequency** on the tested signals from 100 Hz to 8 MHz is right within 0.1%. Above roughly 6–8 MHz, depending on the sample rate, the scope itself marks it with a question mark.
 - **Installing over stock from a browser** worked on the scope on 30.12.2026.
 - **Returning to stock from the page**, from a copy taken from the same scope, worked there on 30.12.2026 too.
+- **The whole path on version 0.4** was completed on the same scope on 31.12.2026: flashing the ESP32-C3 from scratch, returning to stock, the copies and installing open-dsoPro again.
 - **Not verified:** voltage accuracy against a multimeter.
 
 [Test results](docs/developer-guide.md#soakpy-results)

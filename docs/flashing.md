@@ -41,7 +41,7 @@ Steps 1, 3 and 4 have been verified on a scope with read protection, through an 
 The same without Python: the “Stock” section, “Install over stock”. You need an [ESP32](#esp32-instead-of-st-link) and the SWDIO, SWCLK and GND wires.
 The page takes the open-dsoPro firmware from the ESP32. If the board has other firmware (wireless-esp8266-dap), first choose `dsopro-firmware.bin` in the “Firmware” section.
 If the scope answers over SWD, the page halts it with a software reset. NRST is needed only if stock has turned SWD off, the page will say so.
-**Verified on the scope on 30.12.2026:** stock with read protection, an ESP32-C3 with [its own firmware](esp32.md), NRST did not reach the processor. This is one scope
+**Verified on the scope on 30.12.2026:** stock with read protection, an ESP32-C3 with [its own firmware](esp32.md), NRST did not reach the processor. Repeated on 31.12.2026 with version 0.4, the firmware taken from the ESP32. This is one scope
 and one version of stock. Connecting through NRST and repeating after an interruption from the page have been verified only in the simulator.
 
 1. **Copy of the internal flash** and a check of the saved file. We recommend going on only if both succeeded. The scope may look
@@ -87,7 +87,8 @@ If the connection breaks, add `--speed 400`.
 
 ## Stock activation key
 
-Worked out from the machine code of stock and verified by running this code in the emulator. Not verified on the scope.
+Worked out from the machine code of stock and verified by running this code in the emulator. The scope showed another state on 31.12.2026:
+after the return stock started with `NOT FINAL!!!` in the top left corner, and it was activated by switching on with the left button held down. How this relates to the key has not been worked out.
 
 **What it is.** Stock works only on the chip it was activated on. At every power-on it reads:
 
@@ -121,12 +122,14 @@ When copying the SPI flash, `scope.py` warns if the place of the key is empty. I
 
 ## Returning to stock
 
-**From the page** (the “Stock” section, “Return to stock”). Verified on one scope on 30.12.2026. You need copies from the same scope.
+**From the page** (the “Stock” section, “Return to stock”). Verified on one scope on 30.12.2026 and 31.12.2026, including restoring the SPI flash: the old stock recordings opened. You need copies from the same scope.
 
 1. **SPI flash.** The page rewrites only the differing sectors where open-dsoPro writes: files, settings (0x136000) and calibration
    (0x13B000). The key isn't touched; the page rejects a copy with a different key. Our files disappear this way only if the copy was taken before installing.
 2. **The firmware** from the copy of the internal flash, 256 KB. The beginning is written last: an interrupted write can be repeated without NRST. Read protection
    isn't set back.
+3. **Activation.** If stock starts but shows `NOT FINAL!!!` in the top left corner, switch the scope off and on again with the left button held down.
+   This is what happened and what was done on the scope on 31.12.2026.
 
 **Through `scope.py`:**
 
