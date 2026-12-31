@@ -1453,6 +1453,10 @@ void App::menuAction(MenuItem item, int dir) {
             if (dir || (store_.disabled() && !confirm(item, eraseQuestion()))) return;
             store_.unlock();
             ref_.on = false;
+            for (int i = 0; i < 2; ++i) { curX_[i] = kCurX[i]; curY_[i] = kCurY[i]; }
+            cursors_ = false;
+            cursor_ = 0;
+            focus_ = Focus::Scale;
             topic_ = Topic::Trace;
             leaveFile();
             menu_.go(MenuPage::Closed);

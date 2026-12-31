@@ -1,7 +1,7 @@
 // Страница: экран прибора и его кнопки.
 import { Dap } from './dap.ts';
 import { type Key, kHeight, kKeys, kWidth, Scope } from './scope.ts';
-import { copySpi, haltForCopy, haltUnderReset, keyEmpty, letRun, restoreSpi, sameDevice, type SpiCopy, StillHeld } from './stock.ts';
+import { copySpi, haltAtStart, keyEmpty, letRun, restoreSpi, sameDevice, type SpiCopy, StillHeld } from './stock.ts';
 import { crc32, type Image, inspect, installed, installOverStock, interrupted, moreRam, parseImage, parseStock, restoreFlash, update } from './flash.ts';
 import { FilePanel, save as saveFile } from './files.ts';
 import { Painter } from './screen.ts';
@@ -377,7 +377,7 @@ async function saveSpi() {
   spiButton.blur();
   const bar = $<HTMLProgressElement>('spiProgress'), old = link;
   let dap: Dap | null = null, touched = false, halted = false;
-  const halt = (d: Dap) => { touched = true; return haltForCopy(d); };
+  const halt = (d: Dap) => { touched = true; return haltAtStart(d); };
   try {
     tellSpi(() => t('status.connecting'));
     say(() => t('spi.copying'));
@@ -497,7 +497,7 @@ async function restore(what: () => string, write: (dap: Dap, progress: (share: n
     tellBack(() => t('status.connecting'));
     say(() => t('restore.status', { what: what() }));
     dap = old && await quiet(old);
-    if (dap) await haltForCopy(dap); else dap = await dial(haltForCopy);
+    if (dap) await haltAtStart(dap); else dap = await dial(haltAtStart);
     backBar.hidden = false;
     backBar.value = 0;
     tellBack(await write(dap, share => { backBar.value = share; tellBack(() => t('restore.progress', { what: what(), percent: Math.floor(share * 100) })); }));
@@ -563,7 +563,7 @@ async function install(next: Image, copy: SpiCopy | null) {
     tellInstall(() => t('install.connecting'));
     say(() => t('install.running'));
     dap = old && await quiet(old);
-    if (dap) await haltUnderReset(dap); else dap = await dial(haltUnderReset);
+    if (dap) await haltAtStart(dap); else dap = await dial(haltAtStart);
     halted = true;
     if (copy && !await sameDevice(dap, copy.data)) throw new Error(t('install.otherDevice'));
     if (await moreRam(dap) && !confirm(t('install.moreRam')))

@@ -20,7 +20,7 @@ constexpr uint32_t kGiveUpMs = 20'000, kOwnOffMs = 60'000;
 constexpr uint32_t kRetryMs = 12'000, kGuestMs = 300'000, kGuestRetryMs = 60'000;   // как часто искать свою сеть; гостю первые 5 минут не мешать
 Preferences store;
 DNSServer dns;
-bool own = false;
+bool own = false, ownOk = false;                             // своя сеть нужна; библиотека подтвердила, что включила её
 uint32_t since = 0;                                          // с какого времени связь есть или её нет
 bool wasOnline = false;
 uint32_t tried = 0, alone = 0;                               // когда подключались в последний раз; когда в нашей сети последний раз не было гостей
@@ -33,30 +33,36 @@ struct Lock { Lock() { xSemaphoreTake(lock, portMAX_DELAY); } ~Lock() { xSemapho
 String ssid() { String s = store.getString("ssid"); s.trim(); return s; }
 
 volatile uint8_t reason = 0;                                 // почему не удалось подключиться, код WIFI_REASON
-const char* why() {
+const char* why() {                                          // эти строки и ответы fail() переводит setup.html: менять вместе
     switch (reason) {
         case 0: return "";
-        case WIFI_REASON_NO_AP_FOUND: return "сеть не найдена";
+        case WIFI_REASON_NO_AP_FOUND: return "network not found";
         case WIFI_REASON_AUTH_EXPIRE: case WIFI_REASON_AUTH_FAIL: case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT: case WIFI_REASON_HANDSHAKE_TIMEOUT:
-            return "скорее всего, не подошёл пароль";
+            return "probably a wrong password";
         case WIFI_REASON_NO_AP_FOUND_W_COMPATIBLE_SECURITY: case WIFI_REASON_NO_AP_FOUND_IN_AUTHMODE_THRESHOLD:
-            return "не подходит защита сети, проверьте, нужен ли ей пароль";
-        default: return "роутер не принял подключение";
+            return "unsuitable network security, check whether it needs a password";
+        default: return "the router refused the connection";
     }
 }
+
+// У части дешёвых плат антенна плохо согласована: на полной мощности (19,5 дБм) их сети не видно даже рядом.
+// Библиотека принимает мощность только при включённом радио, поэтому вызывать после WiFi.mode и softAP.
+void quieter() { WiFi.setTxPower(WIFI_POWER_8_5dBm); }
 
 void ownNet(bool on) {
     if (on == own) return;
     own = on;
     if (on) {
         WiFi.mode(WIFI_AP_STA);
-        WiFi.softAP(kOwnNet, kOwnPassword);
+        ownOk = WiFi.softAP(kOwnNet, kOwnPassword);
+        quieter();
         dns.start(53, "*", WiFi.softAPIP());                  // любое имя ведёт к нам: телефон сам предложит открыть страницу
     } else {
         dns.stop();
         WiFi.softAPdisconnect(true);
+        ownOk = false;
     }
-    Serial.printf("своя сеть: %s\n", on ? "включена" : "выключена");
+    Serial.printf("own network: %s\n", !on ? "off" : ownOk ? "on" : "failed to start");
 }
 
 void join() {
@@ -76,12 +82,12 @@ esp_err_t fail(httpd_req_t* r, const char* status, const char* why) {
     httpd_resp_set_type(r, "text/plain; charset=utf-8");
     return httpd_resp_sendstr(r, why);
 }
-esp_err_t refuse(httpd_req_t* r) { return fail(r, "403 Forbidden", "Запрос не с этой страницы"); }
+esp_err_t refuse(httpd_req_t* r) { return fail(r, "403 Forbidden", "The request is not from this page"); }
 bool ours(httpd_req_t* r) { return ws::allowed(field(r, "Origin"), field(r, "Host")); }
 /** Тело запроса целиком. false: ответ об ошибке уже отправлен или связь пропала. */
 bool body(httpd_req_t* r, char* d, size_t most, size_t& n) {
     n = 0;
-    if (r->content_len > most) { fail(r, "400 Bad Request", "Слишком длинное имя или пароль"); return false; }
+    if (r->content_len > most) { fail(r, "400 Bad Request", "The name or password is too long"); return false; }
     while (n < r->content_len) {
         const int k = httpd_req_recv(r, d + n, r->content_len - n);
         if (k <= 0) return false;
@@ -115,11 +121,11 @@ esp_err_t getWifi(httpd_req_t* r) {
 }
 esp_err_t postScan(httpd_req_t* r) {                         // POST: с ним браузер всегда сообщает, с какого сайта запрос
     if (!ours(r)) return refuse(r);
-    if (dapBusy()) return fail(r, "409 Conflict", "Прибором сейчас управляют, поиск сетей прервал бы связь");
+    if (dapBusy()) return fail(r, "409 Conflict", "The scope is being controlled, a network scan would break the link");
     Lock l;
     if (WiFi.status() != WL_CONNECTED) { WiFi.disconnect(); delay(100); tried = millis(); }   // во время подключения поиск не работает
     const int n = WiFi.scanNetworks();
-    if (n < 0) return fail(r, "503 Service Unavailable", "Поиск сетей не удался");
+    if (n < 0) return fail(r, "503 Service Unavailable", "The network scan failed");
     std::string s = "[";
     for (int i = 0; i < n; ++i) if (WiFi.SSID(i).length()) s += (s.size() > 1 ? "," : "") + ws::quoted(WiFi.SSID(i).c_str());
     WiFi.scanDelete();
@@ -133,9 +139,9 @@ esp_err_t postWifi(httpd_req_t* r) {
     const std::string_view all(d, n);
     const size_t line = all.find('\n');
     const std::string name(ws::trim(all.substr(0, line)));
-    if (line == std::string_view::npos || name.empty() || name.size() > 32) return fail(r, "400 Bad Request", "Не задано имя сети");
+    if (line == std::string_view::npos || name.empty() || name.size() > 32) return fail(r, "400 Bad Request", "The network name is missing or too long");
     const std::string password(all.substr(line + 1));
-    if (password.size() > 63 || (!password.empty() && password.size() < 8)) return fail(r, "400 Bad Request", "В пароле Wi-Fi от 8 до 63 знаков");
+    if (password.size() > 63 || (!password.empty() && password.size() < 8)) return fail(r, "400 Bad Request", "A Wi-Fi password has 8 to 63 characters");
     httpd_resp_sendstr(r, "ok");
     delay(300);                                               // ответу надо уйти до смены сети
     Lock l;
@@ -181,6 +187,7 @@ void setup() {
     WiFi.persistent(false);                                   // пароль храним сами, один раз
     WiFi.setHostname(kName);
     WiFi.mode(WIFI_STA);
+    quieter();
     WiFi.setSleep(false);                                     // иначе каждый обмен ждал бы пробуждения радио, до 100 мс
     if (ssid().length()) join(); else ownNet(true);
     if (MDNS.begin(kName)) MDNS.addService("http", "tcp", 80);
@@ -213,7 +220,7 @@ void loop() {
             wasOnline = online;
             since = now;
             tried = now - kRetryMs;                           // пропала: искать сразу
-            Serial.printf("сеть: %s\n", online ? WiFi.localIP().toString().c_str() : "нет связи");
+            Serial.printf("network: %s\n", online ? WiFi.localIP().toString().c_str() : "not connected");
         }
         const bool guests = own && WiFi.softAPgetStationNum();
         if (!guests) alone = now;
@@ -230,9 +237,9 @@ void loop() {
     if (Serial.available()) {                                 // любая клавиша в мониторе порта: рассказать, что происходит
         while (Serial.available()) Serial.read();
         Lock l;
-        Serial.printf("сеть «%s»: %s %s (%d), своя сеть %s, гостей %d, прибором %s, памяти свободно %lu, работает %lu с\n", ssid().c_str(),
-                      WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str() : "нет связи", why(), reason, own ? "включена" : "выключена",
-                      own ? WiFi.softAPgetStationNum() : 0, dapBusy() ? "управляют" : "никто не управляет",
+        Serial.printf("network \"%s\": %s %s (%d), own network %s, guests %d, TX power %.1f dBm, scope %s, free memory %lu, uptime %lu s\n", ssid().c_str(),
+                      WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str() : "not connected", why(), reason, !own ? "off" : ownOk ? "on" : "failed to start",
+                      own ? WiFi.softAPgetStationNum() : 0, int(WiFi.getTxPower()) / 4.0, dapBusy() ? "in use" : "idle",
                       (unsigned long)ESP.getFreeHeap(), (unsigned long)(millis() / 1000));
     }
     delay(own ? 5 : 100);

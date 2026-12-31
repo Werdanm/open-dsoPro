@@ -32,10 +32,11 @@ uint32_t read(uint32_t a) {
 // Вместо ESP32 с tools/generator: те же команды и тот же сигнал. Нужен для tools/bench.py --sim и --gen.
 std::string generate(const char* line) {
     static gen::Command c;
+    static gen::Upload upload;
     static double from = 0;                               // нулевой импульс, его самого нет
     static std::vector<double> at;                        // Random: когда каждый импульс, секунды
     const double t = double(hal::now()) / hal::kCpuHz;
-    if (!std::strcmp(line, "id")) return "0 ok dsogen 6";
+    if (!std::strcmp(line, "id")) return "0 ok dsogen 9";
     if (!std::strcmp(line, "freq")) return "0 ok " + (c.kind == gen::Kind::Square ? std::to_string(c.hz) + " " + std::to_string(c.duty) : "0 0");
     if (!std::strcmp(line, "sent") && c.kind == gen::Kind::Random) {
         const auto n = std::upper_bound(at.begin(), at.end(), t) - at.begin();
@@ -47,6 +48,7 @@ std::string generate(const char* line) {
         if (c.count && n > c.count) n = c.count;
         return "0 ok " + std::to_string(n) + (busy ? " 1" : " 0");
     }
+    if (!std::strncmp(line, "data ", 5)) return upload.load(line + 5) ? "0 ok" : "0 err data";
     gen::Command next;
     if (!gen::parse(line, next)) return "0 err command";
     c = next;
@@ -55,6 +57,11 @@ std::string generate(const char* line) {
         case gen::Kind::Off: sim::setSignal([](double) { return 0.0; }); break;
         case gen::Kind::Square:
             sim::setSignal([c = c](double at) { const double x = at * c.hz; return (x - std::floor(x)) * 1000 < c.duty ? 3.3 : 0.0; });
+            break;
+        case gen::Kind::Pwm:
+            sim::setSignal([c = c, t0 = from](double at) {
+                const double x = (at - t0) * c.hz, period = std::floor(x);
+                return (x - period) * 1000 < gen::sweepDuty(c, float(std::fmod(period / c.hz * 1000, c.sweepMs))) ? 3.3 : 0.0; });
             break;
         case gen::Kind::Random: {
             at.clear();
@@ -77,6 +84,13 @@ std::string generate(const char* line) {
             std::vector<uint8_t> table(gen::kSamples);
             (sine ? gen::sineTable : gen::waveTable)(c, table.data());
             sim::setSignal([table, rate = sine ? double(c.hz) * gen::kPerPeriod : double(gen::waveRate(c))](double at) {
+                return 0.08 + table[size_t(uint64_t(at * rate) % gen::kSamples)] * 3.1 / 255; });
+            break;
+        }
+        case gen::Kind::Table: {
+            std::vector<uint8_t> table(gen::kSamples);
+            upload.fill(c, table.data());
+            sim::setSignal([table, rate = double(c.rate)](double at) {
                 return 0.08 + table[size_t(uint64_t(at * rate) % gen::kSamples)] * 3.1 / 255; });
             break;
         }

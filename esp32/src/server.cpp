@@ -189,7 +189,7 @@ void listenTask(void*) {
     a.sin_addr.s_addr = htonl(INADDR_ANY);
     const int on = 1;
     setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
-    if (bind(s, reinterpret_cast<sockaddr*>(&a), sizeof a) || listen(s, 2)) { log_e("порт 3240 не открылся"); vTaskDelete(nullptr); return; }
+    if (bind(s, reinterpret_cast<sockaddr*>(&a), sizeof a) || listen(s, 2)) { log_e("port 3240 did not open"); vTaskDelete(nullptr); return; }
     for (;;) {
         const int c = accept(s, nullptr, nullptr);
         if (c < 0) { delay(100); continue; }

@@ -24,8 +24,11 @@ Details for [CLAUDE.md](../CLAUDE.md), which has the file map, build and test co
 ## Documentation
 
 - `README.md` and `docs/ru/` are in Russian, for people. `docs/*.md` are in English, for agents.
-- README is only an overview. How the device behaves is described in `docs/ru/`: `capture.md` capture and trigger, `screen.md` display,
-  `storage.md` files, settings, calibration, battery, `flashing.md` flashing and self-test, `development.md` PC tools, checks, internals.
+- README is the front page for the owner of the oscilloscope, not for developers: what the firmware does, pictures, how to install, what to know
+  before measuring, links. Keep it short and move details to `docs/ru/`: `quick-start.md` installing from a browser, `buttons.md` all keys,
+  `capture.md` capture and trigger, `screen.md` display, `storage.md` files, settings, calibration, battery, `vs-stock.md` comparison with stock,
+  `flashing.md` flashing and self-test, `esp32.md` ESP32-C3 firmware, `development.md` PC tools, checks, internals.
+- When a feature or a check result changes, update the sections "Чем отличается от стока" and "Состояние проекта" in README too.
 - `hardware-limits.md` and `raw-format.md` exist in both languages: change both versions in the same commit.
 - In README and `docs/`, always distinguish what was verified on the device from what was calculated or checked in the simulator.
 - Compress pictures in README and `docs/` losslessly, as PNG with a palette.
@@ -39,6 +42,7 @@ Details for [CLAUDE.md](../CLAUDE.md), which has the file map, build and test co
 | `check_*.py` | checks |
 | `bench.py` | runs the device on signals from an ESP32 |
 | `soak.py` | long run on the device: random signals and settings, about 28 minutes per round |
+| `shots.py` | takes the pictures for README and `docs` from the device, same wiring as `bench.py`; `--sim` rehearses it |
 | `signals.py` | the same signals for checking by hand |
 | `generator/` | firmware of the signal generator, a separate project |
 

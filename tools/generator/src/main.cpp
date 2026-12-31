@@ -1,6 +1,6 @@
 // Генератор на ESP32: слушает команды по USB (115200) и выдаёт сигнал на GPIO25.
 // Ответ всегда одна строка: «ok ...» или «err ...». Кроме команд из command.hpp есть
-//   id     кто это и какой набор команд: «ok dsogen 6»
+//   id     кто это и какой набор команд: «ok dsogen 9»
 //   freq   частота и заполнение меандра, какими они вышли на самом деле: «ok 7004104 500», у других сигналов «ok 0 0»
 //   sent   сколько импульсов выдано и идёт ли выдача: «ok 60 0»
 //
@@ -19,6 +19,7 @@ constexpr uint8_t kPin = 25;
 constexpr uint32_t kTickNs = 100;           // шаг ширины импульса
 
 uint8_t table[gen::kSamples];
+gen::Upload upload;
 rmt_data_t train[gen::kTrainPulses];
 dac_continuous_handle_t dac = nullptr;
 gen::Command now;
@@ -49,6 +50,19 @@ void pulseTask(void*) {
     vTaskDelete(nullptr);
 }
 
+// Новое заполнение ШИМ берёт с начала следующего периода, поэтому обрезанных импульсов нет.
+void sweepTask(void*) {
+    const int64_t began = esp_timer_get_time();
+    const float steps = float(1u << gen::squareBits(now.hz, now.duty == 500 ? 501 : now.duty));
+    while (!quit) {
+        const float ms = float((esp_timer_get_time() - began) / 1000 % now.sweepMs);
+        ledcWrite(kPin, uint32_t(gen::sweepDuty(now, ms) * steps / 1000));
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
+    busy = false;
+    vTaskDelete(nullptr);
+}
+
 void stopAll() {
     quit = true;
     while (busy) delay(1);
@@ -58,7 +72,7 @@ void stopAll() {
         dac = nullptr;
         rtc_gpio_deinit(gpio_num_t(kPin));                 // после ЦАП вывод остаётся аналоговым
     }
-    if (now.kind == gen::Kind::Square) ledcDetach(kPin);
+    if (now.kind == gen::Kind::Square || now.kind == gen::Kind::Pwm) ledcDetach(kPin);
     if (now.kind == gen::Kind::Pulses || now.kind == gen::Kind::Random || now.kind == gen::Kind::Train) rmtDeinit(kPin);
     pinMode(kPin, OUTPUT);
     digitalWrite(kPin, LOW);
@@ -90,6 +104,15 @@ bool startSquare(const gen::Command& c) {
     return ledcAttach(kPin, c.hz, uint8_t(bits)) && ledcWrite(kPin, gen::squareLevel(c.hz, c.duty));
 }
 
+bool startSweep(const gen::Command& c) {
+    if (!ledcAttach(kPin, c.hz, uint8_t(gen::squareBits(c.hz, c.duty == 500 ? 501 : c.duty)))) return false;
+    quit = false;
+    busy = true;
+    if (xTaskCreatePinnedToCore(sweepTask, "sweep", 4096, nullptr, 2, &worker, 1) == pdPASS) return true;
+    busy = false;
+    return false;
+}
+
 bool startPulses() {
     if (!rmtInit(kPin, RMT_TX_MODE, RMT_MEM_NUM_BLOCKS_1, 1'000'000'000 / kTickNs)) return false;
     quit = false;
@@ -115,7 +138,7 @@ bool startTrain(const gen::Command& c) {
 }
 
 void run(const char* line) {
-    if (!strcmp(line, "id")) { Serial.println("ok dsogen 6"); return; }
+    if (!strcmp(line, "id")) { Serial.println("ok dsogen 9"); return; }
     if (!strcmp(line, "sent")) { Serial.printf("ok %lu %d\n", (unsigned long)sent.load(), int(busy.load())); return; }
     if (!strcmp(line, "freq")) {
         const bool square = now.kind == gen::Kind::Square;
@@ -124,6 +147,7 @@ void run(const char* line) {
                       (unsigned long)(square ? (gen::squareLevel(now.hz, now.duty) * 1000 + steps / 2) / steps : 0));
         return;
     }
+    if (!strncmp(line, "data ", 5)) { Serial.println(upload.load(line + 5) ? "ok" : "err data"); return; }
     gen::Command c;
     if (!gen::parse(line, c)) { Serial.println("err command"); return; }
     stopAll();
@@ -132,9 +156,11 @@ void run(const char* line) {
     switch (c.kind) {
         case gen::Kind::Off: break;
         case gen::Kind::Square: ok = startSquare(c); break;
+        case gen::Kind::Pwm: ok = startSweep(c); break;
         case gen::Kind::Sine: gen::sineTable(c, table); ok = startDac(c.hz * gen::kPerPeriod); break;
         case gen::Kind::Pulses: case gen::Kind::Random: ok = startPulses(); break;
         case gen::Kind::Wave: gen::waveTable(c, table); ok = startDac(gen::waveRate(c)); break;
+        case gen::Kind::Table: upload.fill(c, table); ok = startDac(c.rate); break;
         case gen::Kind::Train: ok = startTrain(c); break;
         case gen::Kind::Dc: gen::levelTable(c, table); ok = startDac(gen::kLevelRate); break;
     }
@@ -143,7 +169,7 @@ void run(const char* line) {
 }
 
 void commandTask(void*) {
-    static char line[200];
+    static char line[600];                                 // самая длинная: data с 384 байтами, это 512 знаков
     size_t n = 0;
     for (;; delay(1)) {
         while (Serial.available()) {

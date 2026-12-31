@@ -1681,6 +1681,25 @@ static void settingsSurvive() {
     reboot(app);
     CHECK(app.settings().popup == PopupSize::Large && app.settings().info && app.settings().aliasCheck);
 }
+static void defaultsResetCursors() {
+    App& app = freshApp("square", false, 12);
+    const Scene& s = app.scene();
+    runFor(app, 200);
+    const int x = s.cursorX[0], y = s.cursorY[0];
+    app.longPress(KeyOk);
+    for (int i = 0; i < 5; ++i) { app.press(KeyRight); app.press(KeyDown); }
+    runFor(app, 200);
+    CHECK(s.cursors && s.cursorX[0] != x && s.cursorY[0] != y);
+    toSystem(app, MenuItem::Defaults); app.press(KeyOk);
+    runFor(app, 200);
+    CHECK(!s.cursors && s.cursorX[0] == x && s.cursorY[0] == y);
+    const int tb = app.timebase();
+    app.press(KeyRight);                                   // крестовина снова крутит развёртку
+    CHECK(app.timebase() == tb + 1);
+    app.longPress(KeyOk);
+    runFor(app, 200);
+    CHECK(s.cursors);                                      // и включаются с первого раза
+}
 static void settingsWhileWaiting() {
     // Событие не пришло и не придёт, рисовать нечего: настройки всё равно должны записаться.
     for (int tb : {4, 8, 19}) {
@@ -6552,7 +6571,7 @@ int main(int argc, char** argv) {
         {"fifteenCatchesAll", fifteenCatchesAll}, {"fifteenWhereItFits", fifteenWhereItFits}, {"busySignalIsCaptured", busySignalIsCaptured},
         {"fallbacksCatchAll", fallbacksCatchAll}, {"slowSearchIsAdmitted", slowSearchIsAdmitted}, {"cpuCaptureMeasures", cpuCaptureMeasures},
         {"voltsAreRight", voltsAreRight}, {"probeKeepsTrigger", probeKeepsTrigger}, {"zeroAdjust", zeroAdjust}, {"voltsAdjust", voltsAdjust}, {"calibrationStorage", calibrationStorage},
-        {"settingsSurvive", settingsSurvive}, {"settingsWhileWaiting", settingsWhileWaiting}, {"settingsStorage", settingsStorage}, {"rmsAndMean", rmsAndMean},
+        {"settingsSurvive", settingsSurvive}, {"defaultsResetCursors", defaultsResetCursors}, {"settingsWhileWaiting", settingsWhileWaiting}, {"settingsStorage", settingsStorage}, {"rmsAndMean", rmsAndMean},
         {"atMostSixMeasures", atMostSixMeasures}, {"stopBeforeFirstRecord", stopBeforeFirstRecord},
         {"impossibleWidthIsAdmitted", impossibleWidthIsAdmitted}, {"selfTestDoesNotSpoilPhosphor", selfTestDoesNotSpoilPhosphor},
         {"interruptedEraseOfSettings", interruptedEraseOfSettings}, {"interruptedEraseOfCalibration", interruptedEraseOfCalibration}, {"failedWriteKeepsStockNumbers", failedWriteKeepsStockNumbers},

@@ -10,64 +10,166 @@
   h2 { margin-top: 32px; font-size: 18px; }
   .check { display: flex; gap: 12px; align-items: center; }
   .check input { width: 24px; min-height: 24px; flex: none; }
+  #lang { display: flex; gap: 8px; justify-content: flex-end; }
+  #lang button { width: 56px; background: none; color: inherit; border: 1px solid #8894b4; }
+  #lang button[aria-pressed=true] { background: #f9b429; color: #111827; border-color: #f9b429; }
 </style>
-<h1>Wi-Fi для осциллографа</h1>
-<p id="now">Смотрю, к какой сети подключена плата…</p>
+<div id="lang" role="group" aria-label="Язык / Language">
+  <button type="button" lang="ru" title="Русский">RU</button>
+  <button type="button" lang="en" title="English">EN</button>
+</div>
+<h1 data-t="title"></h1>
+<p id="now"></p>
 <form id="form">
-  <label>Сеть, только 2,4 ГГц<input id="ssid" list="nets" maxlength="40" required autocomplete="off"><datalist id="nets"></datalist></label>
-  <p id="scan">Ищу сети…</p>
-  <label>Пароль<input id="password" type="password" maxlength="63" autocomplete="off"></label>
-  <button>Подключить</button>
+  <label><span data-t="network"></span><input id="ssid" list="nets" maxlength="40" required autocomplete="off"><datalist id="nets"></datalist></label>
+  <p id="scan"></p>
+  <label><span data-t="password"></span><input id="password" type="password" maxlength="63" autocomplete="off"></label>
+  <button id="join" data-t="join"></button>
 </form>
 <p id="status" role="status"></p>
-<h2>Страница с диска</h2>
-<label class="check"><input id="file" type="checkbox" disabled>Пускать к прибору страницу, открытую файлом с диска</label>
-<p>Риск: пока включено, любой сайт, открытый в браузере, может управлять прибором и стереть его прошивку. Странице с самой платы это не нужно.</p>
+<h2 data-t="disk"></h2>
+<p data-t="diskWhat"></p>
+<p data-t="diskWhen"></p>
+<label class="check"><input id="file" type="checkbox" disabled><span data-t="diskAllow"></span></label>
+<p data-t="diskRisk"></p>
 <p id="fileStatus" role="status"></p>
-<p><a href="/">Страница осциллографа</a></p>
+<p><a href="/" data-t="scope"></a></p>
 <script>
+const texts = {
+  ru: {
+    title: 'Wi-Fi для осциллографа',
+    network: 'Сеть, только 2,4 ГГц',
+    password: 'Пароль',
+    join: 'Подключить',
+    scope: 'Страница осциллографа',
+    disk: 'Страница, сохранённая на компьютере',
+    diskWhat: 'Страницу осциллографа отдаёт сама плата, и обычно этого достаточно. Но ту же страницу можно скачать одним файлом scope.html и открывать с компьютера двойным щелчком, например чтобы попробовать новую версию, не перепрошивая плату.',
+    diskWhen: 'По умолчанию плата такой странице отказывает: браузер не сообщает, какой файл открыт, и отличить его от чужого сайта нельзя. Включите галочку, если открываете scope.html с диска и он не подключается к прибору. Если заходите по адресу платы, она не нужна.',
+    diskAllow: 'Разрешить управлять прибором странице, открытой из файла',
+    diskRisk: 'Риск: пока галочка стоит, управлять прибором и стереть его прошивку может и любой сайт, открытый в браузере. Закончив работу, снимите её.',
+    looking: 'Смотрю, к какой сети подключена плата…',
+    online: s => `Плата в сети «${s.ssid}», адрес ${s.ip}`,
+    offline: s => `Сеть «${s.ssid}» задана, но плата к ней не подключена`,
+    noNetwork: 'Сеть ещё не задана',
+    silent: 'Плата не отвечает',
+    scanning: 'Ищу сети…',
+    found: 'Начните вписывать имя, плата подскажет найденные сети',
+    nothing: 'Сетей не нашлось, впишите имя сами',
+    noList: 'Список сетей не пришёл',
+    typeIt: why => `${why}. Впишите имя сами`,
+    joining: 'Подключаюсь…',
+    done: ip => `Готово. Вернитесь в свою сеть и откройте http://dsopro.local или http://${ip}`,
+    left: 'Плата ушла из этой сети, возможно, уже в вашу. Вернитесь в свою сеть и откройте http://dsopro.local. Если не открылось, подключитесь к open-dsoPro снова',
+    failed: why => `Не получилось${why && ': ' + why}. Проверьте имя и пароль. Если телефон отключился от сети open-dsoPro, подключите его снова`,
+    diskOn: 'Включено. Снимите галочку, когда страница из файла станет не нужна',
+    diskOff: 'Выключено',
+    notSaved: why => 'Не сохранилось: ' + why,
+  },
+  en: {
+    title: 'Wi-Fi for the oscilloscope',
+    network: 'Network, 2.4 GHz only',
+    password: 'Password',
+    join: 'Connect',
+    scope: 'Oscilloscope page',
+    disk: 'Page saved on your computer',
+    diskWhat: 'The board serves the oscilloscope page itself, and that is usually all you need. The same page can also be downloaded as a single file, scope.html, and opened from your computer with a double click, for example to try a new version without reflashing the board.',
+    diskWhen: 'By default the board refuses such a page: the browser does not say which file is open, so it looks the same as an unknown website. Tick the box if you open scope.html from disk and it cannot connect to the scope. If you use the address of the board, you do not need it.',
+    diskAllow: 'Let a page opened from a file control the scope',
+    diskRisk: 'Risk: while the box is ticked, any website open in your browser can also control the scope and erase its firmware. Untick it when you are done.',
+    looking: 'Checking which network the board is on…',
+    online: s => `The board is on “${s.ssid}”, address ${s.ip}`,
+    offline: s => `“${s.ssid}” is set, but the board is not connected to it`,
+    noNetwork: 'No network is set yet',
+    silent: 'The board does not answer',
+    scanning: 'Looking for networks…',
+    found: 'Start typing a name, the board will suggest the networks it found',
+    nothing: 'No networks found, type the name yourself',
+    noList: 'The list of networks did not arrive',
+    typeIt: why => `${why}. Type the name yourself`,
+    joining: 'Connecting…',
+    done: ip => `Done. Go back to your own network and open http://dsopro.local or http://${ip}`,
+    left: 'The board has left this network, possibly for yours. Go back to your own network and open http://dsopro.local. If it does not open, connect to open-dsoPro again',
+    failed: why => `It did not work${why && ': ' + why}. Check the name and password. If your phone has left the open-dsoPro network, connect it again`,
+    diskOn: 'On. Untick the box when you no longer need the page from a file',
+    diskOff: 'Off',
+    notSaved: why => 'Not saved: ' + why,
+  },
+};
+const board = {                                              // прошивка отвечает по-английски, строки из main.cpp
+  'network not found': 'сеть не найдена',
+  'probably a wrong password': 'скорее всего, не подошёл пароль',
+  'unsuitable network security, check whether it needs a password': 'не подходит защита сети, проверьте, нужен ли ей пароль',
+  'the router refused the connection': 'роутер не принял подключение',
+  'The request is not from this page': 'Запрос не с этой страницы',
+  'The name or password is too long': 'Слишком длинное имя или пароль',
+  'The scope is being controlled, a network scan would break the link': 'Прибором сейчас управляют, поиск сетей прервал бы связь',
+  'The network scan failed': 'Поиск сетей не удался',
+  'The network name is missing or too long': 'Имя сети не задано или слишком длинное',
+  'A Wi-Fi password has 8 to 63 characters': 'В пароле Wi-Fi от 8 до 63 знаков',
+};
 const $ = id => document.getElementById(id), sleep = ms => new Promise(ok => setTimeout(ok, ms));
+const kLangKey = 'open-dsopro-lang';                         // тот же, что у страницы осциллографа: выбор общий
+let lang = 'ru';
+const tr = s => lang === 'ru' ? board[s] ?? s : s;
+const shown = new Map();                                     // что сейчас написано: при смене языка пишется заново
+const put = (id, text) => { shown.set(id, text); $(id).textContent = text(texts[lang]); };
+function setLang(next) {
+  lang = next;
+  document.documentElement.lang = next;
+  for (const el of document.querySelectorAll('[data-t]')) el.textContent = texts[lang][el.dataset.t];
+  for (const b of $('lang').children) b.setAttribute('aria-pressed', b.lang === next);
+  for (const [id, text] of shown) put(id, text);
+}
+let saved = null;
+try { saved = localStorage.getItem(kLangKey); } catch { /* хранилище запрещено */ }
+setLang(saved === 'en' ? 'en' : 'ru');
+for (const b of $('lang').children) b.onclick = () => {
+  setLang(b.lang);
+  try { localStorage.setItem(kLangKey, b.lang); } catch { /* язык просто не запомнится */ }
+};
+
 const state = async () => (await fetch('/api/wifi', { signal: AbortSignal.timeout(2000) })).json();
-const show = s => { $('now').textContent = s.connected ? `Плата в сети «${s.ssid}», адрес ${s.ip}` : s.ssid ? `Сеть «${s.ssid}» задана, но плата к ней не подключена` : 'Сеть ещё не задана'; };
+const show = s => put('now', t => s.connected ? t.online(s) : s.ssid ? t.offline(s) : t.noNetwork);
 (async () => {
+  put('now', t => t.looking);
+  put('scan', t => t.scanning);
   try {
     const s = await state();
     show(s);
     $('file').checked = s.file;
     $('file').disabled = false;
-  } catch { $('now').textContent = 'Плата не отвечает'; }
+  } catch { put('now', t => t.silent); }
   try {
     const r = await fetch('/api/scan', { method: 'POST', signal: AbortSignal.timeout(20000) });
     if (!r.ok) throw new Error(await r.text());
     const nets = [...new Set(await r.json())];
     for (const n of nets) $('nets').append(new Option(n));
-    $('scan').textContent = nets.length ? 'Начните вписывать имя, плата подскажет найденные сети' : 'Сетей не нашлось, впишите имя сами';
-  } catch (e) { $('scan').textContent = `${e.name === 'Error' ? e.message : 'Список сетей не пришёл'}. Впишите имя сами`; }
+    put('scan', t => nets.length ? t.found : t.nothing);
+  } catch (e) { put('scan', t => t.typeIt(e.name === 'Error' ? tr(e.message) : t.noList)); }
 })();
 $('form').onsubmit = async e => {
   e.preventDefault();
-  const button = document.querySelector('button'), say = t => { $('status').textContent = t; };
+  const button = $('join'), say = text => put('status', text);
   button.disabled = true;
   const name = $('ssid').value.trim();                       // пробел в конце дописывает клавиатура телефона
   let why = '', silent = true;
   try {
     const r = await fetch('/api/wifi', { method: 'POST', body: name + '\n' + $('password').value });
     if (!r.ok) throw new Error(await r.text());
-    say('Подключаюсь…');
+    say(t => t.joining);
     for (const end = Date.now() + 40000; Date.now() < end;) {
       await sleep(1000);
       const s = await state().catch(() => null);              // плата меняет канал, связь может пропасть
       silent = !s;
       if (s?.connected && s.ssid === name) {
         show(s);
-        say(`Готово. Вернитесь в свою сеть и откройте http://dsopro.local или http://${s.ip}`);
+        say(t => t.done(s.ip));
         return;
       }
       why = s?.why || why;
     }
-    if (silent) say('Плата ушла из этой сети, возможно, уже в вашу. Вернитесь в свою сеть и откройте http://dsopro.local. Если не открылось, подключитесь к open-dsoPro снова');
-    else say(`Не получилось${why && ': ' + why}. Проверьте имя и пароль. Если телефон отключился от сети open-dsoPro, подключите его снова`);
-  } catch (e) { say(e.message); } finally { button.disabled = false; }
+    say(t => silent ? t.left : t.failed(tr(why)));
+  } catch (e) { say(() => tr(e.message)); } finally { button.disabled = false; }
 };
 $('file').onchange = async () => {
   const box = $('file'), want = box.checked;
@@ -75,8 +177,8 @@ $('file').onchange = async () => {
   try {
     const r = await fetch('/api/file', { method: 'POST', body: want ? '1' : '0', signal: AbortSignal.timeout(5000) });
     if (!r.ok) throw new Error(await r.text());
-    $('fileStatus').textContent = want ? 'Включено. Выключите, когда страница с диска станет не нужна' : 'Выключено';
-  } catch (e) { box.checked = !want; $('fileStatus').textContent = 'Не сохранилось: ' + e.message; } finally { box.disabled = false; }
+    put('fileStatus', t => want ? t.diskOn : t.diskOff);
+  } catch (e) { box.checked = !want; put('fileStatus', t => t.notSaved(tr(e.message))); } finally { box.disabled = false; }
 };
 </script>
 </html>

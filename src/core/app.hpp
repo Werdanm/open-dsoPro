@@ -291,7 +291,8 @@ private:
     bool dimmed_ = false;                   // в записи потеряны отсчёты
 
     Focus focus_ = Focus::Scale;
-    int curX_[2] = {90, 210}, curY_[2] = {60, 140}, cursor_ = 0;
+    static constexpr int kCurX[2] = {90, 210}, kCurY[2] = {60, 140};
+    int curX_[2] = {kCurX[0], kCurX[1]}, curY_[2] = {kCurY[0], kCurY[1]}, cursor_ = 0;
     bool cursors_ = false;
 
     bool running_ = true, stopping_ = false;

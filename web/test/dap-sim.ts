@@ -50,6 +50,7 @@ export class Chip {
   resets = 0;
   eraseMs = 3;
   stock = false;                                             // работающая прошивка отключает SWD
+  deafToSoft = false;                                        // программный сброс не действует
   wired = true;                                              // провод NRST подключён
   held = false;                                              // прибор держат в сбросе
   spi = new Uint8Array(1 << 21).fill(0xFF);
@@ -228,6 +229,7 @@ export class Chip {
       if (!was && this.halted) this.fresh = false;
     } else if (a === 0xE000_EDFC) this.vectorCatch = !!(v & 1);
     else if (a === 0xE000_ED0C && v === 0x05FA_0004) {
+      if (this.deafToSoft) return true;
       this.restart();
     } else return this.bad(`запись 0x${a.toString(16)}`);
     return true;

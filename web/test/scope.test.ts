@@ -7,7 +7,7 @@ import { niceStep } from '../src/plot.ts';
 import { parseRecording, seconds, toCsv, unpackRecording, volts } from '../src/raw.ts';
 import { Dap } from '../src/dap.ts';
 import { imageCrc, inspect, installed, installOverStock, moreRam, parseImage, parseStock, restoreFlash, update } from '../src/flash.ts';
-import { copySpi, haltForCopy, haltUnderReset, keyEmpty, letRun, sameDevice, restoreSpi, StillHeld } from '../src/stock.ts';
+import { copySpi, haltAtStart, keyEmpty, letRun, sameDevice, restoreSpi, StillHeld } from '../src/stock.ts';
 import { type Key, Scope, unpack } from '../src/scope.ts';
 import { type Chip, start, type Fake } from './dap-sim.ts';
 
@@ -323,9 +323,9 @@ test('сток: подключение под сбросом и копия SPI-�
     chip.stock = chip.protect = true;
     await assert.rejects(dap.connect(), /прибор нет/, 'сток отключил SWD');
     chip.wired = false;
-    await assert.rejects(haltUnderReset(dap), /прибор нет.*NRST/);
+    await assert.rejects(haltAtStart(dap), /прибор нет.*NRST/);
     chip.wired = true;
-    await haltUnderReset(dap);
+    await haltAtStart(dap);
     assert.ok(chip.halted && !chip.held);
     await assert.rejects(inspect(dap), /в приборе сток/);
     const seen: number[] = [];
@@ -366,12 +366,14 @@ test('сток: подключение под сбросом и копия SPI-�
     await dap.connect().catch(() => {});                      // сток молчит, но линия отпущена
     assert.ok(!chip.held);
 
+    chip.halted = false;                                      // прибор выключили и включили: сток снова отключил SWD
     fake.fail = () => { if (chip.held) { fake.fail = null; fake.hangUp(); } return 0; };   // связь пропала на миг
-    await assert.rejects(haltUnderReset(dap), e => !(e instanceof StillHeld));
+    await assert.rejects(haltAtStart(dap), e => !(e instanceof StillHeld));
     assert.ok(!chip.held, 'страница подключилась ещё раз и отпустила');
     dap = await open();
+    chip.halted = false;
     fake.fail = () => { if (chip.held) fake.close(); return 0; };   // пропала совсем
-    await assert.rejects(haltUnderReset(dap), e => e instanceof StillHeld && /перезагрузите/.test(e.message));
+    await assert.rejects(haltAtStart(dap), e => e instanceof StillHeld && /перезагрузите/.test(e.message));
     assert.deepEqual([chip.erased, chip.spiWrites, chip.wrong], [[], [], []]);
   } finally { dap.close(); fake.close(); }
 });
@@ -384,7 +386,7 @@ test('сток: снятие защиты и установка', async () => {
     for (let i = 0; i < chip.spi.length; i += 97) chip.spi[i] = i;
     chip.flash.fill(0x5A);
     chip.stock = chip.protect = true;
-    await haltUnderReset(dap);
+    await haltAtStart(dap);
     assert.ok(await sameDevice(dap, chip.spi.slice()));
     const other = chip.spi.slice();
     other[0x19_0000] ^= 1;
@@ -395,11 +397,28 @@ test('сток: снятие защиты и установка', async () => {
     assert.ok(chip.protect && chip.flash[0] === 0x5A, 'сток на месте');
 
     chip.stubborn = chip.stock = false;                      // стёртая flash SWD не отключает
-    await haltUnderReset(dap);
+    await haltAtStart(dap);
     await installOverStock(dap, image, () => {});
     assert.ok(!chip.protect && chip.runs);
     assert.ok(Buffer.from(chip.flash.subarray(0, image.data.length)).equals(image.data));
     assert.ok(chip.flash.subarray(image.data.length).every(v => v === 0xFF), 'от стока ничего не осталось');
+    assert.deepEqual([chip.spiWrites, chip.wrong], [[], []]);
+  } finally { dap.close(); fake.close(); }
+});
+
+test('сток не отключил SWD: установка без NRST', async () => {
+  const fake = await start(null, 0, own), { chip } = fake;
+  const dap = await Dap.open('127.0.0.1', fake.port);
+  const image = parseImage(firmwareFile(20_000, '1.0', 1));
+  try {
+    chip.flash.fill(0x5A);
+    chip.protect = true;                                     // так было на приборе 30.12.2026
+    chip.runs = chip.wired = false;
+    await haltAtStart(dap);
+    assert.ok(chip.halted && chip.flash.every(v => v === 0x5A), 'остановлен, ничего не стёрто');
+    await installOverStock(dap, image, () => {});
+    assert.ok(!chip.protect && chip.runs);
+    assert.ok(Buffer.from(chip.flash.subarray(0, image.data.length)).equals(image.data));
     assert.deepEqual([chip.spiWrites, chip.wrong], [[], []]);
   } finally { dap.close(); fake.close(); }
 });
@@ -410,7 +429,7 @@ test('сток без защиты: стирается весь, обрыв до
   const image = parseImage(firmwareFile(20_000, '1.0', 1));
   try {
     chip.flash.fill(0x5A);
-    await haltUnderReset(dap);
+    await haltAtStart(dap);
     assert.equal(await moreRam(dap), false);
     chip.ramKb = 64;
     assert.equal(await moreRam(dap), true);
@@ -420,7 +439,7 @@ test('сток без защиты: стирается весь, обрыв до
     chip.ramKb = 48;
     chip.flashKb = 256;
 
-    await haltUnderReset(dap);
+    await haltAtStart(dap);
     fake.fail = () => chip.flash[0] === 0xFF ? -1 : 0;       // связь пропала сразу после стирания
     await assert.rejects(installOverStock(dap, image, () => {}), /неизвестно|уже стёрта/);
     fake.fail = null;
@@ -430,7 +449,7 @@ test('сток без защиты: стирается весь, обрыв до
     assert.ok(chip.runs);
 
     chip.flash.fill(0x5A);
-    await haltUnderReset(dap);
+    await haltAtStart(dap);
     await installOverStock(dap, image, () => {});
     assert.ok(chip.flash.subarray(image.data.length).every(v => v === 0xFF), 'от стока ничего не осталось');
     assert.deepEqual(chip.wrong, []);
@@ -444,7 +463,7 @@ test('защищённый чип другого объёма: сообщени�
     chip.flash.fill(0x5A);
     chip.protect = true;
     chip.flashKb = 512;
-    await haltUnderReset(dap);
+    await haltAtStart(dap);
     await assert.rejects(installOverStock(dap, parseImage(firmwareFile(20_000, '1.0', 1)), () => {}), /уже стёрта.*не процессор/);
   } finally { dap.close(); fake.close(); }
 });
@@ -460,7 +479,7 @@ test('возврат на сток: SPI-флеш и прошивка', async () 
     const other = copy.slice();
     other[0x19_0000] ^= 1;
     chip.wired = false;
-    await haltForCopy(dap);
+    await haltAtStart(dap);
     await assert.rejects(restoreSpi(dap, other, () => {}), /другого прибора/);
     assert.deepEqual(chip.spiErased, []);
     let n = 0;
@@ -486,26 +505,29 @@ test('копия SPI-флеш прибора с open-dsoPro: потом он р�
   chip.flash.set(firmwareFile(6000, '0.3', 1));
   await scope.stop();
   chip.wired = false;
-  await assert.rejects(haltUnderReset(dap), /NRST/);
-  assert.ok(chip.runs && !chip.halted, 'прибор работал и работает');
+  chip.deafToSoft = true;                                    // программный сброс не сработал, а провода нет
+  await assert.rejects(haltAtStart(dap), /NRST/);
+  assert.ok(!chip.halted, 'после неудачи прибор отпущен');
+  chip.runs = true;                                          // симулятор не продолжает прошивку без сброса, настоящий процессор продолжает
   chip.wired = true;
-  await haltUnderReset(dap);
+  await haltAtStart(dap);
   const copy = await copySpi(dap, () => {});
   chip.wired = false;                                        // процессор стоит после копии, но не из-за сброса
-  await assert.rejects(haltUnderReset(dap), /NRST/);
+  await assert.rejects(haltAtStart(dap), /NRST/);
   chip.wired = true;
-  await haltUnderReset(dap);
+  await haltAtStart(dap);
   assert.match(copy.chip!, /^[0-9a-f]{24}$/);
   assert.ok(keyEmpty(copy.data));
+  chip.deafToSoft = false;
   assert.equal(await letRun(dap), true);
   assert.ok(chip.runs && !chip.halted && !chip.erased.length);
 
-  chip.wired = false;                                        // со своей прошивкой копию снимают и без NRST
-  await haltForCopy(dap);
+  chip.wired = false;                                        // программный сброс работает: провод не нужен
+  await haltAtStart(dap);
   assert.ok(Buffer.from((await copySpi(dap, () => {})).data).equals(copy.data));
   assert.equal(await letRun(dap), true);
-  chip.stock = chip.protect = true;                          // а стоку без него не обойтись
-  await assert.rejects(haltForCopy(dap), /NRST/);
+  chip.stock = chip.protect = true;                          // а если прошивка отключила SWD, без него не обойтись
+  await assert.rejects(haltAtStart(dap), /NRST/);
   assert.deepEqual(chip.wrong, []);
 }));
 

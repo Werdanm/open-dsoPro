@@ -4,6 +4,7 @@
 //   off                          0 В
 //   square ГЦ ПРОМИЛЛЕ           меандр с заполнением, до 10 МГц. Заполнение 500 точное всегда, другое от 2 МГц
 //                                округляется: у ШИМ на период остаётся 8...32 шага
+//   pwm ГЦ ОТ ДО МС              меандр, заполнение плавно ходит ОТ...ДО промилле и обратно за МС миллисекунд
 //   sine ГЦ РАЗМАХ ШУМ           синус с ЦАП, 100...5000 Гц; размах и шум в промилле полной шкалы
 //   pulses НС МКС СКОЛЬКО НС2 N  импульсы шириной НС раз в МКС, каждый N-й шириной НС2 (N = 0: все одинаковые);
 //                                СКОЛЬКО = 0: без конца
@@ -12,7 +13,11 @@
 //   dc УРОВЕНЬ                   постоянное напряжение с ЦАП, в промилле полной шкалы
 //   wave ФИГУРА ГЦ НИЗ ВЕРХ      фигура с ЦАП, уровни в промилле полной шкалы (примерно 0,1...3,2 В).
 //                                Частота повторения фигуры: triangle, saw, stairs 200...5000 Гц,
-//                                am, burst, ring, runt, ecg 5...150 Гц
+//                                am, burst, ring, runt, ecg, fm 5...150 Гц.
+//                                am4: громкость меняется 4 раза за повтор, по 20 периодов синуса на каждый
+//   data МЕСТО BASE64            кусок таблицы с ПК, до 384 байт с байта МЕСТО. Сигнал пока прежний, ответ «ok»
+//   table СКОРОСТЬ РАЗМЕР        крутить первые РАЗМЕР байт таблицы на ЦАП, 20000...640000 байт в секунду.
+//                                РАЗМЕР 16...4096, степень двойки. Форму считает ПК: tools/demo.py
 //   train NxВЫС/НИЗ ...          до 8 групп по кругу: N раз высокий ВЫС нс и низкий НИЗ нс, всего до 500 импульсов
 #pragma once
 #include <algorithm>
@@ -24,9 +29,9 @@
 
 namespace gen {
 
-enum class Kind : uint8_t { Off, Square, Sine, Pulses, Wave, Train, Random, Dc };
-enum class Shape : uint8_t { Triangle, Saw, Stairs, Am, Burst, Ring, Runt, Ecg };
-constexpr const char* kShapes[] = {"triangle", "saw", "stairs", "am", "burst", "ring", "runt", "ecg"};
+enum class Kind : uint8_t { Off, Square, Sine, Pulses, Wave, Train, Random, Dc, Pwm, Table };
+enum class Shape : uint8_t { Triangle, Saw, Stairs, Am, Burst, Ring, Runt, Ecg, Fm, Am4 };
+constexpr const char* kShapes[] = {"triangle", "saw", "stairs", "am", "burst", "ring", "runt", "ecg", "fm", "am4"};
 
 struct Group { uint32_t repeat, highNs, lowNs; };
 constexpr int kGroups = 8;
@@ -46,11 +51,13 @@ struct Gaps {
 struct Command {
     Kind kind = Kind::Off;
     uint32_t hz = 0, duty = 0;              // Square
+    uint32_t dutyTo = 0, sweepMs = 0;       // Pwm: заполнение от duty до dutyTo и обратно
     uint32_t swing = 0, noise = 0;          // Sine
     uint32_t widthNs = 0, periodUs = 0, count = 0, otherNs = 0, every = 0;   // Pulses
     uint32_t untilUs = 0, seed = 0;         // Random: промежуток от periodUs до untilUs
     Shape shape = Shape::Triangle;          // Wave, частота в hz
     uint32_t low = 0, high = 0;             // Wave, а у Dc уровень в low
+    uint32_t rate = 0, size = 0;            // Table
     Group groups[kGroups] = {};             // Train
     int groupCount = 0;
 
@@ -85,6 +92,10 @@ inline bool parse(const char* s, Command& c) {
         c.kind = Kind::Square; c.hz = v[0]; c.duty = v[1];
         return n == 3 && c.hz >= 10 && c.hz <= 10'000'000 && c.duty >= 10 && c.duty <= 990;
     }
+    if (!std::strcmp(name, "pwm")) {
+        c.kind = Kind::Pwm; c.hz = v[0]; c.duty = v[1]; c.dutyTo = v[2]; c.sweepMs = v[3];
+        return n == 5 && c.hz >= 100 && c.hz <= 100'000 && c.duty >= 10 && c.duty < c.dutyTo && c.dutyTo <= 990 && c.sweepMs >= 100 && c.sweepMs <= 60'000;
+    }
     if (!std::strcmp(name, "sine")) {
         c.kind = Kind::Sine; c.hz = v[0]; c.swing = v[1]; c.noise = v[2];
         return n == 4 && c.hz >= 200 && c.hz <= 5000 && c.swing + c.noise <= 1000;
@@ -104,6 +115,11 @@ inline bool parse(const char* s, Command& c) {
     if (!std::strcmp(name, "dc")) {
         c.kind = Kind::Dc; c.low = v[0];
         return n == 2 && c.low <= 1000;
+    }
+    if (!std::strcmp(name, "table")) {
+        c.kind = Kind::Table; c.rate = v[0]; c.size = v[1];
+        // Границы скорости те же, что у wave: на них ЦАП проверен. Таблицу заполняем целым числом повторов, поэтому степень двойки.
+        return n == 3 && c.rate >= 20'000 && c.rate <= 640'000 && c.size >= 16 && c.size <= 4096 && !(c.size & (c.size - 1));
     }
     if (!std::strcmp(name, "wave")) {
         char shape[12] = {};
@@ -137,6 +153,11 @@ inline int squareBits(uint32_t hz, uint32_t duty) {
 inline uint32_t squareLevel(uint32_t hz, uint32_t duty) {
     const uint32_t steps = 1u << squareBits(hz, duty);
     return std::clamp<uint32_t>((steps * duty + 500) / 1000, 1, steps - 1);
+}
+
+// Заполнение у pwm через ms после начала, в промилле. У краёв медленнее, как качели.
+inline float sweepDuty(const Command& c, float ms) {
+    return float(c.duty) + float(c.dutyTo - c.duty) * (0.5f - 0.5f * std::cos(6.2831853f * ms / float(c.sweepMs)));
 }
 
 // Синус лежит в таблице, которую ЦАП крутит по кругу. Повторяющийся шум усреднение не уберёт,
@@ -180,6 +201,9 @@ inline float shapeAt(Shape shape, float x) {
         case Shape::Ecg:
             return 0.2f + 0.12f * bump(0.2f, 0.03f) - 0.1f * bump(0.36f, 0.008f) + 0.8f * bump(0.39f, 0.01f)
                    - 0.18f * bump(0.42f, 0.009f) + 0.22f * bump(0.65f, 0.05f);
+        case Shape::Am4: return 0.5f + 0.5f * (0.55f - 0.45f * std::cos(tau * 4 * x)) * std::sin(tau * 80 * x);
+        // 64 периода, частота гуляет вокруг средней на ±20%.
+        case Shape::Fm: return 0.5f + 0.5f * std::sin(tau * (64 * x + 2 * std::sin(tau * x)));
     }
     return 0;
 }
@@ -195,5 +219,38 @@ inline void waveTable(const Command& c, uint8_t* out) {
 // Постоянный уровень тоже крутится таблицей: отдельного пути к ЦАП не нужно.
 inline void levelTable(const Command& c, uint8_t* out) { std::memset(out, int(float(c.low) * 0.255f + 0.5f), kSamples); }
 constexpr uint32_t kLevelRate = 128'000;
+
+// Таблица с ПК. Лежит отдельно от той, что крутит ЦАП: пока идёт новая, прежний сигнал не портится.
+struct Upload {
+    uint8_t bytes[kSamples] = {};
+
+    static int digit(char ch) {
+        if (ch >= 'A' && ch <= 'Z') return ch - 'A';
+        if (ch >= 'a' && ch <= 'z') return ch - 'a' + 26;
+        if (ch >= '0' && ch <= '9') return ch - '0' + 52;
+        return ch == '+' ? 62 : ch == '/' ? 63 : -1;
+    }
+
+    // Строка после «data ». false: не разобрали или не влезает.
+    bool load(const char* s) {
+        unsigned long at;
+        int used = 0;
+        if (std::sscanf(s, "%lu %n", &at, &used) != 1 || !used || !s[used]) return false;
+        uint32_t bits = 0;
+        int have = 0;
+        for (s += used; *s && *s != '='; ++s) {
+            const int d = digit(*s);
+            if (d < 0) return false;
+            bits = bits << 6 | uint32_t(d);
+            if ((have += 6) < 8) continue;
+            have -= 8;
+            if (at >= kSamples) return false;
+            bytes[at++] = uint8_t(bits >> have);
+        }
+        return true;
+    }
+
+    void fill(const Command& c, uint8_t* out) const { for (uint32_t i = 0; i < kSamples; ++i) out[i] = bytes[i % c.size]; }
+};
 
 }  // namespace gen

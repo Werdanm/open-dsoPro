@@ -208,7 +208,7 @@ export async function moreRam(dap: Dap) {
 }
 
 /**
- * Первая прошивка поверх стока. Прибор уже остановлен haltUnderReset, дальше сток стирается безвозвратно. SPI-флеш не трогается.
+ * Первая прошивка поверх стока. Прибор уже остановлен haltAtStart, дальше сток стирается безвозвратно. SPI-флеш не трогается.
  * Каждая ошибка отсюда говорит, цела ли прежняя прошивка. Оборвавшуюся запись доделывает обычное обновление, NRST ему не нужен.
  */
 export async function installOverStock(dap: Dap, image: Image, progress: (share: number) => void) {
@@ -250,7 +250,7 @@ export function parseStock(d: Uint8Array): Uint8Array {
 }
 
 /**
- * Вернуть стоковую прошивку из копии. Прибор уже остановлен haltForCopy. Начало flash с адресом запуска пишется последним: пока копия
+ * Вернуть стоковую прошивку из копии. Прибор уже остановлен haltAtStart. Начало flash с адресом запуска пишется последним: пока копия
  * не легла целиком, прибор не запустится, и SWD остаётся открытым для повтора. Защиту от чтения обратно не ставим.
  */
 export async function restoreFlash(dap: Dap, data: Uint8Array, progress: (share: number) => void) {

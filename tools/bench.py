@@ -53,7 +53,7 @@ class SerialGenerator:
             self.s.reset_input_buffer()
             self.s.write(b'\nid\n')
             if (m := re.fullmatch(rb'ok dsogen (\d+)', self.s.readline().strip())):
-                self.version = int(m[1])                             # с 2: команды wave и train, с 3: меандр до 7 МГц, с 5: до 10 и freq, с 6: ровные фронты ниже 500 кГц
+                self.version = int(m[1])                             # с 2: команды wave и train, с 3: меандр до 7 МГц, с 5: до 10 и freq, с 6: ровные фронты ниже 500 кГц, с 7: wave fm и am4, с 8: data и table, с 9: pwm
                 break
         else:
             raise Error(f'{port}: генератор не отвечает. Прошит ли он: pio run -d tools/generator -t upload --upload-port {port}')
@@ -144,7 +144,7 @@ class Bench:
             i = self.info()
             if (i['tb_ns'], i['uv_div'], i['mode'], i['level_uv'], i['x10'], i['reference']) != (MS, MS, 'auto', 0, 0, 0):
                 raise Error('настройки не сбросились. Выполни на приборе Menu, System, Defaults и повтори')
-            # Крестовину сброс оставляет на прежнем. На уровне стрелка сменила бы тип триггера, поэтому, если она
+            # Крестовину сброс в версиях до 31.12.2026 оставлял на прежнем. На уровне стрелка сменила бы тип триггера, поэтому, если она
             # крутит не развёртку, переключаем и сбрасываем ещё раз.
             self.keys('left')
             if self.info()['tb_ns'] != MS:

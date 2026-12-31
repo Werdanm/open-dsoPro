@@ -1,4 +1,4 @@
-// Подготовка к установке поверх стока. Пока только то, что ничего не стирает: подключиться под сбросом и снять копию SPI-флеш,
+// Подготовка к установке поверх стока. Пока только то, что ничего не стирает: остановить прибор и снять копию SPI-флеш,
 // внешней памяти прибора. В ней калибровка и ключ активации стока, без них на сток не вернуться.
 import { type Dap, retry, TransferError } from './dap.ts';
 import { isProtected, resetHalt, resetRun } from './flash.ts';
@@ -26,12 +26,16 @@ export type SpiCopy = { data: Uint8Array<ArrayBuffer>; chip: string | null };   
 export class StillHeld extends Error {}
 
 /**
- * Сток отключает SWD, поэтому подключаемся, пока процессор держат в сбросе, и просим его остановиться до первой команды.
- * После этого работает только отладчик: прошивка прибора не выполняется.
+ * Остановить прибор до первой команды прошивки. После этого работает только отладчик.
+ * Если прибор отвечает по SWD, хватает программного сброса, провод NRST не нужен. На приборе 30.12.2026 сток SWD не отключил: ножки
+ * оставлены SWD, а сам процессор завис: вероятно, защита от чтения закрывает ему flash, пока подключён отладчик.
+ * Если прибор молчит, прошивка отключила SWD: подключаемся, пока процессор держат в сбросе линией NRST.
  */
-export async function haltUnderReset(dap: Dap) {
+export async function haltAtStart(dap: Dap) {
+  const answers = (work: Promise<unknown>) => work.then(() => true, e => { if (!dap.isOpen) throw e; return false; });
+  if (await answers(dap.connect()) && await answers(resetHalt(dap))) return;
   // Прибор отвечает и без сброса: забыть его прошлые сбросы, чтобы увидеть новый. Молчит: ответ под сбросом сам докажет, что провод есть.
-  const alive = await dap.connect().then(() => dap.read(kDhcsr, 1)).then(() => true, e => { if (!dap.isOpen) throw e; return false; });
+  const alive = await answers(dap.read(kDhcsr, 1));
   let error: Error | null = null;
   try {
     await dap.connectHeld();
@@ -78,12 +82,6 @@ async function ask(dap: Dap, command: number[], size: number): Promise<Uint8Arra
   return new Uint8Array((await dap.read(kBuffer, Math.ceil(size / 4))).buffer).subarray(0, size);
 }
 
-/** Остановить для копии SPI-флеш. Если прибор отвечает и не защищён, это не сток: хватает программного сброса, NRST не нужен. */
-export async function haltForCopy(dap: Dap) {
-  const open = await dap.connect().then(() => isProtected(dap)).then(v => !v, e => { if (!dap.isOpen) throw e; return false; });
-  if (open) await resetHalt(dap); else await haltUnderReset(dap);
-}
-
 /** Настроить SPI и разбудить микросхему. Возвращает функцию «команда и ответ» и степень двойки размера. */
 async function openSpi(dap: Dap) {
   const [cpu] = await dap.read(kCpuid, 1), [kind] = await dap.read(kChip, 1);
@@ -104,14 +102,14 @@ async function openSpi(dap: Dap) {
   return { get, power };
 }
 
-/** Тот ли это прибор, с которого снята копия: ключ активации у каждого свой. Прибор уже остановлен haltUnderReset. */
+/** Тот ли это прибор, с которого снята копия: ключ активации у каждого свой. Прибор уже остановлен haltAtStart. */
 export async function sameDevice(dap: Dap, copy: Uint8Array): Promise<boolean> {
   const { get } = await openSpi(dap);
   const key = await get([3, kKeyAt >> 16, kKeyAt >> 8 & 255, kKeyAt & 255], kKeyEnd - kKeyAt);
   return key.every((v, i) => v === copy[kKeyAt + i]);
 }
 
-/** Копия SPI-флеш. Прибор уже остановлен haltForCopy. Во flash ничего не пишет, но содержимое RAM прибора теряется. */
+/** Копия SPI-флеш. Прибор уже остановлен haltAtStart. Во flash ничего не пишет, но содержимое RAM прибора теряется. */
 export async function copySpi(dap: Dap, progress: (share: number) => void): Promise<SpiCopy> {
   const { get, power } = await openSpi(dap);
   const data = new Uint8Array(1 << power);
@@ -191,7 +189,7 @@ async function writeSector(dap: Dap, get: Ask, at: number, data: Uint8Array) {
 }
 
 /**
- * Вернуть SPI-флеш к копии там, где пишет наша прошивка: переписываются только отличающиеся секторы. Прибор уже остановлен haltForCopy.
+ * Вернуть SPI-флеш к копии там, где пишет наша прошивка: переписываются только отличающиеся секторы. Прибор уже остановлен haltAtStart.
  * Копия должна быть с этого прибора: сверяется ключ. Возвращает, сколько секторов переписано.
  */
 export async function restoreSpi(dap: Dap, copy: Uint8Array, progress: (share: number) => void): Promise<number> {
