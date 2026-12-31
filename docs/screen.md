@@ -146,6 +146,27 @@ Measure has ten items and nine fit on the screen: the list scrolls, and the titl
   turn Reference on and press RUN.
 - It isn't shown over a rolling signal: there is no trigger there and nothing to align with.
 
+## Cursors
+
+**To turn them on, hold MODE/OK for 0.6 s** with the menu closed. The same turns them off.
+
+![Two vertical and two horizontal lines, the difference at the top](cursors.png)
+
+Two vertical lines for time and two horizontal ones for voltage appear. The top left shows the distance between them:
+
+| On the screen | What it is |
+|---|---|
+| `Δt` | the time between the vertical lines |
+| `1/Δt` | the frequency, if there is exactly one period between them |
+| `ΔV` | the voltage between the horizontal lines |
+
+- **Move the first pair:** ←→ the vertical line, ↑↓ the horizontal one. Hold an arrow to move faster.
+- **Go to the second pair:** a short press of MODE/OK.
+- **Give the scale back to the arrows:** MODE/OK once more. The lines stay on the screen, and further presses go through position, level and the cursors again.
+
+The lines stay at their place on the screen, not on the signal: after changing the scale or shifting, move them again. They work both while running and after STOP.
+With the menu open `1/Δt` isn't shown. Cursors aren't remembered after power-off.
+
 ## Curve style
 
 **Curve style** (Menu, Display, Curve) is what fills the gaps when there are fewer samples than pixels.

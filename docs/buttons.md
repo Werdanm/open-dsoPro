@@ -45,7 +45,7 @@ If your finger slipped for a moment, the button still counts as held: if it was 
 **TRIG and RUN/STOP together** (press TRIG 0.2 s earlier) turn on Single from any mode, and the scope immediately waits for an event.
 
 What the arrow pad controls is highlighted in orange. In level mode the left and right arrows change
-the trigger type. In cursor mode OK switches between the first and the second pair, the arrow itself chooses the axis.
+the trigger type. In cursor mode OK switches between the first and the second pair, the arrow itself chooses the axis. [How to use cursors](screen.md#cursors).
 
 **After STOP** you can scroll the recording (position) and stretch it (scale). The bar at the top shows
 which part of it is on the screen. If the last frame has already been overwritten by a new capture, the scope waits for the next one,

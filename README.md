@@ -83,7 +83,11 @@ The trail fades in anything from 0.5 s to never. Averaging over 4, 16 or 64 fram
 ![Reference curve and live signal](docs/reference.png) ![Cursors](docs/cursors.png)
 
 **Reference** remembers a curve and draws it in pale green under the live one. It stays at its own volts and milliseconds even if you change the scale.
-There are also time and voltage cursors and nine measurements, over the screen or the whole recording. [More](docs/screen.md#reference-curve)
+[How to turn it on](docs/screen.md#reference-curve)
+
+**Cursors** measure the time and voltage between lines. To turn them on, hold MODE/OK for 0.6 s and move them with the arrows. [More](docs/screen.md#cursors)
+
+There are nine **measurements**, over the screen or the whole recording. [More](docs/screen.md#measurement-area)
 
 ### Saves a screenshot and the whole recording
 
