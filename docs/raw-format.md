@@ -1,6 +1,6 @@
-# Raw record format
+**English** · [Русский](ru/raw-format.md)
 
-[Russian version](ru/raw-format.md)
+# Raw record format
 
 The `.gz` file is ordinary: any archiver or Python's `gzip` unpacks it. Inside is one file, `dsoN.raw`:
 a 64-byte header and the points. All numbers are little-endian.

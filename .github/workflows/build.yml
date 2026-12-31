@@ -1,10 +1,10 @@
 # Собирает три файла: прошивку прибора, страницу управления и прошивку ESP32-C3. Скачать: вкладка Actions, нужный запуск, Artifacts.
 # Тесты здесь не идут: симулятору нужен Windows, а его минуты на бесплатном аккаунте расходуются быстрее. Их гоняет tools/run_tests.sh.
 name: Сборка
+# Запуск вручную (вкладка Actions, «Сборка», Run workflow) или по метке версии, например v0.3. На обычный пуш не запускается.
 on:
   push:
-    branches: [master]
-    paths-ignore: ['docs/**', '**.md']
+    tags: ['v*']
   workflow_dispatch:
 permissions:
   contents: read

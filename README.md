@@ -1,230 +1,232 @@
+**English** · [Русский](README.ru.md)
+
 # open-dsoPro
 
-**Открытая прошивка для карманного осциллографа FNIRSI DSO Pro.** Ловит одиночные и редкие события, показывает яркостью, где сигнал бывает чаще,
-хранит запись целиком и управляется из браузера по Wi-Fi. Ставится тоже из браузера, программы на компьютер не нужны.
+**Open firmware for the FNIRSI DSO Pro pocket oscilloscope.** It catches single and rare events, shows by brightness where the signal spends more time,
+keeps the whole recording and is controlled from a browser over Wi-Fi. It is installed from a browser too, no programs are needed on the computer.
 
-**Из железа нужны только плата ESP32-C3 за 2–3 доллара и кусок кабеля micro-USB.** Отладочные линии процессора выведены на разъём micro-USB
-прибора, поэтому разбирать его и паять внутри не обязательно.
+**The only hardware you need is an ESP32-C3 board for 2–3 dollars and a piece of micro-USB cable.** The debug lines of the processor are wired to the scope's
+micro-USB connector, so you don't have to open the scope or solder inside it.
 
-![Ширина импульсов плавно меняется, а на экране остаётся гаснущий след](docs/live.gif)
+![The pulse width changes smoothly and leaves a fading trail on the screen](docs/live.gif)
 
-*Ширина импульсов меняется, а прежние положения фронта гаснут постепенно: так работает Persistence.*
+*The pulse width changes, and the previous positions of the edge fade gradually: this is Persistence.*
 
-Выглядит эффектно, но работает только на быстрых развёртках, до 50 мкс/дел, и с короткой записью, 3072 точки вместо 24 576.
+It looks impressive, but works only on fast timebases, up to 50 µs/div, and with a short recording, 3072 points instead of 24,576.
 
-<details><summary>Почему так</summary>
+<details><summary>Why</summary>
 
-Всей оперативной памяти у процессора 48 КБ. Чтобы след копился и гаснул, прибор хранит яркость каждой точки графика: 300 × 200 точек по 4 бита,
-это 30 КБ. На саму запись остаётся 3072 выборки.
+The processor has only 48 KB of RAM. To let the trail build up and fade, the scope stores the brightness of every point of the plot: 300 × 200 points of 4 bits,
+which is 30 KB. That leaves 3072 samples for the recording itself.
 
-Запись должна покрыть весь экран. На 50 мкс/дел это 500 мкс, и 3072 выборок хватает на 6 млн в секунду. На развёртке медленнее пришлось бы
-измерять ещё реже, и короткие импульсы терялись бы между выборками. Поэтому там прибор рисует как в **Phosphor**: он показывает яркостью одну запись,
-отдельной памяти не требует, работает на любой развёртке и запись не укорачивает.
+The recording has to cover the whole screen. At 50 µs/div that is 500 µs, and 3072 samples are enough for 6 million per second. On a slower timebase the scope would have
+to sample even less often, and short pulses would be lost between samples. So there it draws as in **Phosphor**, which shows a single recording by brightness,
+needs no memory of its own, works on any timebase and doesn't shorten the recording.
 
-[Подробнее о Phosphor и Persistence](docs/ru/screen.md#люминофор)
+[More about Phosphor and Persistence](docs/screen.md#phosphor-and-persistence)
 
 </details>
 
-**[Поставить на свой прибор →](docs/ru/quick-start.md)**
+**[Install it on your scope →](docs/quick-start.md)**
 
-## Что умеет
+## What it can do
 
-### Видно, как сигнал ведёт себя во времени
-
-<table>
-<tr>
-<th width="50%">АМ, Phosphor</th>
-<th width="50%">Плавающая частота, Persistence</th>
-</tr>
-<tr>
-<td width="50%" valign="top"><img src="docs/phosphor-am.png" alt="АМ"></td>
-<td width="50%" valign="top"><img src="docs/persistence-fm.png" alt="ЧМ"></td>
-</tr>
-<tr>
-<td width="50%" valign="top">Чем дольше луч был в точке, тем она ярче: видна и огибающая, и заполнение</td>
-<td width="50%" valign="top">Захваты накладываются друг на друга: частое ярче, редкое бледнее. Видно, насколько гуляет фронт</td>
-</tr>
-</table>
-
-След гаснет за время от 0,5 с до бесконечности. Шум повторяющегося сигнала убирает усреднение по 4, 16 или 64 кадрам. [Подробнее](docs/ru/screen.md#люминофор)
-
-### Ловит нужное событие
+### Shows how a signal behaves over time
 
 <table>
 <tr>
-<th width="50%">Поймал</th>
-<th width="50%">Ждёт</th>
+<th width="50%">AM, Phosphor</th>
+<th width="50%">Drifting frequency, Persistence</th>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="docs/trigger-pulse.png" alt="Триггер нашёл импульс короче 10 мкс среди обычных"></td>
-<td width="50%" valign="top"><img src="docs/pulse-wait.png" alt="Ожидание импульса: глаз, 100 нс, ширина последнего 20 мкс"></td>
+<td width="50%" valign="top"><img src="docs/phosphor-am.png" alt="AM"></td>
+<td width="50%" valign="top"><img src="docs/persistence-fm.png" alt="FM"></td>
 </tr>
 <tr>
-<td width="50%" valign="top">Триггер настроен на импульс короче 10 мкс. Обычные, по 20 мкс, он пропускает, а короткий ставит в центр</td>
-<td width="50%" valign="top">Коротких пока нет. <b>Глаз и <code>100ns</code>:</b> прибор смотрит на вход без перерывов и заметит импульс от 100 нс. <b>Под ним <code>20µs</code>:</b> ширина последнего импульса, по ней видно, что не так с условием</td>
+<td width="50%" valign="top">The longer the beam stayed at a point, the brighter it is: both the envelope and the carrier are visible</td>
+<td width="50%" valign="top">Captures are laid over each other: frequent is brighter, rare is paler. You can see how far the edge wanders</td>
 </tr>
 </table>
 
-| Тип триггера | На что срабатывает |
+The trail fades in anything from 0.5 s to never. Averaging over 4, 16 or 64 frames removes the noise of a repeating signal. [More](docs/screen.md#phosphor-and-persistence)
+
+### Catches the event you need
+
+<table>
+<tr>
+<th width="50%">Caught</th>
+<th width="50%">Waiting</th>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/trigger-pulse.png" alt="The trigger found a pulse shorter than 10 µs among ordinary ones"></td>
+<td width="50%" valign="top"><img src="docs/pulse-wait.png" alt="Waiting for a pulse: the eye, 100 ns, the last width 20 µs"></td>
+</tr>
+<tr>
+<td width="50%" valign="top">The trigger is set to a pulse shorter than 10 µs. It skips the ordinary 20 µs ones and puts the short one in the center</td>
+<td width="50%" valign="top">No short ones yet. <b>The eye and <code>100ns</code>:</b> the scope watches the input without gaps and will notice a pulse from 100 ns. <b><code>20µs</code> below it:</b> the width of the last pulse, which shows what is wrong with the condition</td>
+</tr>
+</table>
+
+| Trigger type | Fires on |
 |---|---|
-| Rise | подъём |
-| Fall | спад |
-| Both | любой фронт |
-| Pulse high | высокий импульс короче или длиннее заданного |
-| Pulse low | низкий импульс короче или длиннее заданного |
+| Rise | a rising edge |
+| Fall | a falling edge |
+| Both | any edge |
+| Pulse high | a high pulse shorter or longer than the set width |
+| Pulse low | a low pulse shorter or longer than the set width |
 
-- **Режимы** Auto, Normal и Single, предзапись, Holdoff (пауза после запуска), фильтр шума.
-- **Если прибор может пропустить событие, он об этом скажет:** глаз станет красным, а рядом появится доля времени, когда прибор видит вход. [Подробнее](docs/ru/capture.md)
+- **Modes** Auto, Normal and Single, pretrigger, Holdoff (a pause after triggering), noise rejection.
+- **If the scope may miss an event, it says so:** the eye turns red, and next to it appears the share of time during which the scope sees the input. [More](docs/capture.md)
 
-### Сравнивает с эталоном
+### Compares with a reference
 
-![Опорная кривая и живой сигнал](docs/reference.png) ![Курсоры](docs/cursors.png)
+![Reference curve and live signal](docs/reference.png) ![Cursors](docs/cursors.png)
 
-**Reference** запоминает кривую и рисует её бледно-зелёной под живой. Она остаётся на своих вольтах и миллисекундах, даже если сменить масштаб.
-Есть и курсоры по времени и напряжению, и девять измерений, по экрану или по всей записи. [Подробнее](docs/ru/screen.md#опорная-кривая)
+**Reference** remembers a curve and draws it in pale green under the live one. It stays at its own volts and milliseconds even if you change the scale.
+There are also time and voltage cursors and nine measurements, over the screen or the whole recording. [More](docs/screen.md#reference-curve)
 
-### Сохраняет снимок и запись целиком
+### Saves a screenshot and the whole recording
 
-![Вопрос, что сохранить](docs/save.png) ![Список файлов](docs/files.png)
+![The question what to save](docs/save.png) ![File list](docs/files.png)
 
-- **PNG:** снимок экрана.
-- **Raw:** вся запись, до 24 576 точек. Её можно открыть на приборе или на компьютере, листать, растягивать и измерять, а на странице ещё и сохранить в CSV для Excel.
+- **PNG:** a screenshot.
+- **Raw:** the whole recording, up to 24,576 points. You can open it on the scope or on a computer, scroll, stretch and measure it, and on the page also save it as CSV for Excel.
 
-На приборе помещается 40–70 пар «снимок + запись». [Подробнее](docs/ru/storage.md)
+The scope holds 40–70 pairs of screenshot and recording. [More](docs/storage.md)
 
-### Управляется из браузера
+### Is controlled from a browser
 
 <table>
 <tr>
-<th width="50%">Экран и кнопки</th>
-<th width="50%">Файлы и записи</th>
+<th width="50%">Screen and buttons</th>
+<th width="50%">Files and recordings</th>
 </tr>
 <tr>
-<td width="50%" valign="top"><img src="docs/web-screen.png" alt="Страница: экран прибора"></td>
-<td width="50%" valign="top"><img src="docs/web-files.png" alt="Страница: просмотр записи"></td>
+<td width="50%" valign="top"><img src="docs/web-screen.png" alt="The page: scope screen"></td>
+<td width="50%" valign="top"><img src="docs/web-files.png" alt="The page: viewing a recording"></td>
 </tr>
 </table>
 
-Плата ESP32-C3, подключённая тремя проводами, отдаёт страницу по Wi-Fi: живой экран, все кнопки, файлы и обновление прошивки.
-Страница подстраивается под экран телефона, есть русский и английский язык. [Подробнее](docs/ru/development.md#управление-из-браузера)
+An ESP32-C3 board connected with three wires serves a page over Wi-Fi: live screen, all buttons, files and firmware update.
+The page adapts to a phone screen and is available in English and Russian. [More](docs/developer-guide.md#control-from-a-browser)
 
-### Крупно показывает, что изменилось
+### Shows in large type what has changed
 
-![Крупное окно с развёрткой](docs/popup-time.png) ![Крупное окно с чувствительностью](docs/popup.png)
+![Large popup with the timebase](docs/popup-time.png) ![Large popup with the sensitivity](docs/popup.png)
 
-Крупное окно видно издалека и при слабом зрении. По умолчанию вместо него небольшая плашка, которая почти не закрывает сигнал:
-выбирают в Menu, Display, Popup. [Подробнее](docs/ru/screen.md#окно-с-новым-значением)
+The large popup can be read from afar and with poor eyesight. By default there is a small plaque instead, which hardly covers the signal:
+choose it in Menu, Display, Popup. [More](docs/screen.md#popup-with-the-new-value)
 
-### И ещё
+### And also
 
-- До 20 млн выборок в секунду, развёртка от 100 нс до 50 с на клетку, медленные сигналы идут лентой.
-- **Peak** не теряет короткие импульсы на медленной развёртке (на снимке импульс 2 мкс), **HD** усредняет шум.
-- Калибровка нуля и вольт. Стрелки с зажатой кнопкой меняют настройки без меню.
-- Меню на русском и английском, тёмная и светлая темы.
+- Up to 20 million samples per second, timebase from 100 ns to 50 s per division, slow signals roll across the screen.
+- **Peak** doesn't lose short pulses on a slow timebase (a 2 µs pulse in the picture), **HD** averages out noise.
+- Zero and voltage calibration. Arrows with a button held down change settings without the menu.
+- Menu in English and Russian, dark and light themes.
 
-![Peak ловит импульс 2 мкс](docs/peak.png) ![Меню триггера](docs/menu.png) ![Светлая тема](docs/light.png)
+![Peak catches a 2 µs pulse](docs/peak.png) ![Trigger menu](docs/menu.png) ![Light theme](docs/light.png)
 
-Все снимки сделаны на настоящем приборе 31.12.2026, сигналы выдавал [генератор](docs/ru/development.md#проверка-на-настоящих-сигналах).
+All pictures were taken from a real scope on 31.12.2026, the signals came from a [generator](docs/developer-guide.md#testing-on-real-signals).
 
-## Подойдёт ли мой прибор
+## Will it fit my scope
 
-Нужен **FNIRSI DSO Pro** (DSO FNIRSI PRO, 5 МГц, 20 млн выборок/с) с процессором **GD32F103RCT6**. Прошивка проверена на одном таком приборе.
+You need an **FNIRSI DSO Pro** (DSO FNIRSI PRO, 5 MHz, 20 MSa/s) with a **GD32F103RCT6** processor. The firmware has been tested on one such scope.
 
-**Тот же прибор продают и под другими именами.** Обзоры [называют его](https://mysku.club/blog/aliexpress/71353.html) **ADS2050H**, встречается он и как DANIU ADS2050H.
-⚠ На них прошивку **никто не проверял**. Мы полагаем, что она заработает, если процессор тот же, а плата выглядит [так же, как наша](docs/board.jpg).
-Не подойдут DSO338 и ADS2031H, хотя их продают рядом: это другие приборы, на 200 млн выборок/с.
+**The same scope is sold under other names too.** Reviews [call it](https://mysku.club/blog/aliexpress/71353.html) (in Russian) **ADS2050H**, and it is also seen as DANIU ADS2050H.
+⚠ **Nobody has tested** the firmware on those. We believe it will work if the processor is the same and the board looks [the same as ours](docs/board.jpg).
+DSO338 and ADS2031H will not do, although they are sold side by side: they are different devices, 200 MSa/s.
 
-**Разбирать прибор не обязательно, но лучше перестраховаться:** открыть корпус, сравнить плату с фото и прочитать полную маркировку процессора.
-Страница перед стиранием тоже сверяет тип процессора, но плату она не видит.
+**You don't have to open the scope, but it is better to be safe:** open the case, compare the board with the photo and read the full marking of the processor.
+The page also checks the processor type before erasing, but it cannot see the board.
 
-**На заводскую прошивку можно вернуться.** Страница снимает её копию перед установкой и проверяет сохранённый файл. Сток из копии на нашем приборе уже возвращали.
-Советуем ставить open-dsoPro, **только если копия снята и проверена**: установка стирает заводскую прошивку, и вернуть её можно лишь из копии с этого же прибора.
+**You can return to the stock firmware.** The page copies it before installing and checks the saved file. We have already restored stock from a copy on our scope.
+We recommend installing open-dsoPro **only if the copy has been taken and checked**: installing erases the stock firmware, and it can be restored only from a copy of the same scope.
 
-## Как поставить
+## How to install
 
-Нужны плата ESP32-C3 с USB-кабелем, кусок кабеля micro-USB для прибора и компьютер с Chrome или Edge.
+You need an ESP32-C3 board with a USB cable, a piece of micro-USB cable for the scope and a computer with Chrome or Edge.
 
-1. Прошить ESP32-C3 через сайт, прямо из браузера. ⚠ Новую плату первый раз подключать к USB **с зажатой кнопкой BOOT**.
-2. Подключить её к своему Wi-Fi с телефона.
-3. Соединить её с разъёмом micro-USB осциллографа.
-4. Открыть страницу и нажать «Стереть сток и поставить».
+1. Flash the ESP32-C3 from a web site, right in the browser. ⚠ Connect a new board to USB for the first time **with the BOOT button held down**.
+2. Connect it to your Wi-Fi from a phone.
+3. Connect it to the micro-USB connector of the oscilloscope.
+4. Open the page and press “Erase stock and install”.
 
-**[Простая инструкция по шагам](docs/ru/quick-start.md).** Для ST-Link и командной строки: [Прошивка прибора](docs/ru/flashing.md).
+**[Simple step-by-step guide](docs/quick-start.md).** For ST-Link and the command line: [Flashing the scope](docs/flashing.md).
 
-## Кнопки
+## Buttons
 
-| Кнопка | Коротко | Долго |
+| Button | Short press | Long press |
 |---|---|---|
-| MODE/OK | что крутят стрелки: масштаб, положение, уровень | курсоры |
-| TRIG | Auto, Normal, Single | настройки триггера |
-| 50% | уровень на середину сигнала | всё в центр |
-| MENU | меню, внутри раздела назад | |
-| 1X/10X | делитель щупа | сохранить экран или запись |
-| AUTO | настроиться на сигнал | то же и всё в центр |
-| AC/DC, RUN/STOP | по надписи | |
+| MODE/OK | what the arrows change: scale, position, level | cursors |
+| TRIG | Auto, Normal, Single | trigger settings |
+| 50% | level to the middle of the signal | center everything |
+| MENU | menu, inside a section goes back | |
+| 1X/10X | probe attenuation | save the screen or the recording |
+| AUTO | adjust to the signal | the same and center everything |
+| AC/DC, RUN/STOP | as labeled | |
 
-Стрелки с зажатой кнопкой меняют её тонкие настройки: [все сочетания](docs/ru/buttons.md).
+Arrows with a button held down change its fine settings: [all combinations](docs/buttons.md).
 
-## Что знать до первых измерений
+## What to know before the first measurements
 
-- ⚠ **Сеть 220 В и инверторы:** развязки между щупом и USB, скорее всего, нет. [Прочитать про безопасность](docs/ru/hardware-limits.md#5-безопасность).
-- **Настоящей чувствительности лучше 200 мВ/дел у прибора нет:** 100 и 50 мВ/дел это растянутая картинка. Так и у стока.
-- **Щуп X10 может нарисовать выброс, которого нет.** [Как проверить](docs/ru/hardware-limits.md#1-щуп-x10-может-рисовать-выброс-которого-нет).
-- **С настройкой 20MSa/s режимы Normal и Single пропускают события:** одиночное поймается с вероятностью 26–39%. По умолчанию она выключена,
-  и поиск идёт без пауз на 15 млн/с. [Почему](docs/ru/capture.md#-с-настройкой-20msas-single-и-normal-пропускают-события).
+- ⚠ **220 V mains and inverters:** there is most likely no isolation between the probe and USB. [Read about safety](docs/hardware-limits.md#5-safety).
+- **The scope has no real sensitivity better than 200 mV/div:** 100 and 50 mV/div are a stretched picture. Stock does the same.
+- **An X10 probe may draw an overshoot that isn't there.** [How to check](docs/hardware-limits.md#1-the-x10-probe-may-draw-an-overshoot-that-isnt-there).
+- **With the 20MSa/s setting on, Normal and Single miss events:** a single one is caught with a probability of 26–39%. By default it is off,
+  and the search runs without gaps at 15 MSa/s. [Why](docs/capture.md#-with-20msas-on-single-and-normal-miss-events).
 
-## Чем отличается от стока
+## How it differs from stock
 
-| | Сток | open-dsoPro |
+| | Stock | open-dsoPro |
 |---|---|---|
-| Глубина записи | около 1500 точек | **до 24 576** |
-| Normal и Single | до 10 мс/дел | **до 500 мс/дел** |
-| Триггер | фронт или спад | **ещё оба фронта и ширина импульса** |
-| Послесвечение | до 8 последних кадров | **от 0,5 с до бесконечности** |
-| Курсоры, опорная кривая, усреднение | не найдены | **есть** |
-| Сохранение | **до 300 штук**, по 310 точек кривой | 40–70 пар: снимок PNG и **вся запись** |
-| Управление из браузера | нет | **есть** |
-| Проверка | **серийная прошивка** | один прибор |
+| Recording depth | about 1500 points | **up to 24,576** |
+| Normal and Single | up to 10 ms/div | **up to 500 ms/div** |
+| Trigger | rising or falling edge | **also both edges and pulse width** |
+| Persistence | up to 8 last frames | **from 0.5 s to infinity** |
+| Cursors, reference curve, averaging | not found | **yes** |
+| Saving | **up to 300**, 310 curve points each | 40–70 pairs: PNG screenshot and **the whole recording** |
+| Control from a browser | no | **yes** |
+| Testing | **production firmware** | one scope |
 
-Сток описан по разбору его кода, рядом на одном сигнале приборы не сравнивались. [Полное сравнение](docs/ru/vs-stock.md)
+Stock is described from an analysis of its code; the two were not compared side by side on the same signal. [Full comparison](docs/vs-stock.md)
 
-## Состояние проекта
+## Project status
 
-Версия 0.3, работает на настоящем приборе с 24.12.2026.
+Version 0.3, running on a real scope since 24.12.2026.
 
-- **Долгая проверка:** 114 минут случайных сигналов и настроек без падений и потерянных выборок, поймано 1224 события из 1224.
-- **Частота** на проверенных сигналах от 100 Гц до 8 МГц верна до 0,1%. Выше примерно 6–8 МГц, смотря по выборке, прибор сам помечает её знаком вопроса.
-- **Установка поверх стока из браузера** прошла на приборе 30.12.2026.
-- **Возврат на сток со страницы** из копии, снятой с этого же прибора, прошёл там же 30.12.2026.
-- **Не проверено:** точность вольт с мультиметром.
+- **Long run:** 114 minutes of random signals and settings without crashes or lost samples, 1224 events caught out of 1224.
+- **Frequency** on the tested signals from 100 Hz to 8 MHz is right within 0.1%. Above roughly 6–8 MHz, depending on the sample rate, the scope itself marks it with a question mark.
+- **Installing over stock from a browser** worked on the scope on 30.12.2026.
+- **Returning to stock from the page**, from a copy taken from the same scope, worked there on 30.12.2026 too.
+- **Not verified:** voltage accuracy against a multimeter.
 
-[Результаты проверок](docs/ru/development.md#результаты-soakpy)
+[Test results](docs/developer-guide.md#soakpy-results)
 
-## Документация
+## Documentation
 
-**Владельцу прибора**
+**For the owner of the scope**
 
-| Документ | Что там |
+| Document | What is in it |
 |---|---|
-| [Простая инструкция](docs/ru/quick-start.md) | поставить прошивку через браузер |
-| [Кнопки](docs/ru/buttons.md) | все нажатия и сочетания |
-| [Захват и триггер](docs/ru/capture.md) | как поймать событие, выборка и глубина, Peak и HD |
-| [Экран](docs/ru/screen.md) | Phosphor и Persistence, усреднение, опорная кривая, вид линии |
-| [Файлы, настройки, калибровка, батарея](docs/ru/storage.md) | что и где хранится, калибровка нуля и вольт |
-| [Ограничения железа](docs/ru/hardware-limits.md) | чего прошивкой не исправить, безопасность |
-| [Сравнение со стоком](docs/ru/vs-stock.md) | полная таблица |
+| [Simple guide](docs/quick-start.md) | install the firmware from a browser |
+| [Buttons](docs/buttons.md) | all presses and combinations |
+| [Capture and trigger](docs/capture.md) | how to catch an event, sample rate and depth, Peak and HD |
+| [Screen](docs/screen.md) | Phosphor and Persistence, averaging, reference curve, curve style |
+| [Files, settings, calibration, battery](docs/storage.md) | what is stored and where, zero and voltage calibration |
+| [Hardware limits](docs/hardware-limits.md) | what firmware cannot fix, safety |
+| [Comparison with stock](docs/vs-stock.md) | the full table |
 
-**Если нужно глубже**
+**If you want to go deeper**
 
-| Документ | Что там |
+| Document | What is in it |
 |---|---|
-| [Прошивка прибора](docs/ru/flashing.md) | ST-Link, ключ активации, возврат на сток, самопроверка |
-| [Прошивка ESP32-C3](docs/ru/esp32.md) | сборка, Wi-Fi, ограничения, если не работает |
-| [Для разработчика](docs/ru/development.md) | сборка, симулятор, управление с ПК, проверки, устройство прошивки |
-| [Формат сырой записи](docs/ru/raw-format.md) | что внутри `.gz` |
+| [Flashing the scope](docs/flashing.md) | ST-Link, activation key, returning to stock, self-test |
+| [ESP32-C3 firmware](docs/esp32.md) | building, Wi-Fi, limitations, troubleshooting |
+| [Developer guide](docs/developer-guide.md) | building, simulator, control from a PC, checks, how the firmware works |
+| [Raw record format](docs/raw-format.md) | what is inside the `.gz` |
 
-Попробовать без прибора можно в симуляторе: `pio run -e sim -t exec`.
+You can try it without a scope in the simulator: `pio run -e sim -t exec`.
 
-## Лицензия
+## License
 
-[MIT](LICENSE). Проект не связан с FNIRSI. Прошивка поставляется как есть: вы ставите её на свой страх и риск.
+[MIT](LICENSE). The project is not affiliated with FNIRSI. The firmware is provided as is: you install it at your own risk.
