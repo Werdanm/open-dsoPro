@@ -3,6 +3,7 @@ import { Dap } from './dap.ts';
 import { type Key, kHeight, kKeys, kWidth, Scope } from './scope.ts';
 import { copySpi, haltAtStart, keyEmpty, letRun, restoreSpi, sameDevice, type SpiCopy, StillHeld } from './stock.ts';
 import { crc32, type Image, inspect, installed, installOverStock, interrupted, moreRam, parseImage, parseStock, restoreFlash, update } from './flash.ts';
+import { NoAnswer, NoStore, putStored, stored } from './store.ts';
 import { FilePanel, save as saveFile } from './files.ts';
 import { Painter } from './screen.ts';
 import { decimal, type Lang, put, setLang, t } from './lang.ts';
@@ -106,7 +107,7 @@ async function open(ready?: Dap): Promise<boolean> {
     say(() => t('status.connected'));
     wanted = true;
     void watch(mine);
-    if (tab === 'firmware') void showCurrent();
+    void showFirmware();
     return true;
   } catch (e) {
     dap?.close();
@@ -220,7 +221,7 @@ function openTab(next: typeof tab) {
   $('tabs').style.setProperty('--i', String(kTabs.indexOf(tab)));
   setMenu(false);
   files.setVisible(tab === 'files');
-  if (tab === 'firmware') void showCurrent();
+  void showFirmware();
 }
 for (const t of kTabs) $(`tab-${t}`).onclick = e => { openTab(t); (e.currentTarget as HTMLElement).blur(); };
 
@@ -272,7 +273,7 @@ function lockButtons() {
   connect.disabled = opening || flashing;
   host.disabled = opening || flashing || !!link;
   document.body.dataset.link = opening || flashing ? 'busy' : link ? 'on' : 'off';
-  pick.disabled = flashing;
+  pick.disabled = replace.disabled = flashing || opening;
   updateButton.disabled = opening || flashing || !image;
   spiButton.disabled = opening || flashing;
   spiCheck.disabled = flashing || !spi;
@@ -282,10 +283,110 @@ function lockButtons() {
   installButton.disabled = opening || flashing || !image;
 }
 
+const replace = $<HTMLButtonElement>('replace'), replaceFile = $<HTMLInputElement>('replaceFile');
+const tellStored = line($('stored')), tellChoice = line($('choice')), tellStore = line($('storeStatus')), tellStock = line($('stockChoice'));
+let asked32 = '', holder = '';                               // у какой ESP32 прошивку уже узнали; какая её точно хранит, даже если сейчас молчит
+let byHand = false;                                          // image выбрали файлом: прошивкой из ESP32 его не подменять
+let stopLoading = new AbortController();
+let loading: Promise<void> = Promise.resolve();
+
+/** Где лежит прошивка. Страницу отдала эта же плата: вместе с портом, у симулятора он не 80. */
+const storeAt = (address: string) => address === location.hostname ? location.host : address;
+const sentence = (s: string) => /[.!?…]$/.test(s) ? s : `${s}.`;
+
+function chosen32(next: Image) {
+  byHand = false;
+  choose(next, () => t('store.source'));
+}
+/** Писать пока нечего. Объяснение нужно в обоих разделах, откуда пишут: «Прошивка» и «Сток». */
+function noImage(why: () => string, bad = false, whyStock = why) {
+  if (image) return;
+  tellChoice(why, bad);
+  tellStock(whyStock, bad);
+}
+
+/** Узнать, какая прошивка лежит в ESP32: её и пишут кнопки «Обновить» и «Стереть сток и поставить». */
+function loadStored() {
+  return loading = loading.then(async () => {
+    const address = host.value.trim(), { signal } = stopLoading;
+    if (flashing || address === asked32 || !/^[\w.-]+$/.test(address)) return;
+    noImage(() => t('store.reading'));
+    try {
+      const next = await stored(storeAt(address), signal);
+      if (flashing || signal.aborted) return;                // после операции её finally спросит снова
+      asked32 = holder = address;
+      $('storeCard').hidden = false;
+      pick.hidden = !byHand;
+      tellStored(() => t('store.version', { version: title(next) }));
+      if (!byHand) chosen32(next);
+    } catch (e) {
+      if (flashing || signal.aborted) return;
+      const why = sentence((e as Error).message), away = e instanceof NoStore || e instanceof NoAnswer;
+      if (!away) asked32 = address;
+      if (!away || e instanceof NoAnswer && e.holds) holder = address;
+      const holds = holder === address;
+      $('storeCard').hidden = !holds;
+      pick.hidden = holds && !byHand;
+      if (!away) {                                           // файл в ESP32 негодный
+        tellStored(() => why, true);
+        noImage(() => t('store.damaged', { error: why }), true);
+      } else if (holds) {
+        const text = () => e instanceof NoAnswer && e.holds ? why : t('store.lost');
+        tellStored(text, true);
+        noImage(text, true);
+      } else noImage(() => `${why} ${t('page.chooseTheFirmwareBin')}`, true, () => `${why} ${t('page.chooseInFirmware')}`);
+    }
+  });
+}
+async function showFirmware() {
+  if (tab !== 'firmware' && tab !== 'stock') return;
+  await loadStored();
+  if (tab === 'firmware') void showCurrent();
+}
+
+replace.onclick = () => { replace.blur(); replaceFile.click(); };
+replaceFile.onchange = async () => {
+  const picked = replaceFile.files?.[0];
+  replaceFile.value = '';
+  if (!picked || flashing || opening) return;
+  const address = host.value.trim(), bar = $<HTMLProgressElement>('storeProgress');
+  flashing = true;
+  lockButtons();
+  try {
+    const next = parseImage(new Uint8Array(await picked.arrayBuffer()));
+    bar.hidden = false;
+    tellStore(() => t('store.writing'));
+    asked32 = '';                                            // при сбое там может оказаться другое: спросить снова
+    try { chosen32(await putStored(storeAt(address), next)); } catch (e) { if (!byHand) image = null; throw e; }
+    tellStore(() => t('store.done', { version: title(next) }));
+  } catch (e) {
+    tellStore(() => (e as Error).message, true);
+  } finally {
+    flashing = false;
+    bar.hidden = true;
+    lockButtons();
+    void showFirmware();
+  }
+};
+// Адрес сменили: прошивка прежней платы не в счёт, и ждать её ответа незачем.
+host.onchange = () => {
+  stopLoading.abort();
+  stopLoading = new AbortController();
+  asked32 = holder = '';
+  byHand = false;
+  image = null;
+  $('storeCard').hidden = true;
+  pick.hidden = true;
+  tellStore(() => '');
+  noImage(() => t('store.reading'));
+  lockButtons();
+  void showFirmware();
+};
+
 function choose(next: Image, from: () => string) {
   image = next;
-  put($('choice'), () => t('firmware.willWrite', { version: title(next), source: from() }));
-  put($('stockChoice'), () => t('firmware.willWriteInstall', { version: title(next) }));
+  tellChoice(() => t('firmware.willWrite', { version: title(next), source: from() }));
+  tellStock(() => t('firmware.willWriteInstall', { version: title(next) }));
   lockButtons();
 }
 
@@ -327,6 +428,7 @@ async function flash(next: Image) {
   const old = link;
   let dap: Dap | null = null;
   try {
+    tellStore(() => '');                                     // «ещё не обновлён» больше не верно
     tell(() => t('update.checking'));
     const info = old && await Promise.race([old.scope.info().catch(() => null), sleep(2000).then(() => null)]);
     const battery = Number(info?.get('battery') ?? -1);
@@ -362,7 +464,7 @@ async function flash(next: Image) {
     flashing = false;
     progress.hidden = true;
     lockButtons();
-    void showCurrent();
+    void showFirmware();
   }
 }
 
@@ -409,7 +511,7 @@ async function saveSpi() {
     flashing = false;
     bar.hidden = true;
     lockButtons();
-    void showCurrent();
+    void showFirmware();
   }
 }
 spiButton.onclick = () => void saveSpi();
@@ -465,7 +567,7 @@ async function grab2() {
     flashing = false;
     varBar.hidden = true;
     lockButtons();
-    void showCurrent();
+    void showFirmware();
   }
 }
 var2.onclick = () => void grab2();
@@ -509,7 +611,7 @@ async function restore(what: () => string, write: (dap: Dap, progress: (share: n
     flashing = false;
     backBar.hidden = true;
     lockButtons();
-    void showCurrent();
+    void showFirmware();
   }
 }
 
@@ -560,6 +662,7 @@ async function install(next: Image, copy: SpiCopy | null) {
   const old = link;
   let dap: Dap | null = null, halted = false, writing = false;
   try {
+    tellStore(() => '');
     tellInstall(() => t('install.connecting'));
     say(() => t('install.running'));
     dap = old && await quiet(old);
@@ -590,7 +693,7 @@ async function install(next: Image, copy: SpiCopy | null) {
     flashing = false;
     installBar.hidden = true;
     lockButtons();
-    void showCurrent();
+    void showFirmware();
   }
 }
 installButton.onclick = () => { if (image) void install(image, spiSaved ? spi : null); };
@@ -601,17 +704,10 @@ file.onchange = async () => {
   const chosen = file.files?.[0];
   file.value = '';
   if (!chosen) return;
-  try { choose(parseImage(new Uint8Array(await chosen.arrayBuffer())), () => t('firmware.fromFile', { file: chosen.name })); tell(() => ''); } catch (e) { tell(() => (e as Error).message, true); }
+  try { choose(parseImage(new Uint8Array(await chosen.arrayBuffer())), () => t('firmware.fromFile', { file: chosen.name })); byHand = true; tell(() => ''); } catch (e) { tell(() => (e as Error).message, true); }
   void showCurrent();
 };
 addEventListener('beforeunload', e => { if (flashing) e.preventDefault(); });
-
-// build.mjs кладёт в страницу собранную рядом прошивку: сжатую, в base64.
-const packed = document.getElementById('image')?.textContent;
-if (packed) void (async () => {
-  const gz = Uint8Array.from(atob(packed.trim()), c => c.charCodeAt(0));
-  choose(parseImage(new Uint8Array(await new Response(new Blob([gz]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer())), () => t('firmware.embedded'));
-})().catch(e => tell(() => (e as Error).message, true));
 
 function setTheme(value: string) {
   theme.value = value;

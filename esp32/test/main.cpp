@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "dap.hpp"
+#include "store.hpp"
 #include "ws.hpp"
 
 using Bytes = std::vector<uint8_t>;
@@ -298,12 +299,27 @@ void web() {
     CHECK(ws::allowed("null", "dsopro.local", true) && !ws::allowed("null", "dsopro.local", false) && ws::allowed("", "10.0.0.1:3240", false));
     CHECK(ws::allowed("http://dsopro", "dsopro", false) && !ws::allowed("http://evil", "evil", true) && !ws::allowed("http://dsopro.evil.com", "dsopro.evil.com", true));
     CHECK(ws::allowed({""}, {"dsopro.local"}) && !ws::allowed({"", true}, {"dsopro.local"}) && !ws::allowed({""}, {"", true}) && !ws::allowed({"null"}, {"dsopro.local"}));
+    const ws::Field host{"dsopro.local"};
+    CHECK(ws::allowed(ws::Field{"null"}, host, true) && !ws::allowed(ws::Field{"http://evil.com"}, host, true) && !ws::allowed(ws::Field{"", true}, host, true));
     CHECK(ws::trim("  a b \t") == "a b" && ws::trim("   ").empty() && ws::trim("").empty());
     CHECK(ws::quoted("a\"\\\n") == "\"a\\\"\\\\\\u000a\"");
 }
 
+void shelf() {
+    CHECK(store::crc32((const uint8_t*)"123456789", 9) == 0xCBF43926);
+    const store::Mark m = store::mark(219448, 7);
+    CHECK(store::usable(m, 7) == 219448);
+    CHECK(!store::usable(m, 8));                              // плату перепрошили: вшитая прошивка теперь другая
+    store::Mark blank, bad = m;
+    std::memset(&blank, 0xFF, sizeof blank);
+    CHECK(!store::usable(blank, 7) && !store::usable(blank, ~0u));   // загрузка оборвалась: сектор отметки стёрт
+    bad.size += 4;
+    CHECK(!store::usable(bad, 7));
+    CHECK(!store::usable(store::mark(store::kMost + 1, 7), 7) && !store::usable(store::mark(100, 7), 7));
+}
+
 int main() {
-    transfers(); matching(); ownCommands(); cutStream(); letters(); broken(); web();
+    transfers(); matching(); ownCommands(); cutStream(); letters(); broken(); web(); shelf();
     std::printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

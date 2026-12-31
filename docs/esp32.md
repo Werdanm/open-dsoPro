@@ -12,20 +12,33 @@ If you only want to install the ready-made firmware, the [simple guide](quick-st
 ⚠ **Connect a new board to USB for the first time with the BOOT button held down**, otherwise you won't be able to flash it. After flashing, reconnect it without BOOT.
 
 ```
+pio run -e dsopro                     the scope firmware, it goes into the ESP32 firmware
 npm install --prefix web
-npm run build --prefix web            the page, it goes into the firmware
+npm run build --prefix web            the page, it goes there too
 pio run -d esp32 -e c3 -t upload      the ESP32 is connected over USB with a cable that has data lines
 ```
 
 Without building: download the files from the [latest release](https://github.com/Werdanm/open-dsoPro/releases/latest), no GitHub sign-in needed. Builds between releases are started by hand,
 their files are on the Actions tab, under Artifacts: these need a sign-in and are kept for 30 days.
 
-- `esp32c3-full.bin`: everything for the ESP32-C3 in one file, the page is already inside. To write it: `esptool --chip esp32c3 write-flash 0 esp32c3-full.bin`.
+- `esp32c3-full.bin`: everything for the ESP32-C3 in one file, the page and the scope firmware are already inside. To write it: `esptool --chip esp32c3 write-flash 0 esp32c3-full.bin`.
   **This erases the Wi-Fi settings on the board.** From a browser, without esptool: [simple guide](quick-start.md#3-flash-the-esp32-c3).
-- `scope.html`: the page separately, with the scope firmware inside.
-- `dsopro-firmware.bin`: the scope firmware, chosen in the “Firmware” section of the page.
+- `dsopro-firmware.bin`: the scope firmware separately. It is put into the ESP32 from the page, see below.
+- `scope.html`: the page separately, there is no firmware inside. Needed only to open it from the computer.
 
 If the port doesn't appear, reconnect USB with BOOT held down as well. Updating the ESP32 over Wi-Fi is not available yet.
+
+## The scope firmware in the ESP32
+
+The board keeps one scope firmware for the “Firmware” and “Stock” sections of the page, which write it to the scope. At first it is the one built into the ESP32 firmware.
+“Replace with a file from the computer” puts another one there, up to 256 KB, without flashing the board; the scope itself isn't touched.
+
+- The page checks the file before sending it and reads it back afterwards. If the transfer is interrupted, the board returns to the built-in firmware.
+- The replacement survives switching off. After the ESP32 is flashed with a build that has another scope firmware inside, the built-in one is used again: otherwise an old file would hide the new version.
+- Before erasing anything in the scope, the page downloads the whole firmware and checks it. Losing Wi-Fi during the download is harmless.
+- Address: `http://dsopro.local/firmware.bin`, GET returns the firmware, POST replaces it. The built-in one is sent compressed, so save it with `curl --compressed`. Other sites are refused by the same rule as for controlling the scope.
+
+Verified on an ESP32-C3 on 31.12.2026: reading, replacing, an interrupted replacement, the refusal of other sites, and updating the board itself with the Wi-Fi settings kept. Updating the scope from this copy has been verified only with the simulator, switching the power off during a replacement has not been verified.
 
 ## Setting up Wi-Fi
 
@@ -43,7 +56,7 @@ While someone is connected to `open-dsoPro`, it doesn't look for the first 5 min
 - **One program controls the scope.** A second tab, a phone or `scope.py` is refused until the first one is closed.
 - **There is no password protection.** Anyone connected to the same Wi-Fi network can control the scope. The password of the `open-dsoPro` network is the same on all boards.
 - **The board doesn't let other sites in.** To the browser, a page opened as a file from disk is no different from another site, so it doesn't work either.
-  It can be allowed with a checkbox on `/wifi`: this is needed only if you open `scope.html` from the computer and not from the board. But then any site open in the browser will be able to control the scope and erase its firmware.
+  It can be allowed with a checkbox on `/wifi`: this is needed only if you open `scope.html` from the computer and not from the board. But then any site open in the browser will be able to control the scope, erase its firmware and replace the one in the ESP32.
 - By a name like `dsopro.lan`, which some routers assign, the page opens but cannot control the scope: use `dsopro.local` or the IP.
 
 ## If it doesn't work

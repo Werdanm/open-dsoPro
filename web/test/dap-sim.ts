@@ -1,9 +1,11 @@
 // Вместо ESP32: принимает от страницы команды CMSIS-DAP и отдаёт обращения к памяти симулятору прибора (src/sim/debugger.cpp).
-// Посмотреть страницу без платы: npm run sim, затем адрес 127.0.0.1.
+// С нашей прошивкой (own) отдаёт и страницу, и прошивку осциллографа, как esp32/src/main.cpp.
+// Посмотреть страницу без платы: npm run sim, затем http://127.0.0.1:8080
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
 import { readFileSync } from 'node:fs';
-import { createServer } from 'node:http';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { connect, type AddressInfo, type Socket } from 'node:net';
 import { resolve } from 'node:path';
 import { imageCrc } from '../src/flash.ts';
@@ -244,6 +246,10 @@ export type Fake = {
   exchanges: number;                                         // сколько было обменов с памятью
   late: ((request: Buffer) => number) | null;                // то же, что fail, но обмен выполняется, теряется только ответ
   fail: ((request: Buffer) => number) | null;                // на каком обращении оборвать обмен, 0 = не обрывать, -1 = прибор молчит
+  // Прошивки внутри ESP32: вшитая и загруженная. spoil: портить загружаемую, cut: оборвать следующий GET или POST на середине,
+  // off: не отвечать, delay: сколько мс думать, fromDisk: пускать ли страницу с диска.
+  store: { builtIn: Buffer | null; put: Buffer | null; spoil: boolean; cut: '' | 'GET' | 'POST'; off: boolean; delay: number; fromDisk: boolean };
+  serve(q: IncomingMessage, r: ServerResponse): Promise<void>;
   hangUp(): void;                                            // оборвать соединение, как при пропаже Wi-Fi
   close(): void;
 };
@@ -397,7 +403,36 @@ export async function start(signal: string | null = 'sine', port = 0, own = fals
     return out;
   }
 
-  const server = createServer(), sockets = new Set<import('node:stream').Duplex>();
+  const store: Fake['store'] = { builtIn: null, put: null, spoil: false, cut: '', off: false, delay: 0, fromDisk: false };
+  async function serve(q: IncomingMessage, r: ServerResponse) {
+    if (!own) { r.destroy(); return; }                       // у wireless-esp8266-dap страницы нет
+    if (q.url === '/') { r.setHeader('Content-Type', 'text/html; charset=utf-8'); r.end(readFileSync(resolve(import.meta.dirname, '../dist/scope.html'))); return; }
+    if (q.url !== '/firmware.bin') { r.writeHead(302, { Location: '/' }).end(); return; }
+    if (store.delay) await new Promise(ok => setTimeout(ok, store.delay));
+    if (store.off) { r.destroy(); return; }
+    const from = q.headers.origin, disk = from === 'null' || from === 'file://', cut = store.cut === q.method;
+    if (cut) store.cut = '';
+    if (disk) r.setHeader('Access-Control-Allow-Origin', '*');
+    if (from && !(disk ? store.fromDisk : from === `http://${q.headers.host}`)) { r.writeHead(403).end('The request is not from this page'); return; }
+    if (q.method === 'POST') {
+      const size = Number(q.headers['content-length']);      // размер плата проверяет до того, как стереть прежнюю
+      if (size < 2048 || size > 256 * 1024) { r.writeHead(400).end('Not a scope firmware: wrong size'); return; }
+      store.put = null;
+      if (cut) { r.destroy(); return; }
+      const parts: Buffer[] = [];
+      for await (const d of q) parts.push(d);
+      const all = Buffer.concat(parts);
+      if (store.spoil) all[3000] ^= 1;
+      store.put = all;
+      r.end('ok');
+      return;
+    }
+    if (!store.put && !store.builtIn) { r.writeHead(302, { Location: '/' }).end(); return; }   // так отвечает прошивка ESP32 из выпуска 0.3
+    r.setHeader('Content-Type', 'application/octet-stream');
+    if (cut) { r.write((store.put ?? store.builtIn!).subarray(0, 5000), () => r.destroy()); return; }
+    if (store.put) r.end(store.put); else { r.setHeader('Content-Encoding', 'gzip'); r.end(gzipSync(store.builtIn!)); }
+  }
+  const server = createServer((q, r) => void serve(q, r).catch(() => r.destroy())), sockets = new Set<import('node:stream').Duplex>();
   server.on('upgrade', async (req, s) => {
     s.on('error', () => {});
     for (let i = 0; own && sockets.size && i < 20; i++) await new Promise(ok => setTimeout(ok, 50));   // своя прошивка ждёт, пока уйдёт прошлый
@@ -432,7 +467,7 @@ export async function start(signal: string | null = 'sine', port = 0, own = fals
   });
   await new Promise<void>(ok => server.listen(port, '127.0.0.1', ok));
   const fake: Fake = {
-    port: (server.address() as AddressInfo).port, chip, writes: [], exchanges: 0, late: null, fail: null,
+    port: (server.address() as AddressInfo).port, chip, writes: [], exchanges: 0, late: null, fail: null, store, serve,
     hangUp() { for (const s of sockets) s.destroy(); },
     close() { server.close(); server.closeAllConnections(); for (const s of sockets) s.destroy(); sim?.kill(); },
   };
@@ -440,6 +475,8 @@ export async function start(signal: string | null = 'sine', port = 0, own = fals
 }
 
 if (import.meta.main) {
-  await start(process.argv[2] ?? 'sine', 3240);
-  console.log('Симулятор ждёт страницу dist/scope.html, адрес 127.0.0.1. Остановить: Ctrl+C');
+  const fake = await start(process.argv[2] ?? 'sine', 3240, true);
+  try { fake.store.builtIn = readFileSync(resolve(import.meta.dirname, '../../.pio/build/dsopro/firmware.bin')); } catch { console.log('Прошивки осциллографа нет: pio run -e dsopro'); }
+  createServer((q, r) => void fake.serve(q, r).catch(() => r.destroy())).listen(8080, '127.0.0.1');
+  console.log('Страница: http://127.0.0.1:8080. Остановить: Ctrl+C');
 }

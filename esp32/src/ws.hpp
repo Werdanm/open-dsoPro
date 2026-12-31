@@ -92,7 +92,7 @@ inline bool allowed(std::string_view origin, std::string_view host, bool file) {
 
 /** Заголовок, прочитанный библиотекой сервера. bad: он есть, но прочитать не удалось, например слишком длинный. Это не то же, что его нет. */
 struct Field { std::string value; bool bad = false; };
-inline bool allowed(const Field& origin, const Field& host) { return !origin.bad && !host.bad && allowed(origin.value, host.value, false); }
+inline bool allowed(const Field& origin, const Field& host, bool file = false) { return !origin.bad && !host.bad && allowed(origin.value, host.value, file); }
 
 inline std::string_view trim(std::string_view s) {
     while (!s.empty() && std::isspace(uint8_t(s.front()))) s.remove_prefix(1);

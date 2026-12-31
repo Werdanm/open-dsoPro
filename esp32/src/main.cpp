@@ -7,18 +7,21 @@
 #include <WiFi.h>
 #include <atomic>
 #include <esp_http_server.h>
+#include <esp_partition.h>
 
 #include "server.hpp"
+#include "store.hpp"
 #include "ws.hpp"
 
 extern const uint8_t pageStart[] asm("_binary__pio_scope_html_gz_start"), pageEnd[] asm("_binary__pio_scope_html_gz_end");
+extern const uint8_t scopeStart[] asm("_binary__pio_firmware_bin_gz_start"), scopeEnd[] asm("_binary__pio_firmware_bin_gz_end");
 extern const uint8_t setupStart[] asm("_binary_src_setup_html_start"), setupEnd[] asm("_binary_src_setup_html_end");
 
 namespace {
 constexpr char kName[] = "dsopro", kOwnNet[] = "open-dsoPro", kOwnPassword[] = "dsopro123";   // пароль описан в документации
 constexpr uint32_t kGiveUpMs = 20'000, kOwnOffMs = 60'000;
 constexpr uint32_t kRetryMs = 12'000, kGuestMs = 300'000, kGuestRetryMs = 60'000;   // как часто искать свою сеть; гостю первые 5 минут не мешать
-Preferences store;
+Preferences prefs;
 DNSServer dns;
 bool own = false, ownOk = false;                             // своя сеть нужна; библиотека подтвердила, что включила её
 uint32_t since = 0;                                          // с какого времени связь есть или её нет
@@ -30,7 +33,7 @@ SemaphoreHandle_t lock;                                      // сеть мен�
 struct Lock { Lock() { xSemaphoreTake(lock, portMAX_DELAY); } ~Lock() { xSemaphoreGive(lock); } };
 
 // Пробел в конце дописывает клавиатура телефона, а сетей с настоящим пробелом по краям почти не бывает.
-String ssid() { String s = store.getString("ssid"); s.trim(); return s; }
+String ssid() { String s = prefs.getString("ssid"); s.trim(); return s; }
 
 volatile uint8_t reason = 0;                                 // почему не удалось подключиться, код WIFI_REASON
 const char* why() {                                          // эти строки и ответы fail() переводит setup.html: менять вместе
@@ -66,7 +69,7 @@ void ownNet(bool on) {
 }
 
 void join() {
-    const String name = ssid(), password = store.getString("password");
+    const String name = ssid(), password = prefs.getString("password");
     WiFi.disconnect();
     tried = millis();
     if (name.length()) WiFi.begin(name.c_str(), password.length() ? password.c_str() : nullptr);
@@ -145,8 +148,8 @@ esp_err_t postWifi(httpd_req_t* r) {
     httpd_resp_sendstr(r, "ok");
     delay(300);                                               // ответу надо уйти до смены сети
     Lock l;
-    store.putString("ssid", name.c_str());
-    store.putString("password", password.c_str());
+    prefs.putString("ssid", name.c_str());
+    prefs.putString("password", password.c_str());
     reason = 0;
     tries = 2;
     since = millis();
@@ -161,7 +164,64 @@ esp_err_t postFile(httpd_req_t* r) {
     if (!body(r, d, sizeof d, n)) return ESP_FAIL;
     fromDisk = n == 1 && d[0] == '1';
     Lock l;
-    store.putBool("file", fromDisk);
+    prefs.putBool("file", fromDisk);
+    return httpd_resp_sendstr(r, "ok");
+}
+// ---- прошивка осциллографа: страница забирает её отсюда и кладёт сюда другую. Обработчики сервер вызывает по одному.
+const esp_partition_t* shelf = nullptr;
+size_t shelved = 0;                                          // сколько байт загружено со страницы, 0: отдаём вшитую
+uint32_t builtIn = 0;
+uint8_t piece[store::kSector];
+
+void findShelf() {
+    builtIn = store::crc32(scopeStart, scopeEnd - scopeStart);
+    shelf = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "scope");
+    store::Mark m;
+    if (shelf && esp_partition_read(shelf, 0, &m, sizeof m) == ESP_OK) shelved = store::usable(m, builtIn);
+}
+/** Страница, открытая файлом с диска, для браузера чужая: без этого заголовка он не покажет ей даже отказ. */
+bool admit(httpd_req_t* r) {
+    const ws::Field origin = field(r, "Origin");
+    if (origin.value == "null" || origin.value == "file://") httpd_resp_set_hdr(r, "Access-Control-Allow-Origin", "*");
+    return ws::allowed(origin, field(r, "Host"), fromDisk);
+}
+esp_err_t getScope(httpd_req_t* r) {
+    if (!admit(r)) return refuse(r);
+    httpd_resp_set_type(r, "application/octet-stream");
+    httpd_resp_set_hdr(r, "Cache-Control", "no-store");
+    if (!shelved) {
+        httpd_resp_set_hdr(r, "Content-Encoding", "gzip");
+        return httpd_resp_send(r, reinterpret_cast<const char*>(scopeStart), scopeEnd - scopeStart);
+    }
+    for (size_t at = 0; at < shelved; at += sizeof piece) {
+        const size_t n = std::min(sizeof piece, shelved - at);
+        if (esp_partition_read(shelf, store::kSector + at, piece, n) != ESP_OK ||
+            httpd_resp_send_chunk(r, reinterpret_cast<const char*>(piece), ssize_t(n)) != ESP_OK) return ESP_FAIL;   // связь закроется, страница увидит обрыв
+    }
+    return httpd_resp_send_chunk(r, nullptr, 0);
+}
+esp_err_t postScope(httpd_req_t* r) {
+    if (!admit(r)) return refuse(r);
+    const size_t size = r->content_len;
+    if (size < store::kLeast || size > store::kMost) return fail(r, "400 Bad Request", "Not a scope firmware: wrong size");
+    if (!shelf) return fail(r, "500 Internal Server Error", "No room for the firmware");
+    shelved = 0;
+    bool ok = esp_partition_erase_range(shelf, 0, store::kSector) == ESP_OK;   // отметка пропадает первой, а новая пишется последней
+    for (size_t at = 0; ok && at < size;) {
+        const size_t n = std::min(sizeof piece, size - at);
+        for (size_t have = 0; have < n;) {
+            const int k = httpd_req_recv(r, reinterpret_cast<char*>(piece) + have, n - have);
+            if (k <= 0) return ESP_FAIL;
+            have += size_t(k);
+        }
+        ok = esp_partition_erase_range(shelf, store::kSector + at, store::kSector) == ESP_OK &&
+             esp_partition_write(shelf, store::kSector + at, piece, n) == ESP_OK;
+        at += n;
+    }
+    const store::Mark m = store::mark(size, builtIn);
+    ok = ok && esp_partition_write(shelf, 0, &m, sizeof m) == ESP_OK;
+    if (!ok) return fail(r, "500 Internal Server Error", "The ESP32 flash did not accept the firmware");
+    shelved = size;
     return httpd_resp_sendstr(r, "ok");
 }
 esp_err_t lost(httpd_req_t* r, httpd_err_code_t) {            // сюда попадает и проверка интернета, которую делает телефон
@@ -177,8 +237,8 @@ void setup() {
     Serial.begin(115200);
     Serial.setTxTimeoutMs(0);                                 // без компьютера на USB вывод просто теряется, ждать его нельзя
     lock = xSemaphoreCreateMutex();
-    store.begin("wifi");
-    fromDisk = store.getBool("file", false);
+    prefs.begin("wifi");
+    fromDisk = prefs.getBool("file", false);
     WiFi.onEvent([](arduino_event_id_t, arduino_event_info_t e) {
         const uint8_t code = e.wifi_sta_disconnected.reason;
         if (code != WIFI_REASON_ASSOC_LEAVE && code != WIFI_REASON_STA_LEAVING) reason = code;   // это мы отключились сами
@@ -191,6 +251,7 @@ void setup() {
     WiFi.setSleep(false);                                     // иначе каждый обмен ждал бы пробуждения радио, до 100 мс
     if (ssid().length()) join(); else ownNet(true);
     if (MDNS.begin(kName)) MDNS.addService("http", "tcp", 80);
+    findShelf();
     httpd_handle_t h = nullptr;
     httpd_config_t c = HTTPD_DEFAULT_CONFIG();
     c.stack_size = 8192;
@@ -206,6 +267,8 @@ void setup() {
     on("/api/wifi", HTTP_POST, postWifi);
     on("/api/scan", HTTP_POST, postScan);
     on("/api/file", HTTP_POST, postFile);
+    on("/firmware.bin", HTTP_GET, getScope);
+    on("/firmware.bin", HTTP_POST, postScope);
     httpd_register_err_handler(h, HTTPD_404_NOT_FOUND, lost);
     startDapServer();
 }

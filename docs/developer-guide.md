@@ -106,15 +106,15 @@ With [our own ESP32 firmware](esp32.md) the board itself serves the page at `htt
   wireless-esp8266-dap then doesn't keep the given frequency but runs without pauses, and the scope doesn't answer.
   On timebases faster than 20 ms/div every screenshot restarts the capture.
 - Apart from firmware updates, the page writes only to the “mailbox” in the scope's RAM. Presses act like real ones and may change settings.
-- Without a board: `pio run -s -e sim`, `npm run sim --prefix web`, address `127.0.0.1`. The fake scope starts with empty flash: first press “Update”
+- Without a board: `pio run -s -e sim`, `pio run -e dsopro`, `npm run build --prefix web`, `npm run sim --prefix web`, then open `http://127.0.0.1:8080`. The fake scope starts with empty flash: first press “Update”
   in the “Firmware” section.
 - Verified on the scope: connecting, a screenshot, drawing the curve, reading, viewing and deleting files, a short press of MENU with the mouse and a key,
   updating the firmware, [installing over stock](flashing.md#installing-over-stock-from-the-page). Long and paired presses, an interrupted update and its repetition have been verified only with the simulator.
 
 ### Updating the firmware from the page
 
-The “Firmware” section writes `firmware.bin` without Python and OpenOCD. The firmware built before `npm run build --prefix web` is embedded in the page itself,
-another one can be taken from the computer. The version is set in `src/core/version.hpp`, the build number is the checksum of the file: it differs between two builds of one version.
+The “Firmware” section writes the scope firmware without Python and OpenOCD. There is no firmware in the page: it takes the one [stored in the ESP32](esp32.md#the-scope-firmware-in-the-esp32), shows its version
+and can replace it with a file. With wireless-esp8266-dap there is nowhere to store it, so the page asks for a `firmware.bin` from the computer. The version is set in `src/core/version.hpp`, the build number is the checksum of the file: it differs between two builds of one version.
 
 - `web/src/flash.ts` does the work: it halts the processor and drives the flash controller itself through the debugger. The scope firmware takes no part,
   so one that crashed or doesn't start can be updated too. The SPI flash with the files, settings and the stock key isn't touched.

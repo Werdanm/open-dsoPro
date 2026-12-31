@@ -34,7 +34,7 @@ jobs:
           key: platformio-${{ runner.os }}-${{ hashFiles('platformio.ini', 'esp32/platformio.ini') }}
       - run: pip install platformio==6.2.0 esptool==5.4.0
 
-      # Порядок важен: прошивка прибора вкладывается в страницу, а страница в прошивку ESP32.
+      # Порядок важен: прошивка прибора и страница вкладываются в прошивку ESP32.
       - name: Прошивка прибора
         run: pio run -e dsopro
       - name: Страница

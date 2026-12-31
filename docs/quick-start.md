@@ -158,8 +158,14 @@ What the buttons do is described in [a separate table](buttons.md).
 
 ## Updating later
 
-The oscilloscope firmware is inside the ESP32 firmware. So download `esp32c3-full.bin` from the [new release](https://github.com/Werdanm/open-dsoPro/releases/latest), unplug the cable from the oscilloscope
-and repeat step 3: this erases the Wi-Fi settings of the board. Then plug the cable back in and press “Update” in the **“Firmware”** section of the page. The NRST wire is not needed for this; the files, settings and calibration of the oscilloscope are kept.
+The cable stays in place, the NRST wire is not needed.
+
+1. Download `dsopro-firmware.bin` from the [new release](https://github.com/Werdanm/open-dsoPro/releases/latest).
+2. On the page, in the **“Firmware”** section, press “Replace with a file from the computer” and choose this file. It is stored in the ESP32, the oscilloscope is not touched yet.
+3. Press “Update” in the same section. The files, settings and calibration of the oscilloscope are kept.
+
+If the release changes the page or the ESP32 firmware, or the section has no “Firmware in the ESP32” block (as in release 0.3), unplug the cable from the oscilloscope and repeat step 3 of this guide
+with the new `esp32c3-full.bin`: the oscilloscope firmware is inside it too. This erases the Wi-Fi settings of the board. Then plug the cable back in and press “Update”.
 
 ## If it doesn't work
 

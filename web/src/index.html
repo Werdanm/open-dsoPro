@@ -213,15 +213,26 @@
     <p id="current" data-i18n="firmware.connectToSee"></p>
     <div class="card stack">
       <h3 data-i18n="page.updateOpenDsopro"></h3>
-      <p id="choice" data-i18n="page.chooseTheFirmwareBin"></p>
+      <p id="choice"></p>
       <div class="row">
         <button id="update" class="main" disabled data-i18n="page.update"></button>
-        <button id="pick" data-i18n="page.pickAFileFrom"></button>
+        <button id="pick" hidden data-i18n="page.pickAFileFrom"></button>
         <input id="file" type="file" accept=".bin" hidden>
       </div>
       <progress id="progress" max="1" value="0" hidden></progress>
       <p id="flashStatus" role="status"></p>
       <p class="hint" data-i18n="page.filesSettingsAndCalibration"></p>
+    </div>
+    <div class="card stack" id="storeCard" hidden>
+      <h3 data-i18n="page.firmwareInTheEsp32"></h3>
+      <p id="stored"></p>
+      <div class="row">
+        <button id="replace" data-i18n="page.replaceWithAFile"></button>
+        <input id="replaceFile" type="file" accept=".bin" hidden>
+      </div>
+      <progress id="storeProgress" max="1" hidden></progress>
+      <p id="storeStatus" role="status"></p>
+      <p class="hint" data-i18n="page.replacingDoesNotTouch"></p>
     </div>
   </section>
 

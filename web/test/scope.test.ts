@@ -8,6 +8,7 @@ import { parseRecording, seconds, toCsv, unpackRecording, volts } from '../src/r
 import { Dap } from '../src/dap.ts';
 import { imageCrc, inspect, installed, installOverStock, moreRam, parseImage, parseStock, restoreFlash, update } from '../src/flash.ts';
 import { copySpi, haltAtStart, keyEmpty, letRun, sameDevice, restoreSpi, StillHeld } from '../src/stock.ts';
+import { NoAnswer, NoStore, putStored, stored } from '../src/store.ts';
 import { type Key, Scope, unpack } from '../src/scope.ts';
 import { type Chip, start, type Fake } from './dap-sim.ts';
 
@@ -610,6 +611,65 @@ function firmwareFile(size: number, version: string, seed: number) {
   d.writeUInt32LE(imageCrc(d, 0x144), 0x144);
   return new Uint8Array(d);
 }
+
+test('прошивка внутри ESP32: вшитая, замена, порча, отказ', async () => {
+  const own = await start(null, 0, true), other = await start(null, 0, false);
+  try {
+    const at = `127.0.0.1:${own.port}`, first = firmwareFile(60_000, '0.3', 1), second = parseImage(firmwareFile(70_004, '0.4', 2));
+    await assert.rejects(stored(at), NoStore);               // прошлая прошивка ESP32 отвечает на этот адрес страницей
+    own.store.builtIn = Buffer.from(first);
+    assert.deepEqual((await stored(at)).data, first);
+    assert.equal((await putStored(at, second)).id, second.id);
+    assert.equal((await stored(at)).version, '0.4');
+    own.store.spoil = true;
+    await assert.rejects(putStored(at, parseImage(first)), /испорчен/);
+    await assert.rejects(stored(at), e => !(e instanceof NoStore));   // файл там негодный, но заменить его можно
+    own.store.spoil = false;
+    await putStored(at, second);
+    await assert.rejects(putStored(at, { ...second, data: new Uint8Array(100) }), /wrong size/);
+    assert.equal((await stored(at)).id, second.id);          // отказ по размеру прежнюю не трогает
+    const link = (holds: boolean) => (e: unknown) => e instanceof NoAnswer && e.holds === holds;
+    own.store.cut = 'GET';
+    await assert.rejects(stored(at), link(true));            // пришла половина: такая прошивка дальше не идёт
+    assert.equal((await stored(at)).id, second.id);
+    own.store.cut = 'POST';
+    await assert.rejects(putStored(at, second), link(true));
+    assert.deepEqual((await stored(at)).data, first);        // замена оборвалась: снова вшитая
+    await assert.rejects(stored(`127.0.0.1:${other.port}`), link(false));
+    const stop = new AbortController();
+    own.store.delay = 5000;
+    const late = stored(at, stop.signal), from = performance.now();
+    stop.abort();
+    await assert.rejects(late, NoAnswer);
+    assert.ok(performance.now() - from < 1000);
+    own.store.delay = 0;
+  } finally {
+    own.close();
+    other.close();
+  }
+});
+
+test('прошивка внутри ESP32: чужому сайту и странице с диска отказ', async () => {
+  const own = await start(null, 0, true), real = globalThis.fetch;
+  const as = (origin: string) => { globalThis.fetch = (url, init) => real(url, { ...init, headers: { origin } }); };
+  try {
+    const at = `127.0.0.1:${own.port}`, first = parseImage(firmwareFile(60_000, '0.3', 1));
+    own.store.builtIn = Buffer.from(first.data);
+    for (const origin of ['http://evil.com', 'null']) {
+      as(origin);
+      await assert.rejects(stored(at), e => e instanceof NoStore && /с диска/.test(e.message));
+      await assert.rejects(putStored(at, first), NoStore);
+      assert.equal(own.store.put, null);
+    }
+    own.store.fromDisk = true;
+    assert.equal((await stored(at)).id, first.id);
+    as(`http://${at}`);
+    assert.equal((await putStored(at, first)).id, first.id);
+  } finally {
+    globalThis.fetch = real;
+    own.close();
+  }
+});
 
 test('файл прошивки: целый, обрезанный, чужой', () => {
   const good = firmwareFile(5000, '0.3', 1);
