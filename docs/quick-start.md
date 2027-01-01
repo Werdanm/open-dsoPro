@@ -14,7 +14,7 @@ everything is done in a browser. Details and other ways: [Flashing the scope](fl
 - **You don't have to open the scope, but it is better to be safe:** open the case, compare the board with [a photo of ours](board.jpg) and read the full
   marking of the processor, it must be `GD32F103RCT6`. If the board or the processor is different, don't flash.
 - **A scope under another name,** for example ADS2050H: not tested. We believe it will work if the processor and the board are the same.
-- For the flashing itself you will have to open the scope only if the page asks for the NRST wire: it is not on the micro-USB connector.
+- You don't have to open the scope to flash it.
 
 ## What you need
 
@@ -90,8 +90,7 @@ The traces from D− and D+ of the connector (bottom right) go to the processor 
 | NRST | 7 | GPIO5 |
 | GND | | GND |
 
-The NRST wire is not always needed: only if the stock firmware has turned off communication over SWDIO and SWCLK. You can start with three wires,
-the page will tell you if the fourth is needed.
+SWDIO, SWCLK and GND are enough. NRST is a spare: it helps only if the page does not find a scope that is on.
 
 </details>
 
@@ -154,7 +153,8 @@ The RU and EN buttons at the top of the setup page switch its language.
 
 1. Unplug the ESP32 from USB. **Disconnect the oscilloscope probe from any circuits.** The battery must be charged.
 2. Plug the cable into the oscilloscope all the way, connect the ESP32 to USB, switch the oscilloscope on.
-3. Open the oscilloscope page (`http://dsopro.local`, or without Wi-Fi the one opened by “Use over USB”), the **“Stock”** section, “Install over stock”.
+3. Open the oscilloscope page (`http://dsopro.local`, or without Wi-Fi the one opened by “Use over USB”), the page connects to the board and finds the oscilloscope by itself. The top says “It has the stock firmware”, press **“Install open-dsoPro”** next to it.
+   If it says “Not found”, switch the oscilloscope on and wait a few seconds: the page keeps looking by itself.
 
 Then follow the steps on the page:
 
@@ -170,7 +170,7 @@ What the buttons do is described in [a separate table](buttons.md).
 
 ## Updating later
 
-The cable stays in place, the NRST wire is not needed.
+The cable stays in place.
 
 1. Download `esp32c3-full.bin` from the [new release](https://github.com/Werdanm/open-dsoPro/releases/latest).
 2. On the page, in the **“Firmware”** section, find “Firmware of the ESP32 itself”, press “Update the ESP32 with a file” and choose this file. Wait for “Done” and reload the page.
@@ -191,8 +191,8 @@ of this guide. This erases the Wi-Fi settings of the board. Then plug the cable 
 | Writing the firmware to the ESP32 was interrupted | this can't damage the board: connect it with the BOOT button held down and flash it again |
 | No `open-dsoPro` network after flashing with a file | unplug USB and plug it in again; check that the address was `0`; bring the phone right up to the board; download fresh firmware: with old versions the signal of some boards was not visible. [More](esp32.md#if-it-doesnt-work) |
 | `dsopro.local` doesn't open | open the address you wrote down in step 3 or find it in the router; the computer must be in the same network |
-| “The ESP32 answers but the scope does not” | switch the oscilloscope on, check that the micro-USB plug is all the way in and that the green and white wires are not swapped, then the GND contact |
-| The page asks to check NRST | connect or check the NRST wire, GPIO5 |
+| The oscilloscope is “Not found” | switch the oscilloscope on, check that the micro-USB plug is all the way in, then the GND contact and the soldering. If the green and white wires are swapped, the board corrects it by itself, no need to resolder |
 | The oscilloscope screen froze after a failed attempt | switch the oscilloscope off and on |
-| “ESP32 to scope link failure” | make the wires shorter, check the GND and SWCLK contacts |
-| Writing stopped after the erase | the scope won't start, this can be fixed: power it, open the “Firmware” section and press “Update” |
+| “The link to the scope is unreliable” | make the wires shorter, check the GND and SWCLK contacts |
+| Writing stopped after the erase | the scope won't start, this can be fixed: power it, press “Finish the firmware” at the top, then “Update” |
+| After returning to stock it says `NOT FINAL !!!` | this is not an error, [stock works fully](flashing.md#not-final-and-read-protection) |

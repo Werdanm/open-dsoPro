@@ -82,22 +82,24 @@ With [our own ESP32 firmware](esp32.md) the board itself serves the page at `htt
 The same firmware also works [over USB](esp32.md#over-usb), then the page is opened from a file. With wireless-esp8266-dap:
 
 1. Build: `npm install --prefix web`, then `npm run build --prefix web`. You get one file, `web/dist/scope.html`.
-2. Open it in Edge or Chrome, enter the ESP32 address and press the connect button. If the name `dap.local` isn't found, enter the IP.
+2. Open it in Edge or Chrome, enter the ESP32 address in the settings and press “Connect the board over Wi-Fi”. If the name `dap.local` isn't found, enter the IP.
    Close `scope.py` and OpenOCD meanwhile: the ESP32 works with only one program.
 
 - A button can be held down, as on the scope. From the keyboard: arrows, Enter, M, R, A, C, X, T, H (50%). Two at once: hold T and press the arrows.
 - **The page draws the curve itself.** The scope sends not screen pixels but what the screen is made of: 300 columns of the curve, the scale, labels and marks,
   about 3 KB instead of tens. The capture isn't restarted. **The curve arrives in 24 ms, the page refreshes 14–18 times a second:**
   measured on the scope from a laptop, an AM signal at 5 ms/div. The scope itself makes 8 recordings a second there, 7 with the page, no samples are lost.
-- **The copy of the SPI flash** in the “Stock” section is needed for returning to stock. If stock has turned SWD off, NRST is needed for it too. The scope stops for a minute or two,
+- **The copy of the SPI flash** in the “Stock” section is needed for returning to stock. If the page does not find a scope that is on, NRST is needed for it too. The scope stops for a minute or two,
   the page reads 2 MB twice, compares and saves a file, then asks you to choose it and checks it against what was read. Nothing is written to the scope.
   Installing over stock is described in [flashing.md](flashing.md#installing-over-stock-from-the-page).
 - The menu, the file list and open pictures can't be described this way: while they are on the screen, the page takes ordinary screenshots. The screenshot button takes one too;
   it repeats the screen pixel by pixel, and then that is what gets saved.
 - The beam brightness in Phosphor mode is approximate on the page: it is estimated from the column height, while the scope computes it from the recording.
   Persistence is accumulated on the page and contains only the curves that reached it, so it is better to look for a rare event on the scope itself.
-- Sections on the left panel: “Screen”, “Files”, “Calibration”, “Firmware”, “Stock”, “Settings”. The button with three bars collapses the panel to icons, on a narrow screen it opens the list of sections. The light on the connect button: gray no connection, yellow busy, green connected. The settings hold the ESP32 address, the theme (light, dark or as in the system; the colors are taken from the scope) and the [Wi-Fi of the board](esp32.md#setting-up-wi-fi): network, link quality, transmit power. The scope buttons and keys
+- Sections on the left panel: “Screen”, “Files”, “Calibration”, “Firmware”, “Stock”, “Settings”. The button with three bars collapses the panel to icons, on a narrow screen it opens the list of sections. The settings hold the ESP32 address, the theme (light, dark or as in the system; the colors are taken from the scope) and the [Wi-Fi of the board](esp32.md#setting-up-wi-fi): network, link quality, transmit power. The scope buttons and keys
   work only in the “Screen” section, in the others the curve isn't requested. The “Firmware” section updates [the scope](#updating-the-firmware-from-the-page) and [the ESP32 itself](esp32.md#updating-the-esp32-itself).
+- **Two rows at the top** are visible in every section: “ESP32 board” and “Oscilloscope”. Each says what is going on and has a button with the next step. The page connects to the board by itself if this board served it or the USB port
+  was chosen before, and then looks for the scope. It recognizes stock by the read protection of the flash, or without protection by its text `NOT FINAL`, and offers to install open-dsoPro. The scope is only read. If the scope is not found, the search repeats every three seconds. The states are described in `web/src/state.ts`.
 - **The page language** is switched by the RU and EN buttons at the bottom of the side panel, on a narrow screen in the list of sections. The choice is remembered, the connection to the scope isn't broken.
   An error message already shown may stay in the previous language. The language of the scope itself is set on it separately.
 - **Files:** a recording and a screenshot with the same number stand in one row. Screenshots are downloaded as `dso12.png`, recordings as `dso12.gz`, the same files as from `scope.py get`.

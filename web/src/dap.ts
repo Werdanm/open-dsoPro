@@ -24,13 +24,19 @@ const kNoTarget = 7;                                         // на прово�
 
 const u32 = (v: number) => [v & 255, v >>> 8 & 255, v >>> 16 & 255, v >>> 24];
 
+/** До платы не достучались или связь с ней пропала: прибор тут ни при чём. */
+export class NoBoard extends Error {}
+/** Плата на связи, но прибором через неё управляет кто-то другой. */
+export class Taken extends Error {}
 /** Обращение к памяти не прошло. ops: сколько операций из списка точно выполнено. */
 export class TransferError extends Error {
   readonly ops: number;
+  readonly silent: boolean;                                  // на проводах тишина: прибор выключен или не подключён
   constructor(ack: number, ops: number) {
     super(ack === kNoTarget ? t('dap.noTarget')
                             : t('dap.linkFailure', { code: ack }));
     this.ops = ops;
+    this.silent = ack === kNoTarget;
   }
 }
 
@@ -54,14 +60,14 @@ function openWeb(host: string, port: number): Promise<Wire> {
       close: () => ws.close(),
     };
     const timer = setTimeout(() => {
-      fail(new Error(t('dap.noReply')));
+      fail(new NoBoard(t('dap.noReply')));
       ws.close();
     }, 5000);
     ws.onopen = () => { clearTimeout(timer); ok(wire); };
     ws.onmessage = e => wire.onmessage?.(new Uint8Array(e.data as ArrayBuffer));
     ws.onclose = e => {
       clearTimeout(timer);
-      fail(new Error(t('dap.noConnection')));
+      fail(new NoBoard(t('dap.noConnection')));
       wire.onclose?.(kRefused[e.code]?.());
     };
   });
@@ -78,7 +84,7 @@ export class Dap {
   private torn = false;                                      // данные пришли целиком, но связь после них надо восстановить
   private lost = false;                                      // последний обмен не удался и связь ещё не восстановлена
 
-  private gone = t('error.linkLost');
+  why: Error = new NoBoard(t('error.linkLost'));             // почему связи больше нет
   private own = false;                                       // на ESP32 наша прошивка: обмениваться можно реже
 
   private constructor(wire: Wire, again: () => Promise<Wire>) {
@@ -86,8 +92,8 @@ export class Dap {
     this.again = again;
     wire.onmessage = reply => this.waiting.shift()?.ok(reply);
     wire.onclose = why => {
-      this.gone = why ?? this.gone;
-      for (const w of this.waiting.splice(0)) w.fail(new Error(this.gone));
+      if (why) this.why = why === t('dap.busy') || why === t('usb.gone') ? new Taken(why) : new NoBoard(why);
+      for (const w of this.waiting.splice(0)) w.fail(this.why);
       this.onclose?.();
     };
   }
@@ -118,13 +124,13 @@ export class Dap {
   }
 
   private async send(...bytes: number[]): Promise<Uint8Array> {
-    if (!this.isOpen) throw new Error(this.gone);
+    if (!this.isOpen) throw this.why;
     let timer;
     try {
       const reply = await new Promise<Uint8Array>((ok, fail) => {
         this.waiting.push({ ok, fail });
         timer = setTimeout(() => {
-          fail(new Error(t('dap.stoppedAnswering')));
+          fail(new NoBoard(t('dap.stoppedAnswering')));
           this.wire.close();                                 // опоздавший ответ достался бы следующей команде
         }, 5000);
         this.wire.send(new Uint8Array(bytes));

@@ -1,21 +1,23 @@
 // Страница: экран прибора и его кнопки.
-import { Dap } from './dap.ts';
+import { Dap, NoBoard, Taken } from './dap.ts';
 import { type Key, kHeight, kKeys, kWidth, Scope } from './scope.ts';
 import { copySpi, haltAtStart, keyEmpty, letRun, restoreSpi, sameDevice, type SpiCopy, StillHeld } from './stock.ts';
-import { crc32, type Image, inspect, installed, installOverStock, interrupted, moreRam, parseImage, parseStock, restoreFlash, update } from './flash.ts';
+import { crc32, type Image, inspect, installed, installOverStock, moreRam, parseImage, parseStock, recognize, restoreFlash, update } from './flash.ts';
 import { NoAnswer, NoStore, putStored, stored } from './store.ts';
 import { parseBoard, renew } from './board.ts';
 import { CalibrationPanel } from './calibration.ts';
 import { FilePanel, save as saveFile } from './files.ts';
 import { Painter } from './screen.ts';
+import { blame, type ScopeKind, view } from './state.ts';
 import { bind, decimal, type Lang, put, setLang, t } from './lang.ts';
-import { type Cable, choosePort, knownPort, openUsb, type Port, samePort, usbWorks } from './usb.ts';
+import { type Cable, choosePort, knownPort, openUsb, type Port, samePort, usbWorks, watchPorts } from './usb.ts';
 import { asker, type Ask, type Check, check, join, kPowers, kUsualPower, type Net, NoNet, poor, reason, scan, type Step, tryPower, tunePower } from './wifi.ts';
 import { readVariant2 } from './transfer/image.ts';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
-const form = $<HTMLFormElement>('form'), host = $<HTMLInputElement>('host'), connect = $<HTMLButtonElement>('connect'), byUsb = $<HTMLButtonElement>('usb');
-const status = $('status'), speed = $('speed'), screen = $<HTMLCanvasElement>('screen'), pad = $<HTMLFieldSetElement>('keys');
+const form = $<HTMLFormElement>('form'), host = $<HTMLInputElement>('host'), byUsb = $<HTMLButtonElement>('usb');
+const boardGo = $<HTMLButtonElement>('boardGo'), scopeGo = $<HTMLButtonElement>('scopeGo');
+const speed = $('speed'), screen = $<HTMLCanvasElement>('screen'), pad = $<HTMLFieldSetElement>('keys');
 const shot = $<HTMLButtonElement>('shot'), live = $<HTMLInputElement>('live'), save = $<HTMLButtonElement>('save');
 
 const files = new FilePanel(), calibration = new CalibrationPanel();
@@ -47,7 +49,6 @@ const held = new Map<string, Key>();                         // кто держ�
 const sleep = (ms: number) => new Promise<void>(ok => setTimeout(ok, ms));
 /** Строка на странице. Текст функцией: при смене языка он строится заново. */
 const line = (el: HTMLElement) => (text: () => string, bad = false) => { put(el, text); el.classList.toggle('bad', bad); };
-const say = line(status);
 
 const painter = new Painter(screen);
 const small = document.createElement('canvas');              // снимок точка в точку, его и сохраняем
@@ -68,66 +69,134 @@ function draw(px: Uint16Array) {
   save.disabled = false;
 }
 
+// ---------------------------------------------------------------- две строки наверху: плата и осциллограф
+
+const served = location.protocol === 'http:';                // страницу отдала сама плата
+let board: 'off' | 'busy' | 'on' = 'off';
+let scopeKind: ScopeKind = 'none';
+let pictured = false;                                        // на экране страницы уже была картинка с прибора: она там и остаётся
+const noBoardYet = () => t(served ? 'link.boardOffHere' : wifiWorks ? usbWorks ? 'link.boardOffAny' : 'link.boardOffWifi' : usbWorks ? 'link.boardOff' : 'link.noUsb');
+let boardText = noBoardYet, boardBad = false, scopeText: (() => string) | null = null;
+
+function setBoard(next: typeof board, text?: () => string) {
+  board = next;
+  boardBad = next === 'off' && !!text;
+  boardText = text ?? (next === 'off' ? noBoardYet : () => t(next === 'busy' ? 'link.boardSearch' : port ? 'link.boardUsb' : 'link.boardWifi'));
+  if (next === 'on' && scopeKind === 'none') scopeKind = 'idle';
+  if (next === 'off' && !link && scopeKind !== 'work') scopeKind = 'none';
+  showLinks();
+}
+function setScope(kind: ScopeKind, text: typeof scopeText = null) {
+  scopeKind = kind === 'idle' && board !== 'on' ? 'none' : kind;
+  scopeText = text;
+  showLinks();
+  lockButtons();
+}
+/** Связи с прибором нет, и вот почему. */
+function setTrouble(e: Error) {
+  const kind = blame(e);
+  if (kind === 'none') { setScope('none'); setBoard('off', () => e.message); } else setScope(kind, kind === 'failed' ? () => e.message : null);
+}
+
+function showLinks() {
+  const on = board === 'on', v = view(scopeKind, tab), text = scopeText ?? (() => v.text ? t(v.text) : '');
+  $('boardRow').dataset.mark = boardBad ? 'bad' : board;
+  put($('boardText'), boardText);
+  // Страница с самой платы по Wi-Fi: отключаться незачем, другого пути к плате у неё нет.
+  boardGo.hidden = board === 'busy' || (on ? served && !port && !usbWorks : !wifiWorks);
+  put(boardGo, () => t(on ? 'link.stop' : 'link.goWifi'));
+  boardGo.classList.toggle('main', !on && (served || !usbWorks));
+  byUsb.hidden = board !== 'off' || !usbWorks;
+  byUsb.classList.toggle('main', !served);
+  $('scopeRow').dataset.mark = v.mark;
+  put($('scopeText'), text);
+  scopeGo.hidden = !v.button;
+  put(scopeGo, () => v.button ? t(v.button) : '');
+  scopeGo.classList.toggle('main', v.act !== 'stop');
+
+  const mirror = on ? scopeGo : byUsb.hidden || served ? boardGo : byUsb;   // на пустом экране то же самое, крупно
+  $('idle').hidden = !!link || pictured && !['stock', 'foreign', 'interrupted'].includes(scopeKind);
+  put($('idleWho'), () => t(on ? 'link.scope' : 'link.board'));
+  put($('idleText'), on ? text : boardText);
+  put($('idleGo'), () => mirror.textContent ?? '');
+  $('idleGo').hidden = mirror.hidden;
+  $('idleGo').onclick = () => mirror.click();
+}
+
 function setLink(next: typeof link) {
   link = next;
   pad.disabled = shot.disabled = !next;
-  put($('connectText'), () => next ? t('connect.disconnect') : t('connect.connect'));
-  connect.classList.toggle('main', !next);
-  if (next) $('idle').hidden = true;                         // дальше на экране остаётся последняя картинка
+  if (next) pictured = true;
   lockButtons();
   files.setScope(next?.scope ?? null);
   calibration.setScope(next?.scope ?? null);
 }
 
-function drop(message: () => string, bad = false) {
+/** why нет: попросил пользователь. */
+function drop(why?: Error) {
   const old = link;
   releaseAll();
   setLink(null);
-  say(message, bad);
+  if (why) setTrouble(why); else setScope('idle');
   old?.dap.close();
 }
 
 async function dial(attach = (dap: Dap) => dap.connect()) {
   const address = host.value.trim(), usb = port;
-  if (!usb && !/^[\w.-]+$/.test(address)) throw new Error(t('error.badAddress'));
   if (usb) await loading;                                    // порт могли открыть, чтобы прочитать прошивку из ESP32
-  const dap = await (usb ? Dap.over(async () => cable = await openUsb(port = await samePort(usb))) : Dap.open(address));
-  try { await attach(dap); } catch (e) { dap.close(); throw e; }
+  if (board !== 'on') setBoard('busy');
+  let dap: Dap;
+  try {
+    if (!usb && !/^[\w.-]+$/.test(address)) throw new NoBoard(t('error.badAddress'));
+    dap = await (usb ? Dap.over(async () => cable = await openUsb(port = await samePort(usb))) : Dap.open(address));
+  } catch (e) {
+    if (e instanceof Taken) setBoard('on'); else setBoard('off', () => (e as Error).message);
+    throw e;
+  }
+  setBoard('on');
+  if (scopeKind === 'idle') setScope('looking');
+  try { await attach(dap); } catch (e) {
+    dap.close();
+    if (e instanceof NoBoard) setBoard('off', () => e.message);
+    throw e;
+  }
   if (usb) return dap;
   try { localStorage.setItem(kHostKey, address); } catch { /* хранилище запрещено: адрес просто не запомнится */ }
   return dap;
 }
 
-/** ready: связь уже есть, прибор только что прошит. */
-async function open(ready?: Dap): Promise<boolean> {
+/** ready: связь уже есть, прибор только что прошит или скопирован. again: ищем сами ещё раз, строка при этом не мигает. */
+async function open(ready?: Dap, again = false): Promise<boolean> {
   opening = true;
   lockButtons();
-  say(() => t('status.connecting'));
+  if (!again) setScope(board === 'on' ? 'looking' : 'none');
   let dap = ready;
   try {
     dap ??= await dial();
-    if (await interrupted(dap)) throw new Error(t('error.noFirmware'));
-    say(() => t('status.searching'));
+    const { kind, version } = await recognize(dap);
+    if (kind !== 'ours') {
+      dap.close();
+      setScope(kind);
+      return false;
+    }
     const scope = await Scope.find(dap);
-    if (!dap.isOpen) throw new Error(t('error.linkLost'));
+    if (!dap.isOpen) throw dap.why;
     const mine = { dap, scope };
-    scope.keys.onerror = e => { if (link === mine) drop(() => e.message, true); };
-    dap.onclose = () => { if (link === mine) drop(() => t('error.linkLost'), true); };
+    scope.keys.onerror = e => { if (link === mine) drop(e); };
+    dap.onclose = () => { if (link === mine) drop(mine.dap.why); };
     setLink(mine);
-    say(() => t(port ? 'status.connectedUsb' : 'status.connected'));
+    setScope('on', () => version ? t('link.on', { version }) : t('link.onOld'));
     wanted = true;
     void watch(mine);
-    void showFirmware();
-    setTimeout(() => void showNet());                         // когда opening уже снят
     return true;
   } catch (e) {
     dap?.close();
-    say(() => (e as Error).message, true);
-    if (port) { void showFirmware(); setTimeout(() => void showNet()); }   // прибор не ответил, но прошивку из ESP32 достать можно
+    setTrouble(e as Error);
     return false;
   } finally {
     opening = false;
     lockButtons();
+    if (board === 'on' && !(again && scopeKind === 'silent')) setTimeout(() => { void showFirmware(); void showNet(); });   // прибор мог и не ответить: плату спросить всё равно можно
   }
 }
 
@@ -159,7 +228,7 @@ async function watch(mine: NonNullable<typeof link>) {
         }
         if (frame === 'old') {
           curves = false;
-          say(() => t('status.oldFirmware'));
+          setScope('on', () => t('status.oldFirmware'));
         }
       }
       wanted = asked = false;
@@ -173,7 +242,7 @@ async function watch(mine: NonNullable<typeof link>) {
       await sleep(kRest);
     }
   } catch (e) {
-    if (link === mine) drop(() => (e as Error).message, true);
+    if (link === mine) drop(e as Error);
   }
 }
 
@@ -232,6 +301,7 @@ function openTab(next: typeof tab) {
   }
   $('tabs').style.setProperty('--i', String(kTabs.indexOf(tab)));
   setMenu(false);
+  showLinks();
   files.setVisible(tab === 'files');
   calibration.setVisible(tab === 'calibration');
   void showFirmware();
@@ -288,14 +358,12 @@ const busy = () => opening || flashing || netBusy;
 let missed = false;                                          // раздел открыли, пока было занято: показать его, когда освободится
 
 function lockButtons() {
-  connect.disabled = opening || flashing;
+  boardGo.disabled = scopeGo.disabled = opening || flashing;
   host.disabled = opening || flashing || !!link || !wifiWorks;
   byUsb.disabled = opening || flashing;
-  byUsb.hidden = !usbWorks || !!link || !wifiWorks;
-  document.body.dataset.link = opening || flashing ? 'busy' : link ? 'on' : 'off';
   pick.disabled = flashing || opening;
   replace.disabled = busy();
-  updateButton.disabled = busy() || !image;
+  updateButton.disabled = busy() || !image || scopeKind === 'stock' || scopeKind === 'foreign';   // первая прошивка ставится в разделе «Сток»
   spiButton.disabled = busy();
   spiCheck.disabled = flashing || !spi;
   var2.disabled = busy();
@@ -321,7 +389,11 @@ async function withBoard<T>(address: string, work: (at: string | Cable) => Promi
   if (!port) return work(storeAt(address));
   if (cable?.isOpen) return work(cable);
   let own: Cable;
-  try { own = await openUsb(port = await samePort(port)); } catch (e) { throw new NoAnswer((e as Error).message); }
+  try { own = await openUsb(port = await samePort(port)); } catch (e) {
+    if (e instanceof NoBoard) setBoard('off', () => e.message);
+    throw new NoAnswer((e as Error).message);
+  }
+  setBoard('on');
   try { return await work(own); } finally { own.close(); }
 }
 const sentence = (s: string) => /[.!?…]$/.test(s) ? s : `${s}.`;
@@ -442,7 +514,11 @@ function showCurrent() { const mine = ++ticket; reading = reading.then(() => rea
 async function readCurrent(mine: number) {
   const now = link, current = $('current'), go = () => mine === ticket && link === now && !flashing;
   if (!go()) return;
-  if (!now) { put(current, () => t('firmware.connectToSee')); return; }
+  if (!now) {
+    const text = ['stock', 'foreign', 'interrupted'].includes(scopeKind) ? view(scopeKind, '').text! : 'firmware.connectToSee';
+    put(current, () => t(text));
+    return;
+  }
   put(current, () => t('firmware.reading'));
   try {
     const build = await installed(now.dap, go);
@@ -486,10 +562,10 @@ async function flash(next: Image) {
     ];
     if (!confirm(notes.filter(Boolean).join(' '))) {
       tell(() => '');
-      if (old) await open(dap); else dap.close();
+      if (old) await open(dap); else { dap.close(); setScope('idle'); }
       return;
     }
-    say(() => t('update.running'));
+    setScope('work', () => t('update.running'));
     progress.hidden = false;
     const from = performance.now();
     await update(dap, next, state, share => {
@@ -503,7 +579,7 @@ async function flash(next: Image) {
   } catch (e) {
     dap?.close();
     tell(() => (e as Error).message, true);
-    say(() => t('status.notConnected'));
+    setScope('idle');
   } finally {
     flashing = false;
     progress.hidden = true;
@@ -526,7 +602,7 @@ async function saveSpi() {
   const halt = (d: Dap) => { touched = true; return haltAtStart(d); };
   try {
     tellSpi(() => t('status.connecting'));
-    say(() => t('spi.copying'));
+    setScope('work', () => t('spi.copying'));
     dap = old && await quiet(old);
     if (dap) await halt(dap); else dap = await dial(halt);
     halted = true;
@@ -538,7 +614,7 @@ async function saveSpi() {
     saveFile(file, new Blob([copy.data]));
     spi = copy;
     const runs = await letRun(dap).catch(() => null);         // null: неясно
-    if (!runs || !await open(dap)) { dap.close(); say(() => t('status.notConnected')); }
+    await open(dap);                                         // остановленный прибор тоже отвечает: видно, что в нём
     tellSpi(() => [t('spi.taken', { file }),
       `CRC32 ${sum}.`,
       copy.chip ? t('spi.chip', { chip: copy.chip }) : t('spi.noChip'),
@@ -550,7 +626,7 @@ async function saveSpi() {
     dap?.close();
     tellSpi(() => t('spi.failed', { error: (e as Error).message })
       + (runs || !touched || e instanceof StillHeld ? '' : t('letRun.ifFrozen')), true);
-    say(() => t('status.notConnected'));
+    setScope('idle');
   } finally {
     flashing = false;
     bar.hidden = true;
@@ -590,7 +666,7 @@ async function grab2() {
   let dap: Dap | null = null, running = false;
   try {
     tellVar(() => t('flash.connecting'));
-    say(() => t('flash.copying'));
+    setScope('work', () => t('flash.copying'));
     dap = old && await quiet(old) || await dial();
     running = true;
     varBar.hidden = false;
@@ -599,14 +675,13 @@ async function grab2() {
     const file = `dsopro-flash-${day.getFullYear()}-${two(day.getMonth() + 1)}-${two(day.getDate())}-${sum}.bin`;
     saveFile(file, new Blob([copy.data]));
     flashCopy = copy.data;
-    dap.close();
-    say(() => t('status.notConnected'));
+    await open(dap);
     tellVar(() => t('flash.taken', { file, crc: sum }));
   } catch (e) {
     dap?.close();
     tellVar(() => t('flash.failed', { error: (e as Error).message })
       + (running ? t('flash.ifFrozen') : ''), true);
-    say(() => t('status.notConnected'));
+    setScope('idle');
   } finally {
     flashing = false;
     varBar.hidden = true;
@@ -641,7 +716,7 @@ async function restore(what: () => string, write: (dap: Dap, progress: (share: n
   let dap: Dap | null = null;
   try {
     tellBack(() => t('status.connecting'));
-    say(() => t('restore.status', { what: what() }));
+    setScope('work', () => t('restore.status', { what: what() }));
     dap = old && await quiet(old);
     if (dap) await haltAtStart(dap); else dap = await dial(haltAtStart);
     backBar.hidden = false;
@@ -651,7 +726,7 @@ async function restore(what: () => string, write: (dap: Dap, progress: (share: n
     tellBack(() => t('restore.failed', { error: (e as Error).message }), true);
   } finally {
     dap?.close();
-    say(() => t('status.notConnected'));
+    setScope('idle');
     flashing = false;
     backBar.hidden = true;
     lockButtons();
@@ -695,7 +770,6 @@ fromFile('flashBack', 'flashBackFile', parseStock, d => {
 // ---- Wi-Fi платы: wifi.ts
 const netCard = $('netCard'), ssid = $<HTMLInputElement>('ssid'), power = $<HTMLSelectElement>('power');
 const tellNet = line($('netState')), tellJoin = line($('netStatus')), tellTune = line($('tuneStatus'));
-const served = location.protocol === 'http:';                // страницу отдала сама плата
 let netBusy = false;
 let net: Net | null = null;
 const dbm = (quarters: number) => decimal(String(quarters / 4));
@@ -854,7 +928,7 @@ boardFile.onchange = async () => {
     if (old) {                                               // прибор отпустить: плата перезапустится
       const dap = await quiet(old);
       if (!port) dap?.close();
-      say(() => t('status.notConnected'));
+      setScope('idle');
     }
     bar.hidden = false;
     bar.removeAttribute('value');                            // по Wi-Fi браузер не говорит, сколько отправлено
@@ -898,7 +972,7 @@ async function install(next: Image, copy: SpiCopy | null) {
   try {
     tellStore(() => '');
     tellInstall(() => t('install.connecting'));
-    say(() => t('install.running'));
+    setScope('work', () => t('install.running'));
     dap = old && await quiet(old);
     if (dap) await haltAtStart(dap); else dap = await dial(haltAtStart);
     halted = true;
@@ -922,7 +996,7 @@ async function install(next: Image, copy: SpiCopy | null) {
     dap?.close();
     tellInstall(() => `${writing ? '' : t('install.notStarted')}${(e as Error).message}.`
       + (writing || runs || e instanceof StillHeld ? '' : t('letRun.alsoIfDark')), true);
-    say(() => t('status.notConnected'));
+    setScope('idle');
   } finally {
     flashing = false;
     installBar.hidden = true;
@@ -976,16 +1050,32 @@ addEventListener('pagehide', () => link?.dap.close());
 form.onsubmit = e => {
   e.preventDefault();
   if (flashing || opening) return;
-  if (link) drop(() => t('status.disconnected'));
-  else if (!wifiWorks) void pickPort().then(ok => { if (ok) void open(); });
-  else { through(null); void open(); }
+  if (link || !wifiWorks) return;                            // Enter в поле адреса
+  through(null);
+  setBoard('off');
+  void open();
+};
+boardGo.onclick = () => {
+  boardGo.blur();
+  if (flashing || opening) return;
+  if (board !== 'on') { form.requestSubmit(); return; }
+  drop();
+  cable?.close();
+  through(null);
+  setBoard('off');
+};
+scopeGo.onclick = () => {
+  scopeGo.blur();
+  if (flashing || opening) return;
+  const { act } = view(scopeKind, tab);
+  if (act === 'find') void open(); else if (act === 'stop') drop(); else if (act) openTab(act);
 };
 /** Спросить у браузера порт и дальше работать через него. false: порта нет. */
 async function pickPort(): Promise<boolean> {
   opening = true;                                            // пока открыто окно выбора порта
   lockButtons();
   let next: Port | null = null;
-  try { next = await choosePort(); } catch (e) { say(() => (e as Error).message, true); }
+  try { next = await choosePort(); } catch (e) { setBoard('off', () => (e as Error).message); }
   opening = false;
   lockButtons();
   if (next) through(next);
@@ -1011,9 +1101,21 @@ try { saved = localStorage.getItem(kHostKey); savedLang = localStorage.getItem(k
 chooseLang(savedLang === 'en' ? 'en' : 'ru');                 // всегда: тексты разметки берутся из словаря
 // Страницу отдала сама ESP32: тогда и прибор там же.
 host.value = location.protocol === 'http:' ? location.hostname : saved ?? 'dap.local';
-lockButtons();                                               // и показать кнопку USB там, где он есть
-// Со страницы прошивки (install.html) сюда приходят настроить Wi-Fi: порт там уже выбран.
-if (!wifiWorks || location.hash === '#wifi') void knownPort().then(known => {
-  if (known && !port && !opening) through(known);
-  if (location.hash === '#wifi') openTab('settings');
+lockButtons();
+showLinks();
+/** Подключиться самим, если для этого ничего не нужно спрашивать. */
+async function begin() {
+  const known = await knownPort();
+  if (opening || flashing || board !== 'off') return;        // пользователь успел раньше
+  if (known) through(known);
+  // Со страницы прошивки (install.html) приходят настроить Wi-Fi: порт там уже выбран, а осциллограф ещё не нужен.
+  if (location.hash === '#wifi') openTab('settings'); else if (known || served) void open();
+}
+void begin();
+// Прибор включили или вставили шнурок: страница об этом не узнает, поэтому ищет сама. Сток при запуске молчит несколько секунд.
+setInterval(() => { if (scopeKind === 'silent' && board === 'on' && !busy() && !document.hidden) void open(undefined, true); }, 3000);
+watchPorts(() => { if (!busy() && board === 'off') void begin(); }, gone => {
+  if (gone !== port || flashing || opening) return;          // во время работы о пропаже скажет она сама
+  const why = new NoBoard(t('link.unplugged'));
+  if (link) drop(why); else setTrouble(why);
 });

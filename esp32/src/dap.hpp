@@ -2,7 +2,7 @@
 // Написано по описанию CMSIS-DAP и ADIv5. О железе не знает, поэтому проверяется на ПК: test/main.cpp.
 //
 // Pins должен уметь: out(v, n) и in(n) до 32 тактов с выводом или вводом, младший бит первым, drive(on) отпустить или занять SWDIO,
-// clock(hz), micros(), sleep(us), pins(value, select) и reset(on).
+// swap() поменять SWCLK и SWDIO местами, clock(hz), micros(), sleep(us), pins(value, select) и reset(on).
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -80,6 +80,7 @@ public:
             case 0x02:
                 if (d[1] > 1) return 2;                       // только SWD; 0 = на выбор отладчика
                 p_.connect(true);
+                findWires();
                 out[1] = 1;
                 return 2;
             case 0x03: p_.connect(false); return 2;
@@ -147,6 +148,22 @@ private:
         }
         p_.drive(true);
         return at;
+    }
+
+    /** Отвечает ли прибор, если подключиться заново. Номер отладочной части читается всегда, памяти это не касается. */
+    bool answers() {
+        for (int i = 0; i < 7; ++i) p_.out(0xFF, 8);
+        p_.out(0xE79E, 16);                                   // с JTAG на SWD
+        for (int i = 0; i < 7; ++i) p_.out(0xFF, 8);
+        p_.out(0, 8);
+        uint32_t id = 0;
+        return once(2, &id) == kOk && id && ~id;
+    }
+    /** SWCLK и SWDIO могли припаять наоборот. Прибор молчит: пробуем так, а если и это не помогло, оставляем как было. */
+    void findWires() {
+        if (answers()) return;
+        p_.swap();
+        if (!answers()) p_.swap();
     }
 
     /** Одно обращение без повторов. request: бит 0 AP или DP, бит 1 чтение, биты 2-3 адрес. */

@@ -1,6 +1,6 @@
 // Подготовка к установке поверх стока. Пока только то, что ничего не стирает: остановить прибор и снять копию SPI-флеш,
 // внешней памяти прибора. В ней калибровка и ключ активации стока, без них на сток не вернуться.
-import { type Dap, retry, TransferError } from './dap.ts';
+import { type Dap, retry } from './dap.ts';
 import { isProtected, resetHalt, resetRun } from './flash.ts';
 import { t } from './lang.ts';
 
@@ -27,9 +27,9 @@ export class StillHeld extends Error {}
 
 /**
  * Остановить прибор до первой команды прошивки. После этого работает только отладчик.
- * Если прибор отвечает по SWD, хватает программного сброса, провод NRST не нужен. На приборе 30.12.2026 сток SWD не отключил: ножки
- * оставлены SWD, а сам процессор завис: вероятно, защита от чтения закрывает ему flash, пока подключён отладчик.
- * Если прибор молчит, прошивка отключила SWD: подключаемся, пока процессор держат в сбросе линией NRST.
+ * Если прибор отвечает по SWD, хватает программного сброса, провод NRST не нужен. Сток нашей версии отключает SWD только на время
+ * запуска, потом включает снова; 30.12.2026 при подключённом отладчике он завис, 01.01.2027 работал.
+ * Если прибор молчит, прошивка могла отключить SWD: подключаемся, пока процессор держат в сбросе линией NRST.
  */
 export async function haltAtStart(dap: Dap) {
   const answers = (work: Promise<unknown>) => work.then(() => true, e => { if (!dap.isOpen) throw e; return false; });
@@ -45,7 +45,6 @@ export async function haltAtStart(dap: Dap) {
     error ??= e as Error;
     if (!await dap.holdOffAgain()) throw new StillHeld(t('stock.stillHeld', { error: error.message }));
   }
-  if (error instanceof TransferError) throw new Error(t('stock.checkNrst', { error: error.message }));
   if (error) throw error;
   await sleep(50);
   const [state] = await dap.read(kDhcsr, 1);
@@ -132,7 +131,7 @@ export const keyEmpty = (d: Uint8Array) => d.subarray(kKeyAt, kKeyEnd).every(v =
 
 /**
  * Запустить прошивку прибора снова. false: она защищена и после отладчика сама не пойдёт, прибор надо выключить и включить.
- * Ошибка ещё не значит, что не пошла: незащищённый сток запускается и сразу отключает SWD.
+ * Ошибка ещё не значит, что не пошла: незащищённый сток при запуске на время отключает SWD.
  */
 export async function letRun(dap: Dap): Promise<boolean> {
   if (await isProtected(dap)) return false;

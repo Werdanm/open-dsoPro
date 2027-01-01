@@ -8,9 +8,9 @@ If you only want to flash the scope from a browser, there is a [simple guide](qu
 ## Before the first flashing
 
 You need an ST-Link or an [ESP32](#esp32-instead-of-st-link) (then add `--esp32 dap.local` to every command below), OpenOCD (for an ST-Link `pio pkg install -g -t platformio/tool-openocd`) and **four wires: SWDIO, SWCLK, GND and NRST.**
-According to its code, the stock firmware turns SWD off, so `scope.py` connects to it under reset, through NRST. `pio run -t upload` doesn't do this.
-On our scope on 30.12.2026 stock did not turn SWD off, and the processor answered over two wires. But the processor froze meanwhile: probably, while a debugger is connected, the read protection closes
-the flash to it. If the screen froze after connecting, switch the scope off and on.
+Stock turns SWD off only while it starts, and then turns it on again: this is what the code of our version does, and on the scope on 01.01.2027 stock answered over two wires and kept working.
+Another version may differ, so `scope.py` connects under reset, through NRST. `pio run -t upload` doesn't do this.
+On 30.12.2026 stock froze while a debugger was connected, the reason is unknown. If the screen froze, switch the scope off and on.
 
 ⚠ **The internal flash of the scope may be read protected** (level 1 on the GD32). Then the stock firmware cannot be saved by an ordinary read through the debugger,
 and removing the protection erases it completely. The protection doesn't cover the SPI flash at all.
@@ -40,7 +40,7 @@ Steps 1, 3 and 4 have been verified on a scope with read protection, through an 
 
 The same without Python: the “Stock” section, “Install over stock”. You need an [ESP32](#esp32-instead-of-st-link) and the SWDIO, SWCLK and GND wires.
 The page takes the open-dsoPro firmware from the ESP32. If the board has other firmware (wireless-esp8266-dap), first choose `dsopro-firmware.bin` in the “Firmware” section.
-If the scope answers over SWD, the page halts it with a software reset. NRST is needed only if stock has turned SWD off, the page will say so.
+If the scope answers over SWD, the page halts it with a software reset. NRST is needed only if the scope is on but the page does not find it.
 **Verified on the scope on 30.12.2026:** stock with read protection, an ESP32-C3 with [its own firmware](esp32.md), NRST did not reach the processor. Repeated on 31.12.2026 with version 0.4, the firmware taken from the ESP32. This is one scope
 and one version of stock. Connecting through NRST and repeating after an interruption from the page have been verified only in the simulator.
 
@@ -72,7 +72,7 @@ and works over Wi-Fi. For the ESP32-C3 there is also [our own firmware](esp32.md
 |---|---|---|
 | SWCLK (PA14) | GPIO6 | GPIO12 |
 | SWDIO (PA13) | GPIO7 | GPIO11 |
-| NRST, needed for `scope.py --under-reset`, and for the page only if stock has turned SWD off | GPIO5 | GPIO13 |
+| NRST, needed for `scope.py --under-reset`, and for the page only if it does not find a scope that is on | GPIO5 | GPIO13 |
 | GND | GND | GND |
 
 SWDIO and SWCLK are also on the scope's micro-USB connector, on D− and D+: [connecting without opening the scope](quick-start.md#2-make-the-cable). NRST is not there.
@@ -87,8 +87,7 @@ If the connection breaks, add `--speed 400`.
 
 ## Stock activation key
 
-Worked out from the machine code of stock and verified by running this code in the emulator. The scope showed another state on 31.12.2026:
-after the return stock started with `NOT FINAL!!!` in the top left corner, and it was activated by switching on with the left button held down. How this relates to the key has not been worked out.
+Worked out from the machine code of stock and verified by running this code in the emulator. The text `NOT FINAL !!!` has nothing to do with the key, it is about [read protection](#not-final-and-read-protection).
 
 **What it is.** Stock works only on the chip it was activated on. At every power-on it reads:
 
@@ -128,8 +127,17 @@ When copying the SPI flash, `scope.py` warns if the place of the key is empty. I
    (0x13B000). The key isn't touched; the page rejects a copy with a different key. Our files disappear this way only if the copy was taken before installing.
 2. **The firmware** from the copy of the internal flash, 256 KB. The beginning is written last: an interrupted write can be repeated without NRST. Read protection
    isn't set back.
-3. **Activation.** If stock starts but shows `NOT FINAL!!!` in the top left corner, switch the scope off and on again with the left button held down.
-   This is what happened and what was done on the scope on 31.12.2026.
+3. **Done.** The top left corner will say `NOT FINAL !!!`. This is not an error: stock works fully and nothing has to be done.
+
+### NOT FINAL and read protection
+
+Stock shows `NOT FINAL !!!` while the flash is not read protected. Installing open-dsoPro removes the protection and returning to stock doesn't set it back, hence the text.
+
+**You can remove it, but you don't have to:** switch the scope off, switch it on with the left button held down, and press MODE/OK when asked `WARING : LOCK ?`. Stock turns the protection on, shows `Successful !` and restarts.
+
+⚠ After that the firmware can no longer be copied from the scope, and the protection can be removed only by erasing stock. First make sure that the copy of the internal flash is saved. The protection doesn't prevent installing open-dsoPro.
+
+Worked out from the code of our version of stock. On the scope the text did disappear this way, and on 01.01.2027 the protection byte was 0x00, the value stock writes.
 
 **Through `scope.py`:**
 

@@ -110,8 +110,11 @@ struct Target {
 };
 struct Pins : Target {
     uint8_t state() { return state8(); }
-    void out(uint32_t v, unsigned n) { for (; n--; v >>= 1) put(v & 1); }
-    uint32_t in(unsigned n) { uint32_t v = 0; for (unsigned i = 0; i < n; ++i) v |= uint32_t(get()) << i; return v; }
+    bool crossed = false;                                     // провода перепутаны: прибор ничего не слышит, на SWDIO ноль
+    int swaps = 0;
+    void swap() { crossed = !crossed; ++swaps; }
+    void out(uint32_t v, unsigned n) { if (!crossed) for (; n--; v >>= 1) put(v & 1); }
+    uint32_t in(unsigned n) { if (crossed) return 0; uint32_t v = 0; for (unsigned i = 0; i < n; ++i) v |= uint32_t(get()) << i; return v; }
 };
 
 struct Rig {
@@ -265,6 +268,21 @@ void letters() {
     l.kind = 8; CHECK(dap::answer(r.d, l, out) == 4 && out[1] == 1);
     const uint8_t huge[] = {0x88, 1, 0xFF, 0xFF};
     CHECK(dap::letter(huge, 4).bad);
+}
+
+void wires() {
+    Rig r;
+    r.t.crossed = true;
+    r.start();                                                // перепутанные провода программе не видны
+    CHECK(!r.t.crossed && r.t.swaps == 1 && r.t.clash == 0);
+    r.start();
+    CHECK(r.t.swaps == 1);                                    // нашли один раз, дальше не трогаем
+    r.t.alive = false;
+    r.send({2, 1});
+    CHECK(!r.t.crossed && r.t.swaps == 3);                    // прибор выключен: вернулись к прежнему
+    r.t.alive = true;
+    r.start();
+    CHECK(r.t.swaps == 3 && r.t.clash == 0);
 }
 
 void broken() {
@@ -436,7 +454,7 @@ void usbFrames() {
 }
 
 int main() {
-    transfers(); matching(); ownCommands(); cutStream(); letters(); broken(); web(); shelf(); uploads(); network(); boardUpdate(); usbFrames();
+    transfers(); matching(); ownCommands(); cutStream(); letters(); wires(); broken(); web(); shelf(); uploads(); network(); boardUpdate(); usbFrames();
     std::printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

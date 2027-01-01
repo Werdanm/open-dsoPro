@@ -8,7 +8,7 @@ D=$(mktemp -d) || exit 1
 trap 'rm -rf "$D"' EXIT
 python tools/check_scope.py > "$D/scope" 2>&1 &
 SCOPE=$!
-node --test web/test/scope.test.ts > "$D/web" 2>&1 &               # страница, нужен Node 24
+node --test web/test/*.test.ts > "$D/web" 2>&1 &               # страница, нужен Node 24
 WEB=$!
 python tools/check_demo.py > "$D/demo" 2>&1 &                     # сигналы для видео, в симуляторе
 DEMO=$!

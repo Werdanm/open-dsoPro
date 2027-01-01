@@ -1,6 +1,6 @@
 // Связь со страницей по USB: Web Serial, порт самой ESP32-C3. Кадры описаны в esp32/src/usb.hpp.
 // Браузер даёт порт только странице по https или файлу с диска, а с http://dsopro.local не даёт.
-import type { Wire } from './dap.ts';
+import { NoBoard, Taken, type Wire } from './dap.ts';
 import { crc32 } from './flash.ts';
 import { t } from './lang.ts';
 
@@ -12,7 +12,7 @@ export interface Port {
   close(): Promise<void>;
   setSignals(signals: { dataTerminalReady?: boolean; requestToSend?: boolean }): Promise<void>;
 }
-interface Serial {
+interface Serial extends EventTarget {
   getPorts(): Promise<Port[]>;
   requestPort(options: { filters: { usbVendorId: number; usbProductId: number }[] }): Promise<Port>;
 }
@@ -37,6 +37,12 @@ export async function choosePort(): Promise<Port | null> {
 /** Тот же порт среди доступных сейчас. Если плату переподключили, браузер выдаёт новый объект, а прежний уже не открыть. */
 export const again = (old: Port, known: Port[]) => known.includes(old) || known.length !== 1 ? old : known[0];
 export const samePort = async (old: Port) => again(old, await serial?.getPorts() ?? []);
+
+/** Кабель вставили или выдернули. Только про порты, которые браузер этой странице уже разрешил. */
+export function watchPorts(plugged: () => void, gone: (port: Port) => void) {
+  serial?.addEventListener('connect', () => plugged());
+  serial?.addEventListener('disconnect', e => gone(e.target as unknown as Port));
+}
 
 const kHello = 1, kCommand = 2, kAlive = 3, kBye = 4, kGone = 5;
 export const kGet = 6, kPut = 7, kPiece = 4096;              // прошивка осциллографа внутри ESP32: store.ts
@@ -88,7 +94,7 @@ export class Frames {
 
 export async function openUsb(port: Port, greetMs = kGreetMs): Promise<Cable> {
   await closing.get(port);
-  try { await port.open({ baudRate: 115200, bufferSize: 65536 }); } catch { throw new Error(t('usb.portBusy')); }
+  try { await port.open({ baudRate: 115200, bufferSize: 65536 }); } catch { throw new NoBoard(t('usb.portBusy')); }
   const frames = new Frames(), writer = port.writable!.getWriter();
   let reader: ReadableStreamDefaultReader<Uint8Array> | null = null, open = true, greeted = (_busy: boolean) => {};
   let alive: ReturnType<typeof setInterval> | undefined;
@@ -172,7 +178,7 @@ export async function openUsb(port: Port, greetMs = kGreetMs): Promise<Cable> {
   if (!open || busy !== false) {
     finish();
     await closing.get(port);
-    throw new Error(busy ? t('dap.busy') : t('usb.noReply'));
+    throw busy ? new Taken(t('dap.busy')) : new NoBoard(t('usb.noReply'));
   }
   alive = setInterval(() => post(kAlive).catch(() => finish()), 2000);
   return wire;

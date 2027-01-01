@@ -18,7 +18,7 @@ public:
         if (on == on_) return;
         on_ = on;
         if (on) {
-            const int pins[] = {kClk, kDio};
+            const int pins[] = {clkPin(), dioPin()};
             dedic_gpio_bundle_config_t c{};
             c.gpio_array = pins;
             c.array_size = 2;
@@ -30,7 +30,7 @@ public:
             dio_ = mask & ~clk_;
             dedic_gpio_get_in_mask(bundle_, &mask);
             in_ = mask & ~(mask & -mask);
-            gpio_set_pull_mode(gpio_num_t(kDio), GPIO_PULLUP_ONLY);
+            gpio_set_pull_mode(gpio_num_t(dioPin()), GPIO_PULLUP_ONLY);
             // Самый слабый выход. С обычным фронт такой крутой, что на проводе звенит, прибор насчитывает лишние такты
             // и ответ приходит без части битов: на 100 кГц так же, как на 8 МГц.
             for (const int pin : pins) gpio_set_drive_capability(gpio_num_t(pin), GPIO_DRIVE_CAP_0);
@@ -43,9 +43,15 @@ public:
             pinMode(kDio, INPUT);
         }
     }
+    /** Поменять SWCLK и SWDIO местами: при пайке их путают чаще всего. */
+    void swap() {
+        connect(false);
+        crossed_ = !crossed_;
+        connect(true);
+    }
     void clock(uint32_t hz) { half_ = (getCpuFrequencyMhz() * 1'000'000 / hz + 1) / 2; }
     void reset(bool on) { digitalWrite(kReset, on ? LOW : HIGH); }
-    uint8_t state() { return uint8_t(digitalRead(kClk) | digitalRead(kDio) << 1 | digitalRead(kReset) << 7); }
+    uint8_t state() { return uint8_t(digitalRead(clkPin()) | digitalRead(dioPin()) << 1 | digitalRead(kReset) << 7); }
     uint32_t micros() { return uint32_t(esp_timer_get_time()); }
     void sleep(uint32_t us) { if (us >= 2000) delay(us / 1000); else delayMicroseconds(us); }
 
@@ -90,5 +96,7 @@ private:
     }
     dedic_gpio_bundle_handle_t bundle_ = nullptr;
     uint32_t clk_ = 0, dio_ = 0, in_ = 0, half_ = 80;
-    bool on_ = true;
+    bool on_ = true, crossed_ = false;                         // crossed_: провода припаяны наоборот
+    int clkPin() const { return crossed_ ? kDio : kClk; }
+    int dioPin() const { return crossed_ ? kClk : kDio; }
 };

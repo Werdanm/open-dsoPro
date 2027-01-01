@@ -371,7 +371,7 @@ test('сток: подключение под сбросом и копия SPI-�
     chip.stock = chip.protect = true;
     await assert.rejects(dap.connect(), /прибор нет/, 'сток отключил SWD');
     chip.wired = false;
-    await assert.rejects(haltAtStart(dap), /прибор нет.*NRST/);
+    await assert.rejects(haltAtStart(dap), /прибор нет/);
     chip.wired = true;
     await haltAtStart(dap);
     assert.ok(chip.halted && !chip.held);
@@ -554,14 +554,14 @@ test('копия SPI-флеш прибора с open-dsoPro: потом он р�
   await scope.stop();
   chip.wired = false;
   chip.deafToSoft = true;                                    // программный сброс не сработал, а провода нет
-  await assert.rejects(haltAtStart(dap), /NRST/);
+  await assert.rejects(haltAtStart(dap), /Остановить прибор не удалось/);
   assert.ok(!chip.halted, 'после неудачи прибор отпущен');
   chip.runs = true;                                          // симулятор не продолжает прошивку без сброса, настоящий процессор продолжает
   chip.wired = true;
   await haltAtStart(dap);
   const copy = await copySpi(dap, () => {});
   chip.wired = false;                                        // процессор стоит после копии, но не из-за сброса
-  await assert.rejects(haltAtStart(dap), /NRST/);
+  await assert.rejects(haltAtStart(dap), /Остановить прибор не удалось/);
   chip.wired = true;
   await haltAtStart(dap);
   assert.match(copy.chip!, /^[0-9a-f]{24}$/);
@@ -575,7 +575,7 @@ test('копия SPI-флеш прибора с open-dsoPro: потом он р�
   assert.ok(Buffer.from((await copySpi(dap, () => {})).data).equals(copy.data));
   assert.equal(await letRun(dap), true);
   chip.stock = chip.protect = true;                          // а если прошивка отключила SWD, без него не обойтись
-  await assert.rejects(haltAtStart(dap), /NRST/);
+  await assert.rejects(haltAtStart(dap), /прибор нет/);
   assert.deepEqual(chip.wrong, []);
 }));
 

@@ -90,8 +90,8 @@ The page can control the scope through the USB cable of the ESP32-C3, without Wi
 For measurements it is safer to use Wi-Fi and power the ESP32 from a power bank. [More about safety](hardware-limits.md#5-safety).
 
 1. Connect the ESP32-C3 to the computer with a cable that has data lines, and switch the scope on.
-2. Open the `scope.html` file from the computer in Chrome or Edge. The browser doesn't give USB ports to the page at `http://dsopro.local`, so there is no “Over USB” button there.
-3. Press “Over USB” and choose “USB JTAG/serial debug unit”. The next time the browser doesn't ask.
+2. Open the `scope.html` file from the computer in Chrome or Edge. The browser doesn't give USB ports to the page at `http://dsopro.local`, so you can't connect over USB from there.
+3. Press “Connect the board over USB” and choose “USB JTAG/serial debug unit”. The next time the page connects by itself.
 
 - The checkbox on `/wifi` for pages opened from a file isn't needed: it is only about Wi-Fi.
 - The firmware kept in the ESP32 is read and replaced over USB the same way as over Wi-Fi. The scope isn't needed for that: it may be switched off or erased.
@@ -117,5 +117,6 @@ Large recordings gain little: the wires to the scope are the limit.
 - **What the board is doing:** connect it over USB, run `pio device monitor -d esp32`, press any key (while the page isn't connected over USB). The board prints the network, the address and the reason of a failure.
 - **The `open-dsoPro` network is not visible.** The same output should contain `own network on` and `TX power 8.5 dBm`. The power is reduced on purpose: some cheap boards
   have a poor antenna, and at full power their network isn't visible even nearby. If the reply doesn't mention the power, the firmware is old and needs updating.
-- **“ESP32 to scope link failure, code 5”.** The scope answers but counts extra clocks. Check GND and SWCLK: the contact, the length, and that the wires run side by side.
+- **The SWDIO and SWCLK wires are swapped.** Nothing has to be done: if the scope is silent, the board tries them the other way round. Verified on the scope on 01.01.2027: the firmware started with the reverse order and found the right one.
+- **“The link to the scope is unreliable” (code 5).** The scope answers but counts extra clocks. Check GND and SWCLK: the contact, the length, and that the wires run side by side.
 - **Forget the network:** `esptool --chip esp32c3 erase-region 0x9000 0x5000`. The firmware stays.

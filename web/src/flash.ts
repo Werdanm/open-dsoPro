@@ -67,8 +67,20 @@ export function parseImage(d: Uint8Array): Image {
   return { data: d, version: info.version, id: id(crc) };
 }
 
-/** Прошлое обновление прервали: запускать в приборе нечего. */
-export async function interrupted(dap: Dap) { return noVectors(await dap.read(kFlash, 2)); }
+const kStockText = 'NOT FINAL';                                                       // так сток помечает экран, пока его flash не защищена
+/**
+ * Чья прошивка в приборе. Только читает, прибор продолжает работать. Защиту проверяем до чтения flash: сток приходит защищённым,
+ * и чтение кончилось бы отказом, похожим на сбой связи.
+ */
+export async function recognize(dap: Dap): Promise<{ kind: 'ours' | 'interrupted' | 'stock' | 'foreign'; version?: string }> {
+  if (await isProtected(dap)) return { kind: 'stock' };
+  const head = await dap.read(kFlash, 256), info = passport(head);
+  if (noVectors(head)) return { kind: 'interrupted' };
+  if (info) return { kind: 'ours', version: info.version };
+  const all = await dap.read(kFlash, kFlashSize / 4);         // прошивка старше 0.3 или сток, который вернули из копии
+  if (find(all, kBox) >= 0) return { kind: 'ours' };
+  return { kind: new TextDecoder('latin1').decode(all).includes(kStockText) ? 'stock' : 'foreign' };
+}
 
 /** Что прошито сейчас. Прибор при этом работает. null: версию узнать нельзя, прошивка старше 0.3. go: продолжать ли чтение. */
 export async function installed(dap: Dap, go = () => true): Promise<Build & { whole: boolean } | null> {

@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "build": "tsc && node build.mjs",
-    "test": "node --test test/scope.test.ts",
+    "test": "node --test test/*.test.ts",
     "sim": "node test/dap-sim.ts"
   },
   "devDependencies": {

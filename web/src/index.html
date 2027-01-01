@@ -55,14 +55,18 @@
   #menu { flex: 1; display: flex; flex-direction: column; gap: 16px; }
   #lang { display: flex; margin-top: auto; }
   #lang button { flex: 1; padding: 6px 0; }
-  #connect { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; padding: 8px 11px; }
-  #usb { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; margin-top: 8px; padding: 8px 11px; }
-  #usb[hidden] { display: none; }
   #ground { margin: 0 0 12px; padding: 10px 14px; border-left: 4px solid var(--bad); }
-  /* Огонёк связи: серый нет, жёлтый идёт работа, зелёный есть. */
-  #dot { flex: none; width: 12px; height: 12px; border-radius: 50%; background: rgb(128 136 152); border: 2px solid var(--bg); transition: background-color .2s; }
-  [data-link=busy] #dot { background: rgb(250 220 60); animation: pulse .9s ease-in-out infinite alternate; }
-  [data-link=on] #dot { background: rgb(40 180 90); }
+  /* Две строки наверху: плата и осциллограф. Огонёк: серый нет, мигает идёт работа, зелёный есть, жёлтый нужно что-то сделать, красный сбой. */
+  #form { margin: 14px 0; padding: 4px 16px; }
+  .link { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 8px 0; min-height: 60px; }
+  .link + .link { border-top: 1px solid var(--grid); }
+  .link b { width: 112px; }
+  .link p { flex: 1 1 260px; }
+  .dot { flex: none; width: 12px; height: 12px; border-radius: 50%; background: rgb(128 136 152); border: 2px solid var(--bg); transition: background-color .2s; }
+  [data-mark=busy] .dot { background: rgb(250 220 60); animation: pulse .9s ease-in-out infinite alternate; }
+  [data-mark=on] .dot { background: rgb(40 180 90); }
+  [data-mark=note] .dot { background: rgb(250 180 40); }
+  [data-mark=bad] .dot { background: var(--bad); }
 
   button { position: relative; overflow: hidden; transition: transform .12s ease, background-color .15s, color .15s, box-shadow .12s, opacity .15s; }
   button:active:not(:disabled) { transform: scale(.96); }
@@ -75,13 +79,15 @@
   main { width: 100%; max-width: 1280px; margin: 0 auto; padding: 0 28px 32px; }
   .card { border: 1px solid var(--grid); border-radius: 12px; padding: 18px 20px; }
   .card h4 { padding-top: 14px; border-top: 1px solid var(--grid); }
-  #status { padding: 12px 0; min-height: 47px; color: var(--muted); }
   [role=status].bad { color: var(--bad); font-weight: 600; }
 
   #stage { position: relative; flex: 999 1 540px; max-width: 780px; }
   /* Заставка, пока с прибора не пришла первая картинка. */
   #idle { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: center; gap: 12px; overflow: hidden; border-radius: 8px; color: rgb(140 150 176); text-align: center;
     background: repeating-linear-gradient(90deg, rgb(62 66 86 / .5) 0 1px, #0000 1px 10%), repeating-linear-gradient(rgb(62 66 86 / .5) 0 1px, #0000 1px 12.5%), rgb(8 9 16); }
+  #idle p, #idle b { padding: 0 24px; }
+  #idle b { color: rgb(236 240 248); font-size: 20px; }
+  #idle button { align-self: center; }
   #idle svg { width: 100%; fill: none; stroke: rgb(255 232 40); stroke-width: 1.5; }
   #idle path { animation: run 2.4s linear infinite; }
   #screen { display: block; width: 100%; aspect-ratio: 4 / 3; background: #000; border-radius: 8px; }
@@ -115,7 +121,7 @@
   .calLine { gap: 12px 32px; align-items: end; }
   .calLive { min-width: 120px; font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; }
   progress { width: 100%; height: 14px; accent-color: var(--focus); }
-  [role=status]:empty:not(#status) { display: none; }
+  [role=status]:empty { display: none; }
   code { padding: 2px 6px; border-radius: 4px; background: var(--bar); overflow-wrap: anywhere; }
   @media (min-width: 701px) {
     .slim { grid-template-columns: 68px minmax(0, 1fr); }
@@ -126,8 +132,10 @@
     body { display: block; }
     aside { height: auto; flex-direction: row; align-items: center; padding: 8px 12px; }
     h1 { font-size: 17px; }
-    aside form { display: flex; gap: 8px; margin: 0 0 0 auto; }
-    #connect, #usb { width: auto; margin: 0; white-space: nowrap; }
+    .link { min-height: 0; }
+    .link b { width: auto; flex: 1 0 auto; }
+    .link p { order: 1; flex-basis: 100%; }
+    .link .main { order: 2; }                                /* следующий шаг под текстом, «Отключить» рядом с названием */
     #menu { position: absolute; inset: 100% 0 auto; padding: 8px 12px 12px; background: var(--plaque); box-shadow: 0 12px 20px rgb(0 0 0 / .25); visibility: hidden; opacity: 0; transform: translateY(-8px); transition: transform .18s ease, opacity .18s ease, visibility .18s; }
     .open #menu { visibility: visible; opacity: 1; transform: none; }
     .open #burger i:nth-child(1) { transform: translateY(7px) rotate(45deg); }
@@ -162,17 +170,20 @@
     <button type="button" lang="en" title="English" aria-pressed="false">EN</button>
   </div>
   </div>
-  <form id="form"><button id="connect" class="main"><span id="dot"></span><span id="connectText" class="label" data-i18n="connect.connect"></span></button>
-    <button id="usb" type="button" hidden data-i18n-label="connect.usb"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3h8v6H8zM6 9h12v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4zM12 18v4"/></svg><span class="label" data-i18n="connect.usb"></span></button></form>
 </aside>
 <main>
-  <div id="status" role="status" data-i18n="page.theScopeMustBe"></div>
+  <form id="form" class="card">
+    <div class="link" id="boardRow"><span class="dot"></span><b data-i18n="link.board"></b><p id="boardText" role="status"></p>
+      <button id="usb" type="button" hidden data-i18n="link.goUsb"></button><button id="boardGo" type="button"></button></div>
+    <div class="link" id="scopeRow"><span class="dot"></span><b data-i18n="link.scope"></b><p id="scopeText" role="status"></p>
+      <button id="scopeGo" type="button"></button></div>
+  </form>
   <p id="ground" class="card" hidden data-i18n="usb.ground"></p>
 
   <section id="page-screen" role="tabpanel" aria-labelledby="tab-screen" class="cols">
     <div id="stage">
       <canvas id="screen" width="960" height="720" role="img" data-i18n-label="page.scopeScreen"></canvas>
-      <div id="idle"><svg viewBox="0 0 400 100" aria-hidden="true"><path d="M0 50q25-70 50 0t50 0t50 0t50 0t50 0t50 0t50 0t50 0t50 0t50 0"/></svg><span data-i18n="page.scopeNotConnected"></span></div>
+      <div id="idle"><svg viewBox="0 0 400 100" aria-hidden="true"><path d="M0 50q25-70 50 0t50 0t50 0t50 0t50 0t50 0t50 0t50 0t50 0t50 0"/></svg><b id="idleWho"></b><p id="idleText"></p><button id="idleGo" type="button" class="main"></button></div>
     </div>
     <div class="stack" style="flex: 1 1 320px">
       <fieldset id="keys" disabled></fieldset>
