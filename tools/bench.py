@@ -192,12 +192,15 @@ class Bench:
     def __init__(self, ocd, gen, out, events, full):
         self.scope, self.gen, self.out, self.events = dso.Scope(ocd), gen, out, events
         self.notes, self.bad, self.name = [], [], ''
+        self.hz = 1000                                               # частота последнего меандра или синуса
         self.full = full                                             # все случаи, а не только те, где важно железо
 
     def signal(self, line):
         answer = self.gen.ask(line)
         if not answer.startswith('ok'):
             raise Error(f'генератор на «{line}» ответил «{answer}»')
+        if m := re.match(r'(?:square|sine) (\d+)', line):
+            self.hz = int(m[1])
         return answer.split()[1:]
 
     def check(self, good, text):
@@ -216,7 +219,7 @@ class Bench:
 
     def hold(self, name, ms, *more):
         """Зажать кнопку, а с ней, если названы, и другие. Новая команда сменяет прежнюю без отпускания."""
-        self.scope.set('keyMask', sum(1 << dso.KEYS.index(k) for k in (name, *more)), ms)
+        self.scope.press(sum(1 << dso.KEYS.index(k) for k in (name, *more)), ms)
 
     def chord(self, name, key, times=1, first=0):
         """Нажать key с зажатой name; first: сколько мс до этого держать её одну."""
@@ -245,17 +248,26 @@ class Bench:
             self.keys('menu')
         raise Error('меню не закрывается')
 
-    def reset(self):
-        """Всё в исходное: 1 мс/дел, 1 В/дел, Auto, DC, X1, без люминофора и опорной кривой."""
+    def initial(self):
+        i = self.info()
+        if (i['tb_ns'], i['uv_div'], i['mode'], i['level_uv'], i['x10'], i['reference'], i['menu']) != (MS, MS, 'auto', 0, 0, 0, 0):
+            raise Error('настройки не сбросились. Выполни на приборе Menu, System, Defaults и повтори')
+
+    def reset(self, by_menu=False):
+        """Всё в исходное: 1 мс/дел, 1 В/дел, Auto, DC, X1, без люминофора и опорной кривой.
+        Одной командой, а если прошивка её не знает или by_menu, то через меню, как человек."""
+        if not by_menu and self.scope.reset():
+            self.initial()
+            return
         for _ in range(5):
             self.menu(SYSTEM, (3, 'ok'))
-            i = self.info()
-            if (i['tb_ns'], i['uv_div'], i['mode'], i['level_uv'], i['x10'], i['reference']) != (MS, MS, 'auto', 0, 0, 0):
-                raise Error('настройки не сбросились. Выполни на приборе Menu, System, Defaults и повтори')
+            self.initial()
             # Крестовину сброс в версиях до 31.12.2026 оставлял на прежнем. На уровне стрелка сменила бы тип триггера, поэтому, если она
             # крутит не развёртку, переключаем и сбрасываем ещё раз.
             self.keys('left')
             if self.info()['tb_ns'] != MS:
+                self.keys('right')
+                self.initial()
                 return
             self.keys('ok')
         raise Error('крестовина не меняет развёртку')
@@ -268,9 +280,17 @@ class Bench:
             self.scope.wait(100)
         return i
 
+    def settle(self, good, least, most):
+        """Подождать least мс и дальше, пока прибор не успокоится, но не дольше most. Это не проверка: не дождались, идём дальше."""
+        start = self.scope.ticks()
+        self.scope.wait(least, start)
+        while not good(self.info()) and ((self.scope.ticks() - start) & 0xFFFFFFFF) * 4096 / 120_000 < most:
+            self.scope.wait(30)
+
     def level(self):
         """Уровень на середину. Сигнал при этом должен идти."""
-        self.scope.wait(500)
+        # Кнопка берёт середину из измерений, поэтому ждём, пока они станут от нынешнего сигнала. После сброса прежних уже нет.
+        self.settle(lambda i: i['valid'] and abs(i['freq_mhz'] / 1000 / self.hz - 1) < 0.02, 100, 500)
         self.keys('half')
         uv = self.info()['level_uv']
         if not 1.0e6 < uv < 2.2e6:
@@ -551,7 +571,8 @@ def kept(b):
     for tb, width in ((10 * US, 5000), (50 * US, 50_000), (MS, 500_000)) if b.full else ((10 * US, 5000), (MS, 500_000)):
         b.signal('off')
         b.scope.timebase(tb)
-        b.scope.wait(3000)                                           # через 1 с гаснет окно развёртки, и ожидание прерывается
+        # Через 1 с гаснет окно развёртки, а доля наблюдения доходит до 100%: оба раза ожидание прерывается.
+        b.settle(lambda i: i['watch'] == 100, 1500, 3000)
         before = b.info()['records']
         b.signal(f'pulses {width} 100000 1 0 0')
         b.scope.wait(700)
@@ -977,7 +998,7 @@ def real(a, checks):
     start, passed = time.time(), 0
     try:
         gen = open_generator(a.gen)
-        ocd = dso.OpenOcd(a.port or 6666, a.port is None, a.speed, False, a.esp32)
+        ocd = dso.connect(a.port or 6666, a.port is None, a.speed, False, a.esp32)
         b = Bench(ocd, gen, a.out, a.events or (60 if a.checks else 30), bool(a.checks))
         if link not in checks:
             checks = [link, *checks]                                 # без связи остальное ничего не значит
@@ -990,7 +1011,7 @@ def real(a, checks):
             if check is link and not good:
                 raise Error('дальше проверять нечего. Щуп X1 на GPIO25 (D25), его земля на GND DevKit?')
         b.signal('off')
-        b.reset()
+        b.reset(by_menu=True)                                        # хоть раз за прогон тем же путём, что и человек
         print(f'{time.time() - start:.0f} с, повторов чтения по SWD: {ocd.retries}')
         return passed == len(checks)
     finally:
@@ -1010,8 +1031,8 @@ def main():
     p.add_argument('--events', type=int, help='импульсов на каждую проверку триггера: 30, а в --sim и по имени 60')
     p.add_argument('--limit', type=int, default=340, help='после стольких секунд новых проверок не начинать')
     p.add_argument('--port', type=int, help='порт уже запущенного OpenOCD')
-    p.add_argument('--speed', type=int, default=1000, help='частота SWD, кГц')
-    p.add_argument('--esp32', metavar='АДРЕС', help='отладчик ESP32 с wireless-esp8266-dap, обычно dap.local')
+    p.add_argument('--speed', type=int, help='частота SWD, кГц: через OpenOCD 1000, прямо через ESP32 до 5000')
+    p.add_argument('--esp32', metavar='АДРЕС', help='отладчик ESP32, обычно dap.local')
     a = p.parse_args()
     if unknown := [n for n in a.checks if n not in names]:
         p.error(f'нет проверок: {", ".join(unknown)}')

@@ -1,5 +1,5 @@
 """Проверяет tools/scope.py без платы: симулятор изображает отладчик с прибором."""
-import gzip, os, struct, subprocess, sys, tempfile, time, types, zlib
+import gzip, os, socket, struct, subprocess, sys, tempfile, threading, time, types, zlib
 
 SCOPE = os.path.abspath('tools/scope.py')
 SIM = os.path.abspath('.pio/build/sim/program.exe')
@@ -63,6 +63,147 @@ with tempfile.TemporaryDirectory() as d:
     cmd = ' '.join(launch('192.168.1.7', d))
     assert 'interface/elaphurelink.cfg' in cmd and 'addr 192.168.1.7;' in cmd and 'stlink' not in cmd and 'connect_assert_srst' in cmd, cmd
     assert 'не IP-адрес' in launch('a; shutdown', d)
+
+class FakeEsp32:
+    """ESP32 с нашей прошивкой, за проводами которой симулятор. Команды и ответы по описанию в esp32/src/dap.hpp.
+    faults: на каком по счёту чтении или запросе кусков прибор не ответит."""
+
+    def __init__(self, sim_port, faults=(), name=b'open-dsoPro esp32 test\0'):
+        import scope
+        self.mem, self.name, self.faults, self.turn = scope.OpenOcd(sim_port, False, 0, False), name, set(faults), 0
+        self.ready, self.commands = False, 0
+        self.listener = socket.create_server(('127.0.0.1', 0))
+        self.port = self.listener.getsockname()[1]
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def serve(self):
+        while True:
+            try:
+                s = self.listener.accept()[0]
+            except OSError:
+                return
+            with s, s.makefile('rb') as f:
+                if f.read(12) != b'\x8aelp\0\0\0\0\0\0\0\1':
+                    continue
+                s.sendall(b'\x8aelp' + bytes(5) + b'\1\0\0')
+                while head := f.read(1):
+                    self.commands += 1
+                    if head == b'\0':
+                        f.read(1)
+                        s.sendall(bytes([0, len(self.name)]) + self.name)
+                        continue
+                    assert head == b'\x88' and f.read(1) == b'\1'
+                    d = f.read(struct.unpack('>H', f.read(2))[0])
+                    r = self.execute(d)
+                    s.sendall(b'\x88\0' + struct.pack('>H', len(r)) + r)
+
+    def broken(self):
+        self.turn += 1
+        if self.turn in self.faults:
+            self.ready = False                               # после сбоя память недоступна, пока не подключатся заново
+        return not self.ready
+
+    def execute(self, d):
+        code = d[0]
+        if code == 0x02:
+            return b'\x02\x01'
+        if code in (0x04, 0x10, 0x11, 0x13):
+            return bytes([code, 0])
+        if code == 0x12:
+            self.ready = True
+            return b'\x12\0'
+        if code == 0x05:
+            at, out, done, tar = 3, b'', 0, None
+            for done in range(1, d[2] + 1):
+                request, at = d[at], at + 1
+                if request & 2:
+                    out += struct.pack('<I', 0xF0000000)
+                    continue
+                value, at = struct.unpack_from('<I', d, at)[0], at + 4
+                if request == 0x05:
+                    tar = value
+                elif request == 0x0D:
+                    if not self.ready:
+                        return bytes([5, done - 1, 7]) + out
+                    self.mem.write(tar, value)
+                    assert (tar + 4) & 0x3FF or done == d[2] or d[at] == 0x05, 'адрес сам не переходит через 1 КБ'
+                    tar += 4
+            assert at == len(d)
+            return bytes([5, done, 1]) + out
+        addr, count = struct.unpack_from('<IH', d, 1)
+        if code == 0x80:
+            if self.broken():
+                return b'\x80\x07\0\0'
+            return struct.pack('<2BH', 0x80, 1, count) + struct.pack(f'<{count}I', *self.mem.read(addr, count))
+        assert code == 0x81
+        if self.broken():
+            return b'\x81\0\x07\0'
+        out, chunks, last, since = b'', 0, 0, time.time()
+        while last != 2 and 4 + len(out) + count * 4 <= 8192 and time.time() - since < 0.1:
+            flag, *words = self.mem.read(addr, 1 + count)
+            if flag:
+                out, chunks, last, since = out + struct.pack(f'<{count}I', *words), chunks + 1, flag, time.time()
+                self.mem.write(addr, 0)
+        return bytes([0x81, chunks, 1, last]) + out
+
+    def close(self):
+        self.listener.close()
+        self.mem.close()
+
+
+def direct(port, d):
+    """Прямое подключение к ESP32: то же самое, что через OpenOCD, меньшим числом обменов, и сбои обмена не портят ответов."""
+    import dap, scope
+    truth = os.path.join(d, 'direct.png')
+    sim = subprocess.Popen([SIM, '--signal', 'sine', '--remote', str(port), '--shot', truth])
+    time.sleep(0.3)
+    esp = ocd = None
+    try:
+        esp = FakeEsp32(port, faults=(4, 9, 15, 23))
+        ocd = dap.Esp32('127.0.0.1', None, scope.Error, esp.port)
+        s = scope.Scope(ocd)
+        s.timebase(50_000)
+        assert s.info()['tb_ns'] == 50_000
+        assert s.reset() and s.info()['tb_ns'] == 1_000_000 and s.brief
+        s.timebase(250)
+        s.timebase(100_000)
+        s.key('run')
+        s.wait(300)
+        i = s.info()
+        assert i['tb_ns'] == 100_000 and not i['running'], i
+        s.record(os.path.join(d, 'direct.csv'))
+        assert ocd.retries, 'ни один сбой не сработал'
+        before = esp.commands
+        s.shot(os.path.join(d, 'shot.png'))
+        assert esp.commands - before < 12, f'снимок за {esp.commands - before} команд'
+        ocd.s.close()                                        # связь оборвалась: первая операция об этом скажет, следующая соединится заново
+        try:
+            s.set('arg', 0)
+            raise AssertionError('обрыв не замечен')
+        except scope.Error as e:
+            assert str(e).startswith('отладчик:')
+        assert s.info()['tb_ns'] == 100_000
+        ocd.close()
+        esp.name = b'wireless-esp8266-dap\0'
+        try:
+            ocd = dap.Esp32('127.0.0.1', None, scope.Error, esp.port)
+            raise AssertionError('чужая прошивка принята за свою')
+        except dap.Foreign:
+            pass
+    finally:
+        if ocd:
+            ocd.close()
+        if esp:
+            esp.close()
+        try:
+            sim.wait(10)
+        finally:
+            sim.kill()
+    assert rgb(os.path.join(d, 'shot.png')) == rgb(truth), 'снимок напрямую отличается от экрана'
+
+
+with tempfile.TemporaryDirectory() as d:
+    direct(20000 + os.getpid() % 20000 + 6, d)
 
 with tempfile.TemporaryDirectory() as d:
     f = lambda n: os.path.join(d, n)

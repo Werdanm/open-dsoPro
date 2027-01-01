@@ -8,10 +8,12 @@ namespace dso { class App; class Acquisition; struct TextItem; }
 
 namespace remote {
 
-enum class Cmd : uint32_t { None, Info, Shot, Record, Flash, Files, Get, Put, Curve, Delete };
+enum class Cmd : uint32_t { None, Info, Shot, Record, Flash, Files, Get, Put, Curve, Delete, Reset };
 // Info: arg 0 = прибор, 1 = плата. Get: arg = ключ файла. Put: arg = размер записи, которую пришлёт ПК.
 // Files: строки «номер.png=размер» и «номер.png.crc=сумма», новые первыми, в конце free=килобайт. Delete: arg = ключ файла, в начале data его сумма
 // из списка: под тем же номером мог появиться другой файл. В ответе deleted=1 или error=.
+// Reset: то же, что Menu, System, Defaults. В ответе reset=1 или error=foreign: в секторе настроек чужое, стереть его можно только с прибора.
+// Прошивка без этой команды отвечает пустым End.
 enum class Kind : uint32_t { Text = 1, Samples = 4, Bytes, End, Need, Picture, Columns };   // 2 и 3 были у несжатых снимков
 // Need: прибор просит байты [x, x + w). ПК кладёт их в data и обнуляет full.
 // Picture: снимок. Каждый обмен с ПК по Wi-Fi ждёт сеть, поэтому куски отдаются только полными, а картинка
@@ -29,7 +31,10 @@ struct Box {
     uint32_t magic[2];
     uint32_t ticks;                         // время прибора, такты / 4096
     uint32_t cmd, arg;                      // пишет ПК, cmd последним; прибор обнуляет cmd
-    uint32_t keyMask, keyMs;                // нажать кнопки на столько мс; keyMs последним
+    // Нажать кнопки на столько мс; keyMs последним, прибор обнуляет его, когда принял нажатие. Отсчёт идёт с того опроса, который нажатие
+    // увидел, а следующее принимается, только когда увидено и отпускание: пока рисуется кадр, нажатие не теряется и два не сливаются.
+    // Удержание дольше 200 мс новая команда сменяет сразу.
+    uint32_t keyMask, keyMs;
     uint32_t stage;                         // до какого шага дошёл запуск, board::Stage
     uint32_t full;                          // 1 = кусок готов, 2 = готов и последний; ПК обнуляет
     uint32_t kind, x, y, w, h, bytes;

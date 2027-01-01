@@ -15,10 +15,13 @@ bool mirroring = false;
 dso::Acquisition* feed = nullptr;
 
 namespace {
+constexpr uint32_t kTapMs = 200;                          // дольше это уже удержание
 constexpr uint64_t kPatience = uint64_t(hal::kCpuHz) * 2;     // ПК пропал: не ждать его вечно
 bool aborted = false;
-uint16_t keyMask = 0;
-uint64_t keyUntil = 0;
+// Кнопок 12, старшие биты keyMask заняты признаками: в ОЗУ не осталось места и на одно лишнее слово.
+constexpr uint16_t kButtons = 0xFFF, kUnseen = 0x1000, kHolding = 0x2000;   // ещё не видели; это удержание
+uint16_t keyMask = 0;                                      // нажатые с ПК
+uint64_t keyUntil = 0;                                     // пока нажатие не увидели, здесь его длина
 uint32_t packed = 0;                                       // байт снимка в data, ещё не отданных
 
 bool taken() {                                             // ждём, пока ПК заберёт прошлый кусок
@@ -217,16 +220,20 @@ void finish() {
 }
 
 uint16_t keys() {
-    if (keyMask && hal::now() >= keyUntil) keyMask = 0;
-    return keyMask;
+    if (keyMask & kUnseen) { keyUntil += hal::now(); keyMask &= uint16_t(~kUnseen); }
+    else if (keyMask && hal::now() >= keyUntil) keyMask = 0;
+    return keyMask & kButtons;
 }
 void pollKeys() {
     remoteBox.ticks = uint32_t(hal::now() >> 12);
-    if (const uint32_t ms = remoteBox.keyMs) {
-        keyMask = uint16_t(remoteBox.keyMask & 0xFFF);
-        keyUntil = hal::now() + uint64_t(std::min<uint32_t>(ms, 5000)) * 1000 * hal::kCyclesPerUs;
-        remoteBox.keyMs = 0;
-    }
+    const uint32_t ms = remoteBox.keyMs;
+    if (!ms) return;
+    // Удержание новая команда сменяет без отпускания: так его продлевают и добавляют к нему вторую кнопку. Короткое нажатие
+    // всегда кончается само, иначе два подряд слились бы в одно. Пока не готово, команда ждёт в ящике.
+    if (keyMask && (!(keyMask & kHolding) || keyMask & kUnseen || hal::now() >= keyUntil)) return;
+    keyMask = uint16_t((remoteBox.keyMask & kButtons) | kUnseen | (ms > kTapMs ? kHolding : 0));
+    keyUntil = uint64_t(std::min<uint32_t>(ms, 5000)) * 1000 * hal::kCyclesPerUs;
+    remoteBox.keyMs = 0;
 }
 
 void service(dso::App& app, void (*board)(Text&)) {
@@ -259,6 +266,13 @@ void service(dso::App& app, void (*board)(Text&)) {
             const char* const why = app.removeFile(arg, &crc);
             Text t;
             if (why) t.add("error", why); else t.add("deleted", 1);
+            send(Kind::Text, 0, 0, 0, 0, t.data(), t.size(), true);
+            return;
+        }
+        case Cmd::Reset: {
+            const char* const why = app.resetSettings();
+            Text t;
+            if (why) t.add("error", why); else t.add("reset", 1);
             send(Kind::Text, 0, 0, 0, 0, t.data(), t.size(), true);
             return;
         }

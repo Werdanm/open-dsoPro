@@ -293,7 +293,7 @@ def real(a, names):
         gen = bench.open_generator(a.gen)
         if gen.version < 7 and {'persistence-fm', 'phosphor-am'} & set(names):
             raise Error('persistence-fm и phosphor-am нужна седьмая версия генератора: pio run -d tools/generator -t upload --upload-port ПОРТ')
-        ocd = dso.OpenOcd(6666, True, a.speed, False, a.esp32)
+        ocd = dso.connect(6666, True, a.speed, False, a.esp32)
         b = bench.Bench(ocd, gen, a.out, 0, False)
         good = [take(b, n) for n in names]
         b.signal('off')
@@ -312,7 +312,7 @@ def main():
     p.add_argument('--gen', metavar='ГДЕ', help=bench.GEN_HELP)
     p.add_argument('--sim', action='store_true', help='на симуляторе: pio run -e sim')
     p.add_argument('--out', default=os.path.join(bench.ROOT, '.pio', 'shots'), help='куда класть')
-    p.add_argument('--speed', type=int, default=1000, help='частота SWD, кГц')
+    p.add_argument('--speed', type=int, help='частота SWD, кГц: через OpenOCD 1000, прямо через ESP32 до 5000')
     p.add_argument('--esp32', metavar='АДРЕС', help='отладчик ESP32, обычно dap.local')
     a = p.parse_args()
     if unknown := [n for n in a.names if n not in SHOTS]:

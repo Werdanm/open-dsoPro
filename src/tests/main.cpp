@@ -3407,6 +3407,115 @@ static void pcDeletesFiles() {
     runFor(app, 500);
     CHECK(app.shown().length > length && app.acquisition().stats().scanGaps == 0);
 }
+static std::string pcReset(App& app) {
+    remoteBox.arg = 0;
+    remoteBox.cmd = uint32_t(remote::Cmd::Reset);
+    remote::service(app, [](remote::Text&) {});
+    CHECK(remoteBox.full == 2 && remoteBox.kind == uint32_t(remote::Kind::Text));
+    const std::string r(reinterpret_cast<const char*>(const_cast<const uint8_t*>(remoteBox.data)), remoteBox.bytes);
+    remoteBox.full = 0;
+    return r;
+}
+// Сброс с ПК оставляет то же, что Defaults в меню, за чем бы прибор ни застали.
+static void pcResetIsDefaults() {
+    const auto state = [](App& app) {
+        const Settings& s = app.settings();
+        const Scene& c = app.scene();
+        std::string out;
+        for (const int64_t v : {int64_t(app.timebase()), int64_t(app.range()), int64_t(app.mode()), app.levelUv(), int64_t(app.trigX()), int64_t(app.x10()),
+                                int64_t(app.running()), int64_t(app.viewing()), int64_t(app.picture()), int64_t(app.menu().open()), int64_t(app.focus()),
+                                int64_t(s.measures), int64_t(s.type), int64_t(s.cond), int64_t(s.widthNs), int64_t(s.noise), int64_t(s.holdoff),
+                                int64_t(s.pretrigger), int64_t(s.light), int64_t(s.phosphor), int64_t(s.afterglow), int64_t(s.popup), int64_t(s.info),
+                                int64_t(s.fast20), int64_t(s.average), int64_t(s.persist), int64_t(s.acquire), int64_t(s.whole), int64_t(s.aliasCheck),
+                                int64_t(s.grid), int64_t(s.curve), int64_t(c.cursors), int64_t(c.cursorX[0]), int64_t(c.cursorY[0]), int64_t(c.ref != nullptr)})
+            out += std::to_string(v) + " ";
+        return out;
+    };
+    const auto spoil = [](App& app, int how) {
+        runFor(app, 300);
+        setItem(app, MenuPage::Display, MenuItem::Trace, 2);
+        setItem(app, MenuPage::Trigger, MenuItem::Type, 3);
+        setItem(app, MenuPage::Trigger, MenuItem::Pretrigger, 2);
+        setItem(app, MenuPage::Display, MenuItem::Reference, 1);
+        app.press(KeyProbe); app.press(KeyCoupling); app.press(KeyUp); app.press(KeyTrig);
+        toTimebase(app, 6);
+        app.longPress(KeyOk);
+        app.press(KeyRight); app.press(KeyDown);
+        runFor(app, 300);
+        if (how == 1) app.press(KeyRun);                      // STOP
+        if (how == 2) { app.press(KeyAuto); runFor(app, 50); }   // середина автонастройки
+        if (how == 3) { app.press(KeyMenu); app.press(KeyDown); app.press(KeyOk); }
+        if (how == 4) { toSystem(app, MenuItem::Zero); app.press(KeyOk); runFor(app, 100); }   // середина подстройки нуля
+        if (how == 5) { app.longPress(KeyProbe); runFor(app, 100); }   // вопрос, что сохранить
+        if (how == 6) sim::keysDown = 1u << (KeyTrig - 1);
+        runFor(app, 100);
+    };
+    std::string menu;
+    {
+        App& app = freshApp("square", false, 12);
+        spoil(app, 0);
+        CHECK(app.mode() == TrigMode::Normal && app.x10() && app.scene().cursors && app.settings().phosphor);
+        app.longPress(KeyOk);
+        toSystem(app, MenuItem::Defaults); app.press(KeyOk);
+        runFor(app, 500);
+        menu = state(app);
+    }
+    for (int how = 0; how < 7; ++how) {
+        App& app = freshApp("square", false, 12);
+        const int offset = app.calibration().offset;
+        spoil(app, how);
+        CHECK(pcReset(app) == "reset=1\n");
+        runFor(app, 200);
+        sim::keysDown = 0;                                    // зажатая кнопка после сброса уже ничего не сделает
+        runFor(app, 300);
+        CHECK(state(app) == menu && app.calibration().offset == offset && !sim::calWrites);
+        const uint32_t before = app.acquisition().stats().records;
+        runFor(app, 500);
+        CHECK(app.acquisition().stats().records > before + 3 && app.running());
+    }
+    App& app = freshApp("sine", false, 12);                   // чужое в секторе настроек команда не стирает
+    toTimebase(app, 8);
+    runFor(app, 3000);
+    scramble(sim::setSector);
+    reboot(app);
+    toTimebase(app, 9);
+    runFor(app, 300);
+    const int erases = sim::setErases;
+    CHECK(pcReset(app) == "error=foreign\n");
+    runFor(app, 3000);
+    CHECK(app.timebase() == 9 && sim::setErases == erases);
+}
+// Нажатие с ПК не теряется и не сливается с соседним, как бы долго прибор ни был занят между опросами.
+static void pcPressIsNotLost() {
+    const auto service = [](App& app) { remote::service(app, [](remote::Text&) {}); };
+    const auto push = [](Key k, uint32_t ms) { remoteBox.keyMask = 1u << (k - 1); remoteBox.keyMs = ms; };
+    const auto gap = [](double ms) { sim::advance(uint64_t(ms * 120'000)); };
+    for (double busy : {1.0, 15.0, 45.0, 300.0}) {
+        App& app = freshApp("sine", false, 12);
+        toTimebase(app, 8);
+        runFor(app, 300);
+        for (int i = 0; i < 6; ++i) {
+            push(KeyRight, 40);
+            int turns = 0;
+            while (remoteBox.keyMs && turns < 400) { service(app); gap(busy); app.tick(); ++turns; }
+            CHECK(turns < 400);
+        }
+        for (int i = 0; i < 100; ++i) { service(app); gap(busy); app.tick(); }
+        CHECK(app.timebase() == 14);
+    }
+    App& app = freshApp("square", false, 12);                 // к зажатой кнопке добавляют вторую: первая не отпускается
+    runFor(app, 300);
+    const auto spin = [&](double ms) { for (const uint64_t end = hal::now() + uint64_t(ms * 120'000); hal::now() < end;) { app.tick(); service(app); } };
+    push(KeyTrig, 5000);
+    spin(300);
+    CHECK(!remoteBox.keyMs);
+    remoteBox.keyMask = 1u << (KeyTrig - 1) | 1u << (KeyUp - 1);
+    remoteBox.keyMs = 80;
+    spin(50);
+    CHECK(!remoteBox.keyMs && app.levelUv() > 0);
+    spin(500);
+    CHECK(app.mode() == TrigMode::Auto);                      // короткого действия у TRIG не было
+}
 static void unsavedRecordIsAsked() {
     App& app = freshApp("square", true, 12);
     toTimebase(app, 8);
@@ -6719,7 +6828,7 @@ int main(int argc, char** argv) {
         {"averagedDotsStayDots", averagedDotsStayDots}, {"messagesAreLarge", messagesAreLarge}, {"rareEventStaysInPlace", rareEventStaysInPlace},
         {"fadeTakesItsTime", fadeTakesItsTime}, {"unevenEventIsNotLost", unevenEventIsNotLost},
         {"partialFrameIsWhole", partialFrameIsWhole}, {"closedMenuLeavesNothing", closedMenuLeavesNothing}, {"beamAloneIsCheap", beamAloneIsCheap}, {"quietWaitIsNotRedrawn", quietWaitIsNotRedrawn}, {"stopAfterSilenceIsAlive", stopAfterSilenceIsAlive}, {"persistenceMeasuresTheLast", persistenceMeasuresTheLast}, {"stillPartSeesEverything", stillPartSeesEverything}, {"widthLineMoves", widthLineMoves}, {"holdoffKeepsItsTime", holdoffKeepsItsTime}, {"settingsBeforeWaiting", settingsBeforeWaiting},
-        {"pcDeletesFiles", pcDeletesFiles}, {"curveIsTheScreen", curveIsTheScreen}, {"curveSparesTheCapture", curveSparesTheCapture},
+        {"pcDeletesFiles", pcDeletesFiles}, {"pcResetIsDefaults", pcResetIsDefaults}, {"pcPressIsNotLost", pcPressIsNotLost}, {"curveIsTheScreen", curveIsTheScreen}, {"curveSparesTheCapture", curveSparesTheCapture},
         {"randomKeysAreSafe", randomKeysAreSafe}};
     for (const T& t : tests) {
         if (argc > 1 && !std::strstr(argv[1], t.name)) continue;   // можно назвать нужные тесты

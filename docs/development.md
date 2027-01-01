@@ -38,6 +38,7 @@ Details for [CLAUDE.md](../CLAUDE.md), which has the file map, build and test co
 | File in `tools` | What it does |
 |---|---|
 | `scope.py` | controls the device |
+| `dap.py` | connection of `scope.py` straight to an ESP32 with our firmware, without OpenOCD |
 | `emulate.py` | runs the real `firmware.elf` on the PC |
 | `check_*.py` | checks |
 | `bench.py` | runs the device on signals from an ESP32 |
@@ -68,7 +69,8 @@ Generator commands are described in `tools/generator/src/command.hpp`, signals a
 - `python tools/bench.py --sim [check]` runs the checks in the simulator, about seven seconds.
 - On the device a short set runs by default, about three and a half minutes: only what depends on the hardware.
   Check drawing and calculations in the simulator, don't add them to the device set.
-- On the device it resets the settings.
+- On the device it resets the settings. Before each check it does so with `Cmd::Reset`, which runs the same code as Defaults in the menu, and once at the end through the menu.
+  Other settings are made with buttons, as a person does. Presses last 40 ms if the firmware knows `Cmd::Reset` and 80 ms if it is older, then the reset also goes through the menu.
 
 Wiring, power and the list of checks are in [developer-guide.md](developer-guide.md#testing-on-real-signals).
 

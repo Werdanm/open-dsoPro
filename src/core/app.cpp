@@ -1374,6 +1374,41 @@ bool App::confirm(MenuItem item, const char* question) {
     return false;
 }
 
+void App::defaults() {
+    store_.unlock();
+    ref_.on = false;
+    for (int i = 0; i < 2; ++i) { curX_[i] = kCurX[i]; curY_[i] = kCurY[i]; }
+    cursors_ = false;
+    cursor_ = 0;
+    focus_ = Focus::Scale;
+    topic_ = Topic::Trace;
+    leaveFile();
+    menu_.go(MenuPage::Closed);
+    Saved factory;
+    factory.set.russian = set_.russian;                   // язык сброс не трогает
+    restore(factory);
+    view_.clear();
+    meas_ = {};
+    run();
+    settingChanged(true);
+    redrawAll();
+    toast(tr("Defaults set", "Настройки сброшены"_ru));
+}
+
+// С ПК прибор могут застать за чем угодно, а до пункта меню кнопками доходят только из обычной работы.
+const char* App::resetSettings() {
+    if (store_.disabled()) return "foreign";              // стереть чужое разрешает человек: меню об этом спрашивает
+    touched_ = true;
+    saveWhat_ = 0;
+    sure_ = confirm_ = MenuItem::None;
+    closePopup();
+    if (picture_) closePicture();
+    cancelAuto();
+    forgetKeys();
+    defaults();
+    return nullptr;
+}
+
 void App::menuAction(MenuItem item, int dir) {
     using I = MenuItem;
     const int d = dir ? dir : 1;                          // OK листает вперёд
@@ -1475,26 +1510,7 @@ void App::menuAction(MenuItem item, int dir) {
         }
         case I::Defaults:                                 // калибровку не трогает
             if (dir || (store_.disabled() && !confirm(item, eraseQuestion()))) return;
-            store_.unlock();
-            ref_.on = false;
-            for (int i = 0; i < 2; ++i) { curX_[i] = kCurX[i]; curY_[i] = kCurY[i]; }
-            cursors_ = false;
-            cursor_ = 0;
-            focus_ = Focus::Scale;
-            topic_ = Topic::Trace;
-            leaveFile();
-            menu_.go(MenuPage::Closed);
-            {
-                Saved factory;
-                factory.set.russian = set_.russian;       // язык сброс не трогает
-                restore(factory);
-            }
-            view_.clear();
-            meas_ = {};
-            run();
-            settingChanged(true);
-            redrawAll();
-            toast(tr("Defaults set", "Настройки сброшены"_ru));
+            defaults();
             return;
         case I::SelfTest: if (!dir) selfTest(); return;
         case I::OpenFile: if (!dir) openFile(file_.key); return;

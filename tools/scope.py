@@ -24,13 +24,15 @@
 """
 import argparse, csv, glob, gzip, os, re, socket, struct, subprocess, sys, tempfile, threading, time, zlib
 
+import dap
+
 RAM, RAM_SIZE = 0x20000000, 48 * 1024
 MAGIC = (0x4F736444, 0x31786F42)
 # Порядок полей как в src/core/remote.hpp
 FIELDS = ['magic0', 'magic1', 'ticks', 'cmd', 'arg', 'keyMask', 'keyMs', 'stage', 'full', 'kind', 'x', 'y', 'w', 'h', 'bytes']
 OFFSET = {n: i * 4 for i, n in enumerate(FIELDS)}
 HEAD, DATA_WORDS = len(FIELDS), 640 // 4
-CMD = dict(info=1, shot=2, record=3, flash=4, files=5, get=6, put=7, curve=8, delete=9)
+CMD = dict(info=1, shot=2, record=3, flash=4, files=5, get=6, put=7, curve=8, delete=9, reset=10)
 TEXT, OLD_PIXELS, OLD_FILL, SAMPLES, BYTES, END, NEED, PICTURE = range(1, 9)
 KINDS = {'png': 1, 'gz': 2}                                    # FileKind в src/core/files.hpp
 KEYS = ['acdc', 'up', 'menu', 'run', 'left', 'ok', 'right', 'auto', 'probe', 'down', 'trig', 'half']
@@ -45,6 +47,8 @@ ELF = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '.pio', 'bu
 # OpenOCD, который умеет ESP32 с wireless-esp8266-dap: обычный по Wi-Fi с ней не работает
 ESP32_OCD = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'local', 'openocd-esp32'))
 FLASH, FLASH_SIZE = 0x08000000, 256 * 1024
+# Развёртки прибора, kTimebaseNs в src/core/scales.hpp
+TIMEBASES = [100, 250, 500] + [n * 10 ** p for p in range(3, 11) for n in (1, 2, 5)]
 UNITS = {'ns': 1, 'us': 1000, 'ms': 1000_000, 's': 1000_000_000}
 
 
@@ -125,6 +129,10 @@ class OpenOcd:
         self.s.settimeout(30)
         self.s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 
+    @property
+    def patience(self):
+        return 10 if self.proc else 60                       # чужой порт: там может быть эмулятор, он медленный
+
     def start(self, port, speed, under_reset, esp32):
         root = os.path.join(os.path.expanduser('~'), '.platformio', 'packages', 'tool-openocd')
         name = 'openocd.exe' if os.name == 'nt' else 'openocd'
@@ -144,7 +152,7 @@ class OpenOcd:
         cmd = [exe, '-d1', '-s', os.path.join(root, 'openocd', 'scripts'), '-s', os.path.join(root, 'scripts'),
                '-c', f'gdb_port disabled; telnet_port disabled; tcl_port {port}',
                *probe, '-c', 'set CPUTAPID 0', '-f', 'target/stm32f1x.cfg',
-               '-c', f'adapter speed {speed}']
+               '-c', f'adapter speed {speed or 1000}']
         if under_reset:
             cmd += ['-c', 'reset_config srst_only srst_nogate connect_assert_srst', '-c', 'init; reset halt']
         else:
@@ -192,6 +200,24 @@ class OpenOcd:
     def write(self, addr, *values):
         self.run(f'write_memory {addr:#x} 32 {{{" ".join(map(str, values))}}}')
 
+    def stream(self, ops, flag, count):
+        """То же, что dap.Esp32.stream: записать ops и отдавать куски по count слов, лежащие за словом flag."""
+        for addr, values in ops:
+            self.write(addr, *values)
+        moved = time.time()
+        while True:
+            full, *words = self.read(flag, 1 + count)
+            if not full:
+                if time.time() - moved > 15:
+                    raise Error('прибор не ответил')
+                time.sleep(0.002)
+                continue
+            self.write(flag, 0)
+            moved = time.time()
+            yield words
+            if full == 2:
+                return
+
     def close(self):
         if getattr(self, 's', None):
             if self.proc:
@@ -205,6 +231,16 @@ class OpenOcd:
                 self.proc.wait(3)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
+
+
+def connect(port, launch, speed, under_reset, esp32=None):
+    """Через ESP32 с нашей прошивкой напрямую: так в несколько раз быстрее. Во всех остальных случаях через OpenOCD."""
+    if esp32 and launch and not under_reset:
+        try:
+            return dap.Esp32(esp32, speed, Error)
+        except dap.Foreign:
+            pass
+    return OpenOcd(port, launch, speed, under_reset, esp32)
 
 
 def write_png(path, screen):
@@ -259,6 +295,7 @@ def find_box(ocd):
 class Scope:
     def __init__(self, ocd):
         self.ocd = ocd
+        self.brief = False                                   # прошивка не теряет короткие нажатия, даже пока рисует: это узнаёт reset
         self.box = find_box(ocd)
         for _ in range(600):                                 # запуск с проверками занимает секунду-две
             if self.ocd.read(self.box + OFFSET['stage'], 1)[0] >= len(STAGES) - 1 or not self.booting():
@@ -281,45 +318,52 @@ class Scope:
     def ticks(self):
         return self.ocd.read(self.box + OFFSET['ticks'], 1)[0]
 
-    def wait(self, ms):
-        start, need, seen, stuck = self.ticks(), ms * 120_000 / 4096, None, time.time()
+    def wait(self, ms, start=None):
+        """start: с какого значения ticks считать, обычно с нынешнего."""
+        start = self.ticks() if start is None else start
+        need, seen, stuck = ms * 120_000 / 4096, None, time.time()
         while True:
             now = self.ticks()
             if (now - start) & 0xFFFFFFFF >= need:
                 return
             if now != seen:
                 seen, stuck = now, time.time()
-            elif time.time() - stuck > (10 if self.ocd.proc else 60):              # чужой порт: там может быть эмулятор, он медленный
+            elif time.time() - stuck > self.ocd.patience:
                 raise Error('прошивка не отвечает: часы прибора стоят. Где именно, покажет scope.py crash')
             time.sleep(min(0.05, ms / 4000))
 
     def key(self, name, times=1, long=False):
         for _ in range(times):
-            ms = 950 if long else 80            # меню TRIG открывается после 800 мс
-            self.set('keyMask', 1 << KEYS.index(name), ms)      # keyMs идёт следом за keyMask
-            self.wait(ms + (200 if long else 80))       # отпускание после удержания засчитывается через 100 мс
+            ms = 950 if long else 40 if self.brief else 80      # меню TRIG открывается после 800 мс
+            start = self.press(1 << KEYS.index(name), ms)
+            self.wait(ms + (200 if long else ms), start)        # отпускание после удержания засчитывается через 100 мс
+
+    def press(self, mask, ms):
+        """Нажать и дождаться, пока прибор примет нажатие: занятый рисованием, он делает это не сразу. Возвращает ticks этого мига."""
+        self.set('keyMask', mask, ms)                           # keyMs идёт следом за keyMask
+        at, last = OFFSET['keyMs'] // 4 - OFFSET['ticks'] // 4, time.time()
+        while (head := self.ocd.read(self.box + OFFSET['ticks'], at + 1))[at]:
+            if time.time() - last > self.ocd.patience:
+                raise Error('прибор не принимает нажатия. Где он стоит, покажет scope.py crash')
+            time.sleep(0.005)
+        return head[0]
+
+    def reset(self):
+        """Все настройки в исходное, как Menu, System, Defaults. False: прошивка старая и команды не знает."""
+        text = b''.join(p[5] for p in self.ask('reset') if p[0] == TEXT).decode()
+        if 'error=' in text:
+            raise Error('в секторе настроек чужие данные, сбросить их можно только на приборе: Menu, System, Defaults')
+        self.brief = 'reset=1' in text
+        return self.brief
 
     def ask(self, cmd, arg=0):
         """Куски ответа по одному: (kind, x, y, w, h, данные)."""
-        self.set('full', 0)
-        self.set('arg', arg)
-        self.set('cmd', CMD[cmd])
-        first = HEAD - FIELDS.index('full')
-        last_time = time.time()
-        while True:
-            m = self.ocd.read(self.box + OFFSET['full'], first + DATA_WORDS)
-            full, kind, x, y, w, h, size = m[:first]
-            if not full:
-                if time.time() - last_time > 15:
-                    raise Error(f'прибор не ответил на {cmd}')
-                time.sleep(0.002)
-                continue
-            data = struct.pack(f'<{DATA_WORDS}I', *m[first:])[:size]
-            self.set('full', 0)
-            last_time = time.time()
-            yield kind, x, y, w, h, data
-            if full == 2:
-                return
+        at = lambda field: self.box + OFFSET[field]
+        ops = [(at('full'), [0]), (at('arg'), [arg]), (at('cmd'), [CMD[cmd]])]
+        first = HEAD - FIELDS.index('full') - 1
+        for m in self.ocd.stream(ops, at('full'), first + DATA_WORDS):
+            kind, x, y, w, h, size = m[:first]
+            yield kind, x, y, w, h, struct.pack(f'<{DATA_WORDS}I', *m[first:])[:size]
 
     def info(self, board=False):
         text = b''.join(p[5] for p in self.ask('info', int(board))).decode()
@@ -456,14 +500,18 @@ class Scope:
         print(f'{path}: на приборе это файл {number}')
 
     def timebase(self, ns):
-        for _ in range(40):
-            now = self.info()['tb_ns']
+        if ns not in TIMEBASES:
+            raise Error(f'нет развёртки {ns} нс')
+        now = self.info()['tb_ns']
+        for _ in range(5):                                   # сразу всеми нажатиями, по итогу проверяем и, если надо, дожимаем
             if now == ns:
                 return
-            self.key('left' if now > ns else 'right')
-            if self.info()['tb_ns'] == now:
+            steps = TIMEBASES.index(ns) - TIMEBASES.index(now)
+            self.key('right' if steps > 0 else 'left', abs(steps))
+            was, now = now, self.info()['tb_ns']
+            if now == was:
                 raise Error('развёртка не меняется: выйди из меню и курсоров')
-        raise Error(f'нет развёртки {ns} нс')
+        raise Error(f'развёртка {ns} нс не установилась')
 
     def sweep(self, folder):
         os.makedirs(folder, exist_ok=True)
@@ -765,10 +813,12 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('actions', nargs='+')
     p.add_argument('--port', type=int, help='подключиться к уже запущенному OpenOCD или симулятору')
-    p.add_argument('--speed', type=int, default=1000, help='частота SWD, кГц')
+    p.add_argument('--speed', type=int, help='частота SWD, кГц: через OpenOCD 1000, прямо через ESP32 до 5000')
     p.add_argument('--under-reset', action='store_true', help='подключаться под сбросом: сток отключает SWD')
-    p.add_argument('--esp32', metavar='АДРЕС', help='вместо ST-Link: имя или IP-адрес ESP32 с wireless-esp8266-dap, обычно dap.local')
+    p.add_argument('--esp32', metavar='АДРЕС', help='вместо ST-Link: имя или IP-адрес ESP32, обычно dap.local')
     a = p.parse_args()
+    # Останавливать процессор и писать внутреннюю flash умеет только OpenOCD. Связь одна на все действия: ESP32 работает с одной программой.
+    deep = any(x.partition('=')[0] in ('dump', 'spi', 'unlock', 'program', 'crash') for x in a.actions)
     ocd = scope = None
     try:
         for act in a.actions:
@@ -776,7 +826,7 @@ def main():
             if name == 'csv' and value:
                 Raw(value).csv(re.sub(r'\.gz$', '', value) + '.csv')
                 continue
-            ocd = ocd or OpenOcd(a.port or 6666, a.port is None, a.speed, a.under_reset, a.esp32)
+            ocd = ocd or (OpenOcd if deep else connect)(a.port or 6666, a.port is None, a.speed, a.under_reset, a.esp32)
             if name == 'dump' and value:
                 dump(ocd, value)
                 continue

@@ -65,6 +65,10 @@ python tools/scope.py sweep=out
   but at 20 MSa/s the debugger's memory accesses may shift the ADC reading: this has not been verified on the board.
 - **The ground of the scope is connected to the computer through the ST-Link.** Don't measure 220 V mains at that time.
 - OpenOCD is needed: `pio pkg install -g -t platformio/tool-openocd`.
+- **Through an ESP32 with [our firmware](esp32.md)** (`--esp32 dap.local`) `scope.py`, `bench.py` and `shots.py` connect directly, without OpenOCD:
+  a reply from the scope takes one or a few exchanges over Wi-Fi instead of dozens. OpenOCD is still used for `dump`, `spi`, `unlock`, `program`, `crash`,
+  for `--under-reset` and with any other firmware of the ESP32. Measured on the scope on 01.01.2027: `info` 14 ms instead of 55, a screenshot 0.34 s instead of 1.6.
+  Buttons and the whole `bench.py` set have been checked this way only with the simulator and an imitation of the ESP32.
 - Without a board: `program.exe --signal sine --remote 6666`, then `scope.py --port 6666 ...`.
   Verified on the scope: `info`, `shot`, `crash`, `spi`, `unlock`, `program`, `tb` and buttons, the rest only with the simulator.
 
@@ -180,7 +184,7 @@ By default only what the simulator can't show runs on the scope: processor speed
 | `average` | Average 64 removes noise and doesn't shrink a sine | only by name |
 | `reference` | the reference curve matches the remembered one, stays without a signal and stretches correctly at another scale | only by name |
 
-- The short set takes 3 min 30 s on the scope, measured over Wi-Fi. On 01.01.2027 with `memory` it took 4 min 50 s, all 14 passed.
+- The short set of 14 checks takes 2 min 56 s on the scope, measured on 01.01.2027 with the scope and the generator both on Wi-Fi. Through OpenOCD, with longer pauses, it took 4 min 50 s.
   All 13 checks by name, still without `kept`: 4 min 39 s, measured over Wi-Fi.
 - A named check runs in more detail, with all cases: `bench.py --gen COM7 phosphor average`. More pulses for the trigger: `--events 500`.
 - After 340 seconds no new checks are started, the skipped ones are listed in the output. Screenshots are in `.pio/bench`:

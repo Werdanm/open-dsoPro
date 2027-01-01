@@ -47,6 +47,7 @@ public:
     const Popup* popup() const { return scene_.popup; }
     void menuValue(MenuItem item, char* out) const;       // что написано справа от пункта
     const char* removeFile(uint32_t key, const uint32_t* crc = nullptr);   // nullptr = удалён, иначе почему нет: roll, missing, changed, flash
+    const char* resetSettings();            // Defaults по команде с ПК; nullptr = сброшены, foreign = в секторе чужое, не тронуто
     void requestShot() { shotAt_ = hal::now() | 1; }   // снимок экрана для ПК
     void report(remote::Text& t) const;     // состояние словами «имя=число»
     bool reportScreen(remote::Text& t) const;             // всё, кроме кривой и надписей, для рисования на ПК; false: экран так не описать
@@ -176,6 +177,7 @@ private:
     void releaseHeld();
     void letGo();                           // кнопку отпустили: сделать, что она должна
     void hint(Pop p);                       // плашка до отпускания или другой кнопки
+    void defaults();                        // все настройки в исходное, калибровка остаётся
     void cancelAuto();                      // прервать AUTO или подстройку нуля
     void forgetKeys();                      // нажатое до этой минуты не считается
     int inputGroundPx() const { return auto_ == Auto::Fast || auto_ == Auto::Slow ? 0 : groundPx_; }   // какой сдвиг нуля нужен на входе
