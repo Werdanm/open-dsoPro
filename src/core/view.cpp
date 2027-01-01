@@ -306,7 +306,7 @@ uint32_t stillPart(const Scene& s, int end) {
     Print p;
     const auto add = [&p](uint32_t v) { p.add(v); };
     const auto word = [&p](const char* t) { p.word(t); };
-    for (const int v : {end, int(s.grid), s.groundY, s.seenTop, s.seenBottom, s.levelY, s.trigX, int(s.levelActive) | int(s.positionActive) << 1 | int(s.cursors) << 2,
+    for (const int v : {end, int(s.grid), s.groundY, s.seenTop, s.seenBottom, s.levelY, s.trigX, s.widthX, int(s.widthActive), int(s.levelActive) | int(s.positionActive) << 1 | int(s.cursors) << 2,
                         s.cursorActive, s.texts - s.corners}) add(uint32_t(v));
     add(uint32_t(reinterpret_cast<uintptr_t>(s.theme)));
     if (s.cursors) for (int i = 0; i < 2; ++i) { add(uint32_t(s.cursorX[i])); add(uint32_t(s.cursorY[i])); }
@@ -414,6 +414,18 @@ void drawField(const Scene& s, int from, int to, Painted* was, bool only) {
                 if (x == s.trigX) for (int r = (a + 1) & ~1; r <= b; r += 2) buf[r] = blend(buf[r], t.trigger, 14);
                 const int off = x > s.trigX ? x - s.trigX : s.trigX - x;
                 for (int r = a; r < std::min(7 - off, b + 1); ++r) buf[r] = s.positionActive ? t.focus : t.trigger;
+            }
+            // Импульс кончается в точке срабатывания, поэтому граница ширины стоит левее неё. Начало импульса левее границы = длиннее.
+            // Метка вверху: пустая половинка стрелки срабатывания, прямой край на границе, скос внутрь ширины.
+            if (const int off = x - s.widthX; s.widthX >= 0 && off >= 0 && off <= 6) {
+                const uint16_t color = s.widthActive ? t.focus : t.trigger;
+                dot(0, color);
+                dot(6 - off, color);
+                if (off == 0) for (int r = a; r <= std::min(6, b); ++r) buf[r] = color;
+            }
+            if (s.widthActive && s.widthX != Scene::kNoWidth) {
+                if (x == s.widthX) for (int r = a; r <= b; ++r) buf[r] = t.focus;
+                if (s.widthX < 0 && x < 5) for (int d = -x; d <= x; ++d) dot(s.levelY + d, t.focus);   // граница за полем: стрелка туда
             }
             Column q;
             if (s.ref && s.ref->column(x, s.refStep, s.time.trigX, q)) {

@@ -10,11 +10,11 @@ How the modes divide the shared capture memory is described in the [developer gu
 | What | Bytes |
 |---|---|
 | `hal::ring`, shared capture memory | 38,192 |
-| `app`, state of the instrument | 5,184 |
+| `app`, state of the instrument | 5,200 |
 | Stack, `_stack_size` in `ld/gd32f103rc.ld` | 4,096 |
 | `remoteBox`, mailbox for the PC | 700 |
 | Other variables | 324 |
-| **Free** | **656** |
+| **Free** | **640** |
 
 PlatformIO doesn't count the stack: when it said 91.7%, exactly 0 bytes were free. If variables reach into these 4 KB, the build stops
 with the error `RAM is full`.

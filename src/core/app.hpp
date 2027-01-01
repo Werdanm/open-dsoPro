@@ -159,6 +159,13 @@ private:
     bool fine() const { return padLent() && focus_ == heldFocus(); }
     void steerFine(Key k, bool repeat);
     void steerTopic(Key k, bool repeat);
+    void steerWidth(int dir, bool repeat);
+    int triggerX() const;                   // столбец точки срабатывания; за полем, если её не видно
+    // Стрелки сейчас крутят ширину импульса: на экране стоит её граница.
+    bool widthLent() const {
+        return set_.type >= TrigType::PulseHigh && !menu_.open() &&
+               (heldKey_ == KeyTrig ? fine() : heldKey_ == KeyMenu && heldShown_ && topic() == Topic::Trigger);
+    }
     // Что меняли последним: это уточняют стрелки с зажатой MENU. Масштаб, ноль, уровень и курсоры тему не меняют,
     // иначе она терялась бы почти сразу.
     enum class Topic : uint8_t { Trace, Trigger, Mode, Acquire };

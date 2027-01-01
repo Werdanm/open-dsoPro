@@ -281,6 +281,21 @@ Verified on the scope: a 1 MHz square wave at 10 ms/div in Auto and HD, 97.6 kHz
 with 20 µs pulses and dips, and with 1 MHz in Normal and HD at 100 ms/div. Noise and bursts only in the simulator.
 The warning threshold was verified on the scope on 25.12.2026 with a 1 MHz square wave in `Acquire: Auto`: at 200 µs/div there is no `ALIAS`, at 500 there is, at 1 and 2 ms/div there is `ALIAS` and Peak is on.
 
+## Pulse width
+
+`Type: Pulse high` and `Pulse low` fire at the **end** of a pulse if it is shorter or longer than the set width. The limit can be placed right on the signal, like a cursor:
+
+- **Hold TRIG in level mode and press ←→.** A vertical line appears to the left of the trigger point and moves the way you press: ← wider, → narrower.
+  One press is one column, 1/30 of a division, and a held arrow goes faster. ↑ selects “longer”, ↓ “shorter”. If the trigger was changed last, holding MENU does the same from any mode.
+- **A pulse that starts to the left of the line is longer than the limit**, one that starts to the right is shorter.
+- **The new width works at once**, without releasing the button. As with the level, every press starts the capture and averaging over.
+- **After you release the button,** an empty half of the trigger arrow stays at the top: its straight side stands on the limit.
+- **The limit is off the screen:** there is no mark, and while the button is held an arrow at the left edge points to it. Then the arrows step by 1-2-5 until the line appears.
+- **The step is never finer than one sample,** the scope can't tell widths apart more precisely.
+
+Menu, Trigger, Width goes through round values from 200 ns to 10 ms, and there → is wider. In Auto, while nothing meets the condition, the picture isn't tied to the end of a pulse,
+so set the width in Normal or after STOP. The line and the mark aren't drawn on the browser page yet.
+
 ## AUTO, Noise rej. and Holdoff
 
 **AUTO** looks for a timebase from 100 ns to 50 ms/div so that there are at least two periods on the screen: these are signals from about 4.5 Hz. If there is a swing
@@ -294,7 +309,7 @@ but at least 10 codes, and in Normal also at most one division. If there are no 
 to 10 codes: the signal may have become smaller. For pulses and Both, and also in Single, High is always 10 codes.
 
 **Holdoff** is the time after a trigger during which the scope doesn't look for a new one. It is needed for bursts: a burst has many suitable edges, and without holdoff
-the picture catches on different ones. Set it longer than the burst but shorter than their repetition period. For spindle-shaped bursts 100 times a second, where the edges
+the picture catches on different ones. The values go by 1-2-5 from 100 µs to 500 ms. Set it longer than the burst but shorter than their repetition period. For spindle-shaped bursts 100 times a second, where the edges
 above the level last 3 ms, 5 ms is good. Exactly a period or a multiple of it (10, 20, 100 ms) is worse: the boundary falls on the edge itself.
 While the screen is being drawn nobody sees the input, so the scope only remembers the first event after a pause and counts the holdoff from it. If the silence
 before the event was at least as long as the holdoff, it takes the event at once. Normal keeps the first event in reserve and shows it if there is no next one within the recording time. If the signal was repeating just now,

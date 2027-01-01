@@ -14,6 +14,14 @@ constexpr uint64_t kSettle = 2ull * hal::kCpuHz, kEraseTime = hal::kCpuHz / 2;
 
 // Раньше затуханий было три: быстрое (около 2 с), долгое (10 с) и никакого. Прежний байт пишем по-старому.
 constexpr uint8_t kOldFades[] = {2, 4, kFadeCount - 1};
+// И значений Holdoff было меньше. Прежняя прошивка отвергла бы незнакомый номер со всеми настройками, поэтому ей пишем ближайшее не больше.
+constexpr uint8_t kOldHoldoffs[] = {0, 1, 4, 6, 8, 10, 12};
+static_assert(kOldHoldoffs[sizeof kOldHoldoffs - 1] == kHoldoffCount - 1);
+uint8_t oldHoldoff(uint8_t holdoff) {
+    uint8_t i = sizeof kOldHoldoffs - 1;
+    while (kOldHoldoffs[i] > holdoff) --i;
+    return i;
+}
 uint8_t oldFade(uint8_t persist) { return persist == kOldFades[2] ? 2 : persist > kOldFades[0]; }
 
 void encode(const Saved& s, uint8_t* d) {
@@ -22,12 +30,14 @@ void encode(const Saved& s, uint8_t* d) {
     const Settings& t = s.set;
     const uint8_t flags = uint8_t(t.light | t.phosphor << 1 | t.fast20 << 2 | s.ac << 3 | s.x10 << 4 | int(t.curve) << 5 | t.russian << 7);
     const uint8_t body[] = {
-        uint8_t(t.measures), uint8_t(t.measures >> 8), uint8_t(t.type), uint8_t(t.cond), t.width, t.noise, t.holdoff,
+        uint8_t(t.measures), uint8_t(t.measures >> 8), uint8_t(t.type), uint8_t(t.cond), uint8_t(widthIndex(t.widthNs)), t.noise, oldHoldoff(t.holdoff),
         oldFade(t.persist), uint8_t(t.acquire), uint8_t(t.grid), flags, uint8_t(s.tb), uint8_t(s.range), uint8_t(s.mode),
         uint8_t(s.groundPx), uint8_t(s.trigX), uint8_t(s.trigX >> 8),
         uint8_t(s.levelUv), uint8_t(s.levelUv >> 8), uint8_t(s.levelUv >> 16), uint8_t(s.levelUv >> 24),
         t.average, t.pretrigger, uint8_t(int(t.popup == PopupSize::Off) | int(!t.aliasCheck) << 1 | int(t.phosphor && !t.afterglow) << 2 | int(t.whole) << 3 | int(!t.info) << 4 | int(t.popup == PopupSize::Large) << 5),
-        uint8_t(t.persist + 1)};                         // в записях прежних версий здесь нули
+        uint8_t(t.persist + 1),                          // в записях прежних версий здесь и дальше нули
+        uint8_t(t.widthNs), uint8_t(t.widthNs >> 8), uint8_t(t.widthNs >> 16), uint8_t(t.widthNs >> 24),
+        uint8_t(t.holdoff + 1)};
     static_assert(sizeof body <= kCrcAt - 4);
     std::memcpy(d + 4, body, sizeof body);
     const uint32_t c = crc32(d, kCrcAt);
@@ -50,9 +60,13 @@ bool decode(const uint8_t* d, Saved& out) {
     int shown = 0;
     for (int i = 0; i < 16; ++i) shown += t.measures >> i & 1;
     if (t.measures >> kMeasureCount || shown > kMeasureShown) return false;
-    if (p[2] > 4 || p[3] > 1 || p[4] >= kWidthCount || p[5] >= sizeof kNoise || p[6] >= kHoldoffCount ||
+    if (p[2] > 4 || p[3] > 1 || p[4] >= kWidthCount || p[5] >= sizeof kNoise || p[6] >= sizeof kOldHoldoffs || p[29] > kHoldoffCount ||
         p[7] >= sizeof kOldFades || p[24] > kFadeCount || p[8] > 3 || p[9] > 2) return false;
-    t.type = TrigType(p[2]); t.cond = WidthCond(p[3]); t.width = p[4]; t.noise = p[5]; t.holdoff = p[6];
+    t.type = TrigType(p[2]); t.cond = WidthCond(p[3]); t.widthNs = kWidths[p[4]]; t.noise = p[5]; t.holdoff = p[29] ? uint8_t(p[29] - 1) : kOldHoldoffs[p[6]];
+    if (const uint32_t ns = p[25] | p[26] << 8 | p[27] << 16 | uint32_t(p[28]) << 24) {   // 0: прежняя версия, там только номер
+        if (ns < kWidthMin || ns > kWidthMax) return false;
+        t.widthNs = ns;
+    }
     t.persist = p[24] ? uint8_t(p[24] - 1) : kOldFades[p[7]]; t.acquire = Acquire(p[8]); t.grid = Grid(p[9]);
     t.light = p[10] & 1; t.phosphor = p[10] & 2; t.fast20 = p[10] & 4; s.ac = p[10] & 8; s.x10 = p[10] & 16;
     if (p[13] > 2 || (p[10] >> 5 & 3) > 2) return false;

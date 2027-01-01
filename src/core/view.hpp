@@ -80,6 +80,9 @@ struct Scene : Vertical {
     int seenTop = 0, seenBottom = kWaveH;   // строки, до которых достаёт АЦП; остальные затемнены
     int levelY = kWaveH / 2;
     int trigX = kWaveW / 2;
+    static constexpr int kNoWidth = -32768;
+    int widthX = kNoWidth;                  // граница ширины импульса: столбец левее trigX, может быть и за полем
+    bool widthActive = false;               // её двигают
     bool dimmed = false;                    // в записи потеряны отсчёты
     bool levelActive = false, positionActive = false;
     bool cursors = false;

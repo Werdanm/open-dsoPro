@@ -21,7 +21,7 @@ and if it is already in that mode, it changes its fine settings:
 |---|---|---|
 | AUTO | scale: ↑↓ V/div, ←→ timebase | ←→ Trace, ↑↓ Curve |
 | 50% | position: ↑↓ zero, ←→ trigger point, after STOP the recording | the same by whole divisions, the recording by whole screens |
-| TRIG | level: ↑↓ level, ←→ trigger type | pulse: ←→ width, ↑ longer, ↓ shorter; other types: ←→ Holdoff, ↑↓ Noise rej. |
+| TRIG | level: ↑↓ level, ←→ trigger type | pulse: ←→ [width limit](capture.md#pulse-width), ↑ longer, ↓ shorter; other types: ←→ Holdoff, ↑↓ Noise rej. |
 | 1X/10X | ←→ what a record point stores (Acquire: Auto, Normal, Peak, HD), ↑ take a new reference curve (Reference), ↓ remove it | the same |
 
 A plaque at the top tells what the arrows change now: first what ←→ change, then ↑↓. When you release the button after an arrow, the arrow pad
@@ -32,7 +32,7 @@ returns to its previous job, the new values stay, and the button itself does not
 | Changed last | ←→ | ↑↓ |
 |---|---|---|
 | Trace, Curve or Fade | Trace | Persistence: Fade longer, shorter; Average: 4, 16, 64; otherwise Curve |
-| the type or other trigger settings | pulse: width; other types: Holdoff | pulse: longer, shorter; other types: Noise rej. |
+| the type or other trigger settings | pulse: [width limit](capture.md#pulse-width); other types: Holdoff | pulse: longer, shorter; other types: Noise rej. |
 | Normal or Single mode, Pretrigger | Pretrigger | Holdoff, nothing in Single |
 | Acquire, 20MSa/s or Alias check | Acquire | 20MSa/s: on, off |
 

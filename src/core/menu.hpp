@@ -18,7 +18,7 @@ struct Settings {
     uint16_t measures = MFreq | MDuty | MVpp | MRms;
     TrigType type = TrigType::Rise;
     WidthCond cond = WidthCond::Shorter;
-    uint8_t width = 5;                      // номер в kWidths
+    uint32_t widthNs = 10'000;              // ширина для импульсного триггера; меню листает kWidths, на экране любая
     uint8_t noise = 1;                      // номер в kNoise
     uint8_t holdoff = 0;                    // номер в kHoldoffUs
     uint8_t pretrigger = 3;                 // десятков процентов записи до триггера, 1...9
@@ -39,8 +39,19 @@ constexpr Acquire kAcquires[] = {Acquire::Auto, Acquire::Normal, Acquire::Peak, 
 constexpr uint32_t kWidths[] = {200, 500, 1000, 2000, 5000, 10'000, 20'000, 50'000, 100'000,
                                 200'000, 500'000, 1'000'000, 2'000'000, 5'000'000, 10'000'000};
 constexpr int kWidthCount = int(sizeof kWidths / sizeof kWidths[0]);
+constexpr uint32_t kWidthMin = kWidths[0], kWidthMax = kWidths[kWidthCount - 1];
+constexpr int widthIndex(uint32_t ns) {     // ближайшая в kWidths не больше этой
+    int i = kWidthCount - 1;
+    while (i > 0 && kWidths[i] > ns) --i;
+    return i;
+}
+constexpr uint32_t nextWidth(uint32_t ns, int dir) {   // соседняя в kWidths, на краю крайняя
+    const int i = widthIndex(ns);
+    if (dir < 0) return kWidths[kWidths[i] < ns || i == 0 ? i : i - 1];
+    return kWidths[i + 1 < kWidthCount ? i + 1 : i];
+}
 constexpr uint8_t kNoise[] = {2, 4, 10};
-constexpr uint32_t kHoldoffUs[] = {0, 100, 1000, 5000, 20'000, 100'000, 500'000};
+constexpr uint32_t kHoldoffUs[] = {0, 100, 200, 500, 1000, 2000, 5000, 10'000, 20'000, 50'000, 100'000, 200'000, 500'000};
 constexpr int kHoldoffCount = int(sizeof kHoldoffUs / sizeof kHoldoffUs[0]);
 
 // За столько примерно гаснет след: виденное один раз немного быстрее, самое частое до двух с половиной раз дольше.

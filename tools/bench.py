@@ -574,7 +574,7 @@ def holdoff(b):
     b.level()
     b.signal('train 60x2000/8000 25x3000/7000 10x4000/6000 4x6000/4000 1x8000/2000')
     b.scope.timebase(10 * US)
-    b.menu(TRIGGER, (TYPE, 'right*3'), (CONDITION, 'right'), (WIDTH, 'left'), (HOLDOFF, 'right*3'))   # PulseHigh, длиннее 5 мкс, 5 мс
+    b.menu(TRIGGER, (TYPE, 'right*3'), (CONDITION, 'right'), (WIDTH, 'left'), (HOLDOFF, 'right*6'))   # PulseHigh, длиннее 5 мкс, 5 мс
     b.keys('trig')                                                   # Normal
     # Застревал он через раз: важно, в какой миг сигнала попало нажатие. Паузы поэтому разные.
     for n in range(12 if b.full else 6):
@@ -582,7 +582,7 @@ def holdoff(b):
         b.scope.wait(300 + 37 * n)
         flows(b, f'5 мс, нажатие {n + 1}', 8, 700)
     b.screen('holdoff')
-    b.menu(TRIGGER, (HOLDOFF, 'right'))
+    b.menu(TRIGGER, (HOLDOFF, 'right*2'))
     b.scope.wait(500)
     flows(b, '20 мс', 10)
 
@@ -669,7 +669,8 @@ def held(b):
     going(False, 'TRIG: импульс < 10 мкс')
     b.chord('menu', 'up')
     going(True, 'MENU: > 10 мкс')
-    b.chord('menu', 'right', 4)
+    b.scope.timebase(500 * US)                                       # шаг ширины в столбец, здесь 16,7 мкс
+    b.chord('menu', 'left', 12)
     going(False, '> 200 мкс')
     level = b.info()['level_uv']
     b.chord('trig', 'up', first=300)

@@ -211,7 +211,7 @@ CaptureConfig App::captureConfig(const SamplePlan& plan) const {
     c.trigger.hyst = uint8_t(hysteresis());
     if (mode_ == TrigMode::Normal && c.trigger.hyst > kNoise[set_.noise]) c.relaxed = kNoise[set_.noise];
     c.trigger.cond = set_.cond;
-    c.trigger.width = uint32_t(std::max<uint64_t>(1, uint64_t(kWidths[set_.width]) * hal::kCyclesPerUs / 1000 / plan.period));
+    c.trigger.width = uint32_t(std::max<uint64_t>(1, uint64_t(set_.widthNs) * hal::kCyclesPerUs / 1000 / plan.period));
     return c;
 }
 
@@ -1058,7 +1058,7 @@ void App::steerFine(Key k, bool repeat) {
         popup(vertical ? Pop::Curve : Pop::Trace);
     } else if (set_.type >= TrigType::PulseHigh) {
         // Вверх всегда «длиннее», вниз всегда «короче», а не по очереди: можно нажимать не глядя.
-        if (!vertical) move(I::Width, set_.width, kWidthCount);
+        if (!vertical) steerWidth(-dir, repeat);
         else if ((set_.cond == WidthCond::Longer) != (dir > 0)) menuAction(I::Condition, dir);
         popup(Pop::Width);
     } else {
@@ -1066,6 +1066,28 @@ void App::steerFine(Key k, bool repeat) {
         else move(I::Noise, set_.noise, int(std::size(kNoise)));
         popup(vertical ? Pop::Noise : Pop::Holdoff);
     }
+}
+
+int App::triggerX() const {
+    return running_ ? (rolling() ? -100 : runTrigX_) : std::clamp(trigX_, -100, kWaveW + 100);
+}
+
+// Граница ширины ходит по столбцам, как курсор: куда стрелка, туда и линия. Отсчёт от точки срабатывания, поэтому влево шире (dir > 0).
+// Где её на экране не видно, шаг как в меню: иначе на быстрой развёртке до 10 мс пришлось бы идти минутами.
+void App::steerWidth(int dir, bool repeat) {
+    const int64_t div = timebaseNs(tb_);
+    const SamplePlan p = plan();
+    const int64_t sample = (int64_t(p.period) * 1000 + hal::kCyclesPerUs - 1) / hal::kCyclesPerUs;
+    const int least = int((sample * kDivX + div - 1) / div);   // мельче выборки прибор ширину не различает
+    const int step = std::max(repeat ? 6 : 1, least), x = triggerX();
+    const int64_t now = (int64_t(set_.widthNs) * kDivX + div / 2) / div, next = now + dir * step;
+    const bool seen = next > 0 && x - next >= 0 && x - next < kWaveW;
+    const uint32_t ns = seen ? uint32_t(std::clamp<int64_t>(next * div / kDivX, kWidthMin, kWidthMax)) : nextWidth(set_.widthNs, dir);
+    remember(Topic::Trigger);
+    if (ns == set_.widthNs) return;
+    set_.widthNs = ns;
+    dirty_ |= PTrigger;
+    triggerChanged();                                      // действует сразу: видно, что условие уже ловит, а что нет
 }
 
 // Стрелки с зажатой MENU: влево и вправо то, что меняли последним, вверх и вниз его уточнение.
@@ -1189,6 +1211,7 @@ void App::lendPad() {
     if (heldShown_) return;
     const Focus was = active();
     heldShown_ = true;
+    if (widthLent()) fieldDirty_ = true;
     if (active() == was) return;
     dirty_ |= PTime | PVolt | PMemory | PTrigger;
     fieldDirty_ = true;
@@ -1201,6 +1224,7 @@ void App::hint(Pop p) {
 }
 void App::releaseHeld() {
     const Focus was = active();
+    if (widthLent()) fieldDirty_ = true;                  // линия границы уходит
     heldKey_ = 0;
     if (isHint(pop_)) closePopup();
     if (active() == was) return;
@@ -1375,7 +1399,7 @@ void App::menuAction(MenuItem item, int dir) {
         case I::Fast20: if (cpu20_) set_.fast20 = !set_.fast20; else toast(tr("Not on this board", "Нет на этой плате"_ru)); break;
         case I::Type: set_.type = step(set_.type, d, 5); break;
         case I::Condition: set_.cond = step(set_.cond, d, 2); break;
-        case I::Width: set_.width = uint8_t(std::clamp(set_.width + d, 0, kWidthCount - 1)); break;
+        case I::Width: set_.widthNs = nextWidth(set_.widthNs, d); break;
         case I::Noise: set_.noise = step(set_.noise, d, 3); break;
         case I::Holdoff: set_.holdoff = uint8_t(std::clamp(set_.holdoff + d, 0, kHoldoffCount - 1)); break;
         case I::Pretrigger: set_.pretrigger = uint8_t(std::clamp(set_.pretrigger + d, 1, 9)); break;
@@ -1508,7 +1532,7 @@ void App::menuValue(MenuItem item, char* out) const {
         case I::Fast20: put(out, !cpu20_ ? tr("N/A", "Нет"_ru) : set_.fast20 ? tr("On", "Вкл"_ru) : off); break;
         case I::Type: put(out, type[int(set_.type)]); break;
         case I::Condition: put(out, set_.cond == WidthCond::Shorter ? tr("Shorter", "Короче"_ru) : tr("Longer", "Длиннее"_ru)); break;
-        case I::Width: si(out, kWidths[set_.width], -9, "s"); break;
+        case I::Width: si(out, set_.widthNs, -9, "s"); break;
         case I::Noise: put(out, set_.noise == 0 ? tr("Low", "Слабый"_ru) : set_.noise == 1 ? tr("Medium", "Средний"_ru) : tr("High", "Сильный"_ru)); break;
         case I::Holdoff: if (set_.holdoff) si(out, kHoldoffUs[set_.holdoff], -6, "s"); else put(out, off); break;
         case I::Pretrigger: put(si(out, set_.pretrigger * 10, 0, ""), "%"); break;
@@ -1606,7 +1630,7 @@ void App::layoutPopup() {
             popup_.caption = Menu::label(pop_ == Pop::Curve ? MenuItem::Curve : MenuItem::Trace);
             break;
         case Pop::Width:
-            si(put(put(v, kTrigIcon[int(set_.type)]), set_.cond == WidthCond::Shorter ? "<" : ">"), kWidths[set_.width], -9, "s");
+            si(put(put(v, kTrigIcon[int(set_.type)]), set_.cond == WidthCond::Shorter ? "<" : ">"), set_.widthNs, -9, "s");
             popup_.caption = tr("Pulse width", "Ширина импульса"_ru);
             break;
         case Pop::Noise:
@@ -1783,7 +1807,7 @@ __attribute__((noinline)) FileWriter::Error App::saveRaw(uint32_t number) {
     c.levelUv = int32_t(levelUv_);
     c.type = uint8_t(set_.type);
     c.cond = uint8_t(set_.cond);
-    c.widthNs = kWidths[set_.width];
+    c.widthNs = set_.widthNs;
     FileWriter w(fileKey(number, FileKind::Raw));
     saveCapture(w, c, number);
     w.commit();
@@ -2236,7 +2260,10 @@ void App::startDrawing() {
     s.seenTop = std::clamp(adc.rowQ4(255 * 16) >> 4, 0, kWaveH);
     s.seenBottom = std::clamp((adc.rowQ4(0) >> 4) + 1, 0, kWaveH);
     s.levelY = levelY();
-    s.trigX = running_ ? (rolling() ? -100 : runTrigX_) : std::clamp(trigX_, -100, kWaveW + 100);
+    s.trigX = triggerX();
+    s.widthActive = widthLent();
+    s.widthX = set_.type < TrigType::PulseHigh || (running_ && rolling()) ? Scene::kNoWidth
+             : s.trigX - int(std::min<int64_t>((int64_t(set_.widthNs) * kDivX + timebaseNs(tb_) / 2) / timebaseNs(tb_), 10'000));
     s.dimmed = dimmed_;
     s.levelActive = active() == Focus::Level;
     s.positionActive = active() == Focus::Position;
@@ -2305,7 +2332,7 @@ void App::barText(Bar what, char* out) const {
             // У импульсного триггера важнее ширина из условия, уровень виден линией на графике.
             char* const e = put(out, kTrigIcon[int(set_.type)]);
             if (set_.type < TrigType::PulseHigh) si(e, levelUv_, -6, "V");
-            else si(put(e, set_.cond == WidthCond::Shorter ? "<" : ">"), kWidths[set_.width], -9, "s");
+            else si(put(e, set_.cond == WidthCond::Shorter ? "<" : ">"), set_.widthNs, -9, "s");
             break;
         }
         case Bar::Points: {

@@ -863,13 +863,13 @@ static void menuKeyRefinesTheLast() {
         // Триггер: тип меняют в уровне, а MENU работает и из масштаба.
         chord(KeyTrig, KeyRight); chord(KeyTrig, KeyRight);
         CHECK(set.type == TrigType::Both && app.focus() == Focus::Scale);
-        const int noise = set.noise, width = set.width;
+        const int noise = set.noise, width = widthIndex(set.widthNs);
         chord(KeyMenu, KeyUp); chord(KeyMenu, KeyRight);
         CHECK(set.noise == noise + 1 && set.holdoff == 1 && titled(MenuItem::Holdoff));
         chord(KeyMenu, KeyLeft);
         chord(KeyTrig, KeyRight);
-        chord(KeyMenu, KeyRight); chord(KeyMenu, KeyUp);
-        CHECK(set.type == TrigType::PulseHigh && set.width == width + 1 && set.cond == WidthCond::Longer);
+        chord(KeyMenu, KeyLeft); chord(KeyMenu, KeyUp);          // граница идёт влево: импульс шире
+        CHECK(set.type == TrigType::PulseHigh && set.widthNs > kWidths[width] && set.cond == WidthCond::Longer);
         for (int i = 0; i < 3; ++i) chord(KeyTrig, KeyLeft);
         CHECK(set.type == TrigType::Rise);
 
@@ -1103,9 +1103,9 @@ static void heldKeyFineTunes() {
     chord(KeyTrig, KeyRight);
     for (int i = 0; i < 3; ++i) app.press(KeyRight);
     CHECK(set.type == TrigType::PulseHigh);
-    const int width = set.width;
-    chord(KeyTrig, KeyRight);
-    CHECK(set.width == width + 1 && set.holdoff == 1 && app.popup() && !*app.popup()->caption);   // ширина со значком понятна и без названия
+    const int width = widthIndex(set.widthNs);
+    chord(KeyTrig, KeyLeft);
+    CHECK(set.widthNs > kWidths[width] && set.holdoff == 1 && app.popup() && !*app.popup()->caption);   // ширина со значком понятна и без названия
     chord(KeyTrig, KeyUp); chord(KeyTrig, KeyUp);
     CHECK(set.cond == WidthCond::Longer);
     chord(KeyTrig, KeyDown);
@@ -1421,7 +1421,7 @@ static void busySignalIsCaptured() {
 }
 static void autoHoldoffStillTriggers() {
     // Удержание длиннее срока показа: ждать замену раннему событию нельзя, она не успеет никогда.
-    for (int holdoff : {4, 5, 6}) {                             // 20, 100 и 500 мс
+    for (int holdoff : {8, 10, 12}) {                           // 20, 100 и 500 мс
         App& app = freshApp(nullptr, true, 8, 8);
         sim::setSignal([](double t) { return 2 * std::sin(6.283185307 * 10'000 * t); });
         toTimebase(app, 10);
@@ -1434,7 +1434,7 @@ static void autoHoldoffStillTriggers() {
             seen = app.acquisition().stats().records;
             good += app.acquisition().record().triggered;
         }
-        CHECK(good >= (holdoff == 6 ? 4 : 20));
+        CHECK(good >= (holdoff == 12 ? 4 : 20));
     }
 }
 static void autoNeverFreezes() {
@@ -1668,7 +1668,7 @@ static void settingsSurvive() {
     CHECK(std::equal(stock, stock + 5, sim::setSector));
     reboot(app);
     CHECK(app.timebase() == 6 && app.range() == range && app.mode() == TrigMode::Normal && app.levelUv() == level && level != 0);
-    CHECK(app.settings().light && app.settings().popup == PopupSize::Off && !app.settings().info && app.settings().width == 7 && app.settings().pretrigger == 7 && app.trigX() == trigX && trigX != kWaveW / 2);
+    CHECK(app.settings().light && app.settings().popup == PopupSize::Off && !app.settings().info && app.settings().widthNs == kWidths[7] && app.settings().pretrigger == 7 && app.trigX() == trigX && trigX != kWaveW / 2);
     runFor(app, 3000);
     CHECK(sim::setPrograms == 1);                          // восстановленное заново не пишем
     toSystem(app, MenuItem::Defaults); app.press(KeyOk);
@@ -2136,7 +2136,7 @@ static void impossibleWidthIsAdmitted() {
             setItem(app, MenuPage::Trigger, MenuItem::Type, 3);     // Pulse high
             app.longPress(KeyTrig);
             while (app.menu().item(app.menu().row) != MenuItem::Width) app.press(KeyDown);
-            for (int i = app.settings().width; i > w; --i) app.press(KeyLeft);
+            for (int i = widthIndex(app.settings().widthNs); i > w; --i) app.press(KeyLeft);
             while (app.menu().open()) app.press(KeyMenu);
             app.press(KeyTrig);                                     // Normal
             toTimebase(app, tb);
@@ -2697,6 +2697,65 @@ static void closedMenuLeavesNothing() {
     }
     CHECK(middle > 5);                                    // часть нажатий и правда пришлась на середину кадра
 }
+// Граница ширины на экране: стрелка двигает её в свою сторону на столбец, и новая ширина действует сразу.
+static void widthLineMoves() {
+    App& app = withoutPopup(freshApp(nullptr, true, 11));
+    const auto bit = [](Key k) { return uint16_t(1u << (k - 1)); };
+    sim::setSignal([](double t) { return std::fmod(t, 3e-3) < (std::fmod(t, 15e-3) < 3e-3 ? 700e-6 : 600e-6) ? 3.0 : 0.0; });
+    const Settings& set = app.settings();
+    Settings& s = const_cast<Settings&>(set);
+    s.type = TrigType::PulseHigh;
+    s.cond = WidthCond::Longer;
+    s.widthNs = 500'000;
+    levelTo(app, 1'500'000);
+    while (app.focus() != Focus::Scale) app.press(KeyOk);
+    toTimebase(app, 9);
+    app.press(KeyOk); app.press(KeyOk);
+    CHECK(app.focus() == Focus::Level);
+    app.press(KeyTrig);                                    // Normal
+    const int64_t div = timebaseNs(app.timebase());
+    runFor(app, 300);
+    const auto line = [&] { return app.scene().trigX - app.scene().widthX; };
+    CHECK(line() == 500'000 * kDivX / div && !app.scene().widthActive);
+
+    sim::keysDown = bit(KeyTrig); runFor(app, 400);
+    CHECK(app.scene().widthActive);
+    const auto tap = [&](Key k) {
+        sim::keysDown = uint16_t(bit(KeyTrig) | bit(k)); runFor(app, 50);
+        sim::keysDown = bit(KeyTrig); runFor(app, 60);
+    };
+    const int from = line();
+    for (int want = from + 1; int64_t(want) * div / kDivX < 650'000; ++want) {
+        tap(KeyLeft);
+        CHECK(line() == want && set.widthNs == uint32_t(want * div / kDivX));
+    }
+    runFor(app, 300);
+    const uint32_t before = app.acquisition().stats().records;
+    runFor(app, 600);
+    const uint32_t got = app.acquisition().stats().records - before;
+    CHECK(got >= 30 && got <= 42);                         // TRIG ещё зажата, а ловится уже только каждый пятый
+    sim::keysDown = 0; runFor(app, 300);
+    CHECK(!app.scene().widthActive && app.mode() == TrigMode::Normal && !app.menu().open());
+
+    // Границы не видно: шаг как в меню, до края поля и обратно.
+    s.widthNs = 10'000'000;
+    sim::keysDown = bit(KeyTrig); runFor(app, 300);
+    tap(KeyLeft);
+    CHECK(set.widthNs == 10'000'000);
+    tap(KeyRight);
+    CHECK(set.widthNs == 5'000'000 && app.scene().widthX < 0);
+    sim::keysDown = 0; runFor(app, 300);
+
+    // Своя ширина переживает выключение.
+    s.widthNs = 653'333;
+    app.press(KeyCoupling); app.press(KeyCoupling);
+    runFor(app, 4000);
+    reboot(app);
+    CHECK(set.widthNs == 653'333);
+
+    static_assert(nextWidth(653'333, 1) == 1'000'000 && nextWidth(653'333, -1) == 500'000);
+    static_assert(nextWidth(500'000, -1) == 200'000 && nextWidth(200, -1) == 200 && nextWidth(10'000'000, 1) == 10'000'000);
+}
 // Отпечаток меняется от каждого поля, которое видно вне луча. Случайные нажатия меняют их вместе и пропуск одного скрыли бы.
 static void stillPartSeesEverything() {
     static Reference ref;
@@ -2731,6 +2790,8 @@ static void stillPartSeesEverything() {
     with("trigger", [](Scene& c) { ++c.trigX; });
     with("active level", [](Scene& c) { c.levelActive = true; });
     with("active position", [](Scene& c) { c.positionActive = true; });
+    with("pulse width", [](Scene& c) { c.widthX = 40; });
+    with("moving width", [](Scene& c) { c.widthX = 40; c.widthActive = true; });
     with("cursors", [](Scene& c) { c.cursors = false; });
     with("cursor X1", [](Scene& c) { c.cursorX[0] = 5; });
     with("cursor X2", [](Scene& c) { c.cursorX[1] = 5; });
@@ -5374,7 +5435,7 @@ static void busySignalNeverStopsNormal() {
         toTimebase(app, tb);
         levelTo(app, 1'500'000);
         Settings& s = const_cast<Settings&>(app.settings());
-        if (longer) { s.type = TrigType::PulseHigh; s.cond = WidthCond::Longer; s.width = 4; }   // 5 мкс
+        if (longer) { s.type = TrigType::PulseHigh; s.cond = WidthCond::Longer; s.widthNs = 5000; }   // 5 мкс
         s.holdoff = 1;                                     // 100 мкс
         app.press(KeyTrig);
         runFor(app, 300);
@@ -5960,7 +6021,7 @@ static void textsDoNotOverlap() {
             Settings& set = const_cast<Settings&>(app.settings());
             set.type = TrigType::PulseHigh;
             set.cond = WidthCond::Longer;
-            set.width = 6;
+            set.widthNs = 20'000;
             setItem(app, MenuPage::Trigger, MenuItem::Holdoff, 1);
             runFor(app, 2000);
             until = 0;
@@ -5977,7 +6038,7 @@ static void textsDoNotOverlap() {
             Settings& set = const_cast<Settings&>(app.settings());   // 100% не пишем, а на том же месте предупреждение о ширине
             set.type = TrigType::PulseHigh;
             set.cond = WidthCond::Shorter;
-            set.width = 0;
+            set.widthNs = 200;
             setItem(app, MenuPage::Trigger, MenuItem::Holdoff, 1);
         }
         if (menu && kind != 4) app.press(KeyMenu);
@@ -6400,6 +6461,37 @@ static void afterglowIsSeparate() {
         CHECK(kFadeMs[r.set.persist] == (old == 0 ? 2000 : old == 1 ? 10'000 : 0));
     }
 }
+// Значений Holdoff стало больше: прежний номер значит прежнее время, а прежняя прошивка понимает новую запись.
+static void holdoffKeepsItsTime() {
+    constexpr uint32_t kOld[] = {0, 100, 1000, 5000, 20'000, 100'000, 500'000};
+    const auto saved = [](const Saved& v) {
+        sim::reset();
+        SettingsStore s;
+        Saved other;
+        other.levelUv = 1;
+        s.begin(other);
+        s.offer(v);
+        for (int i = 0; i < 300; ++i) { sim::advance(hal::kCpuHz / 100); s.step(); }
+        return sim::setSector + SettingsStore::kSlot;
+    };
+    Saved v, r;
+    for (int i = 0; i < kHoldoffCount; ++i) {
+        v.set.holdoff = uint8_t(i);
+        v.set.widthNs = 653'333;
+        const uint8_t old = saved(v)[4 + 6];
+        CHECK(SettingsStore().load(r) && r.set.holdoff == i && r.set.widthNs == 653'333);
+        CHECK(old < std::size(kOld) && kOld[old] <= kHoldoffUs[i] && (old + 1 == int(std::size(kOld)) || kOld[old + 1] > kHoldoffUs[i]));
+    }
+    for (size_t old = 0; old < std::size(kOld); ++old) {
+        uint8_t* const d = saved(v);
+        d[4 + 4] = 6;                                      // 20 мкс
+        d[4 + 6] = uint8_t(old);
+        std::fill(d + 4 + 25, d + 4 + 30, uint8_t(0));     // ширины в наносекундах и нового номера ещё не было
+        const uint32_t c = crc32(d, 60);
+        for (int i = 0; i < 4; ++i) d[60 + i] = uint8_t(c >> (8 * i));
+        CHECK(SettingsStore().load(r) && kHoldoffUs[r.set.holdoff] == kOld[old] && r.set.widthNs == 20'000);
+    }
+}
 // Чем реже спад, тем он бледнее, но виден и тот, что бывает в одном периоде из ста.
 static void afterglowGradesTheEdges() {
     App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
@@ -6626,7 +6718,7 @@ int main(int argc, char** argv) {
         {"fastestTimebase", fastestTimebase}, {"afterglowIsSeparate", afterglowIsSeparate}, {"afterglowGradesTheEdges", afterglowGradesTheEdges},
         {"averagedDotsStayDots", averagedDotsStayDots}, {"messagesAreLarge", messagesAreLarge}, {"rareEventStaysInPlace", rareEventStaysInPlace},
         {"fadeTakesItsTime", fadeTakesItsTime}, {"unevenEventIsNotLost", unevenEventIsNotLost},
-        {"partialFrameIsWhole", partialFrameIsWhole}, {"closedMenuLeavesNothing", closedMenuLeavesNothing}, {"beamAloneIsCheap", beamAloneIsCheap}, {"quietWaitIsNotRedrawn", quietWaitIsNotRedrawn}, {"stopAfterSilenceIsAlive", stopAfterSilenceIsAlive}, {"persistenceMeasuresTheLast", persistenceMeasuresTheLast}, {"stillPartSeesEverything", stillPartSeesEverything}, {"settingsBeforeWaiting", settingsBeforeWaiting},
+        {"partialFrameIsWhole", partialFrameIsWhole}, {"closedMenuLeavesNothing", closedMenuLeavesNothing}, {"beamAloneIsCheap", beamAloneIsCheap}, {"quietWaitIsNotRedrawn", quietWaitIsNotRedrawn}, {"stopAfterSilenceIsAlive", stopAfterSilenceIsAlive}, {"persistenceMeasuresTheLast", persistenceMeasuresTheLast}, {"stillPartSeesEverything", stillPartSeesEverything}, {"widthLineMoves", widthLineMoves}, {"holdoffKeepsItsTime", holdoffKeepsItsTime}, {"settingsBeforeWaiting", settingsBeforeWaiting},
         {"pcDeletesFiles", pcDeletesFiles}, {"curveIsTheScreen", curveIsTheScreen}, {"curveSparesTheCapture", curveSparesTheCapture},
         {"randomKeysAreSafe", randomKeysAreSafe}};
     for (const T& t : tests) {

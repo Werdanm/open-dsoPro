@@ -68,7 +68,7 @@ def tap(b, name):
 
 def phosphor_am(b):
     show(b, 'wave am4 100 0 1000', 500 * US, 'acdc')                # громкость 400 Гц, синус 8 кГц: периоды видны, муара нет
-    b.menu(TRIGGER, (HOLDOFF, 'right*2'))                            # иначе подходящих фронтов много и картинка скачет
+    b.menu(TRIGGER, (HOLDOFF, 'right*4'))                            # иначе подходящих фронтов много и картинка скачет
     level_to(b, 1_250_000)
     b.menu(DISPLAY, (TRACE, 'right'))
     b.scope.wait(2500)
