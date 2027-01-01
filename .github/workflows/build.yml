@@ -2,7 +2,7 @@
 # Тесты здесь не идут: симулятору нужен Windows, а его минуты на бесплатном аккаунте расходуются быстрее. Их гоняет tools/run_tests.sh.
 name: Сборка
 # Запуск вручную (вкладка Actions, «Сборка», Run workflow) или по метке версии, например v0.3. На обычный пуш не запускается.
-# Сайт с первой прошивкой платы публикуется только вручную, с галочкой publish: выбрать там метку выпуска, чтобы версии совпали.
+# Сайт с первой прошивкой платы публикуется только вручную, с галочкой publish, из master, когда выпуск с файлами уже создан.
 on:
   push:
     tags: ['v*']
@@ -61,6 +61,13 @@ jobs:
             0xe000 ~/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin 0x10000 firmware.bin
           ls -l "$GITHUB_WORKSPACE/out"
           cp "$GITHUB_WORKSPACE/out/esp32c3-full.bin" "$GITHUB_WORKSPACE/web/dist/site/"
+
+      # На сайт идут файлы из выпусков, а не собранный здесь: поэтому сначала создать выпуск, потом публиковать.
+      - name: Выпуски для страницы прошивки
+        if: inputs.publish
+        run: node web/releases.ts web/dist/site
+        env:
+          GH_TOKEN: ${{ github.token }}
 
       # archive: false отдаёт сам файл, без zip.
       - uses: actions/upload-artifact@v7

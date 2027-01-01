@@ -177,7 +177,7 @@ The cable stays in place.
    Don't unplug the board meanwhile. The Wi-Fi settings are kept, the oscilloscope is not touched yet.
 3. Press “Update” in the same section: the oscilloscope firmware was inside the same file. The files, settings and calibration of the oscilloscope are kept.
 
-Without downloading: connect the board to the computer over USB, open the [flashing page](https://werdanm.github.io/open-dsoPro/), press “Choose the board and flash it” and then “Update and keep the settings”. Don't press BOOT. Then do item 3.
+Without downloading: connect the board to the computer over USB, open the [flashing page](https://werdanm.github.io/open-dsoPro/), press “Choose the board and flash it” and then “Write and keep the settings”. Don't press BOOT. The page offers the newest version; the “Version” list holds the last three. Then do item 3.
 
 If the page has no “Firmware of the ESP32 itself” block, the board has version 0.4 or older. Then, once, unplug the cable from the oscilloscope and repeat step 3
 of this guide. This erases the Wi-Fi settings of the board. Then plug the cable back in and press “Update”.

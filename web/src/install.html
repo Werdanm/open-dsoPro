@@ -27,7 +27,8 @@
   main { display: flex; flex-direction: column; gap: 18px; padding-bottom: 40px; padding-top: 24px; }
   section { display: flex; flex-direction: column; gap: 14px; border: 1px solid var(--grid); border-radius: 12px; padding: 18px 20px; }
   button, .button { font: inherit; color: inherit; min-height: 44px; border-radius: 8px; cursor: pointer; padding: 9px 16px; border: 1px solid var(--frame); background: none; text-decoration: none; }
-  button:disabled { opacity: .45; cursor: default; }
+  button:disabled, select:disabled { opacity: .45; cursor: default; }
+  select { font: inherit; color: inherit; background: var(--bg); min-height: 44px; border: 1px solid var(--frame); border-radius: 8px; padding: 8px 12px; }
   .main { background: var(--focus); border-color: var(--focus); color: var(--focus-text); font-weight: 600; }
   .danger { color: var(--bad); border-color: var(--bad); }
   .hint { color: var(--muted); }
@@ -53,6 +54,7 @@
   <p data-i18n="blank.intro"></p>
   <section>
     <p data-i18n="blank.cable"></p>
+    <label id="versions" class="row" hidden><span data-i18n="blank.version"></span><select id="version"></select></label>
     <p id="file" class="hint"></p>
     <p id="noUsb" class="bad" data-i18n="blank.noUsb" hidden></p>
     <div class="row"><button id="start" class="main" type="button" data-i18n="blank.start" disabled></button></div>

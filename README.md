@@ -196,7 +196,7 @@ Stock is described from an analysis of its code; the two were not compared side 
 
 ## Project status
 
-Version 0.5, running on a real scope since 24.12.2026.
+Version 0.5.1, running on a real scope since 24.12.2026.
 
 - **Long run:** 114 minutes of random signals and settings without crashes or lost samples, 1224 events caught out of 1224.
 - **Frequency** on the tested signals from 100 Hz to 8 MHz is right within 0.1%. Above roughly 6–8 MHz, depending on the sample rate, the scope itself marks it with a question mark.
