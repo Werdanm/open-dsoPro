@@ -31,11 +31,25 @@ namespace gen {
 
 enum class Kind : uint8_t { Off, Square, Sine, Pulses, Wave, Train, Random, Dc, Pwm, Table };
 enum class Shape : uint8_t { Triangle, Saw, Stairs, Am, Burst, Ring, Runt, Ecg, Fm, Am4 };
+constexpr char kId[] = "ok dsogen 10";
 constexpr const char* kShapes[] = {"triangle", "saw", "stairs", "am", "burst", "ring", "runt", "ecg", "fm", "am4"};
 
 struct Group { uint32_t repeat, highNs, lowNs; };
 constexpr int kGroups = 8;
 constexpr uint32_t kTrainPulses = 500;      // передатчик повторяет сам только то, что влезло в его память: 512
+
+// Сеть Wi-Fi. Имя и пароль разделяет табуляция: пробелы бывают и там, и там.
+struct Network { char name[33] = {}, password[64] = {}; };
+inline bool parseNetwork(const char* s, Network& to) {
+    const char* const tab = std::strchr(s, '\t');
+    if (!tab) return false;
+    const size_t name = size_t(tab - s), password = std::strlen(tab + 1);
+    if (!name || name >= sizeof to.name || password >= sizeof to.password || (password && password < 8)) return false;
+    to = {};
+    std::memcpy(to.name, s, name);
+    std::memcpy(to.password, tab + 1, password);
+    return true;
+}
 
 // Случайные промежутки. Тот же расчёт повторяет tools/soak.py, чтобы знать, когда был каждый импульс.
 struct Gaps {

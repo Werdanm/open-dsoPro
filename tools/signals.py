@@ -2,7 +2,8 @@
 """Сигналы для ручной проверки прибора. Выдаёт их ESP32 DevKit с прошивкой tools/generator, прибор крутят руками.
 
   pio run -d tools/generator -t upload --upload-port COM7      один раз прошить генератор
-  python tools/signals.py                                      порт найдётся сам, если плата одна
+  python tools/signals.py                                      плата найдётся сама: на USB, а если там нет, по Wi-Fi
+  python tools/signals.py --gen wifi                           сразу по Wi-Fi, сеть задаёт tools/generator_wifi.py
   python tools/signals.py --gen COM7 17                        сразу с сигнала номер 17
   python tools/signals.py --list                               только список, плата не нужна
 
@@ -14,7 +15,7 @@
 import argparse, os, shutil, sys, textwrap, time
 from dataclasses import dataclass
 
-from bench import CLOCK, SerialGenerator, steps_of
+from bench import CLOCK, GEN_HELP, open_generator, steps_of, usb_port, usb_ports
 from scope import Error
 
 
@@ -203,12 +204,12 @@ SIGNALS = [
 ]
 
 
-def find_port():
-    from serial.tools import list_ports
-    usb = [p.device for p in list_ports.comports() if p.vid in (0x10C4, 0x1A86, 0x0403)]     # CP210x, CH340, FTDI: мосты на DevKit
-    if len(usb) != 1:
-        raise Error(f'{"не вижу платы генератора" if not usb else "плат несколько: " + ", ".join(usb)}. Указать порт: --gen COM7')
-    return usb[0]
+def find_generator():
+    """Плата на USB, а если её там нет, по Wi-Fi."""
+    if usb_ports():
+        return open_generator(usb_port())
+    print('На USB платы генератора нет, ищу по Wi-Fi...')
+    return open_generator('wifi')
 
 
 def start(gen, command):
@@ -343,7 +344,7 @@ def play(gen, n):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('number', nargs='?', type=int, default=1, help='с какого сигнала начать')
-    p.add_argument('--gen', metavar='ПОРТ', help='порт DevKit, например COM7')
+    p.add_argument('--gen', metavar='ГДЕ', help=GEN_HELP)
     p.add_argument('--list', action='store_true', help='показать список и выйти')
     a = p.parse_args()
     if a.list:
@@ -357,7 +358,7 @@ def main():
     os.system('')                                                    # включает цвета в старой консоли Windows
     gen = None
     try:
-        gen = SerialGenerator(a.gen or find_port())
+        gen = open_generator(a.gen) if a.gen else find_generator()
         if gen.version < 9:
             raise Error('в генераторе старая прошивка: pio run -d tools/generator -t upload --upload-port ПОРТ')
         try:
@@ -365,8 +366,6 @@ def main():
         finally:
             gen.ask('off')
             print()
-    except ImportError:
-        sys.exit('Ошибка: нет pyserial, поставить: pip install pyserial')
     except (Error, OSError) as e:
         sys.exit(f'Ошибка: {e}')
     except KeyboardInterrupt:

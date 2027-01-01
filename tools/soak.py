@@ -633,9 +633,9 @@ class Runner:
             self.gen = bench.SimGenerator(self.ocd)
         else:
             if not self.gen:
-                self.gen = bench.SerialGenerator(self.a.gen)
+                self.gen = bench.open_generator(self.a.gen)
                 if self.gen.version < 6:
-                    raise Error(f'нужна шестая версия генератора: pio run -d tools/generator -t upload --upload-port {self.a.gen}')
+                    raise Error('нужна шестая версия генератора: pio run -d tools/generator -t upload --upload-port ПОРТ')
             self.ocd = dso.OpenOcd(6666, True, self.a.speed, False, self.a.esp32)
         self.b = Soak(self.ocd, self.gen, self.a.out, self.a.sim)
 
@@ -856,7 +856,7 @@ def report(folder):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('--gen', metavar='ПОРТ', help='порт DevKit, например COM7')
+    p.add_argument('--gen', metavar='ГДЕ', help=bench.GEN_HELP)
     p.add_argument('--esp32', metavar='АДРЕС', help='отладчик ESP32, обычно dap.local; без него ST-Link')
     p.add_argument('--sim', action='store_true', help='на симуляторе: pio run -e sim')
     p.add_argument('--minutes', type=float, default=120)
@@ -872,7 +872,7 @@ def main():
         report(a.report)
         return
     if not a.sim and not a.gen:
-        p.error('не указан порт генератора: --gen COM7')
+        p.error('не указан генератор: --gen COM7 или --gen wifi')
     os.makedirs(a.out, exist_ok=True)
     run = Runner(a)
     failed = None

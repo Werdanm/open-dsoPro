@@ -1,8 +1,12 @@
-// Генератор на ESP32: слушает команды по USB (115200) и выдаёт сигнал на GPIO25.
+// Генератор на ESP32: слушает команды по USB (115200) и по Wi-Fi (radio.hpp) и выдаёт сигнал на GPIO25.
 // Ответ всегда одна строка: «ok ...» или «err ...». Кроме команд из command.hpp есть
-//   id     кто это и какой набор команд: «ok dsogen 9»
+//   id     кто это и какой набор команд: «ok dsogen 10»
 //   freq   частота и заполнение меандра, какими они вышли на самом деле: «ok 7004104 500», у других сигналов «ok 0 0»
 //   sent   сколько импульсов выдано и идёт ли выдача: «ok 60 0»
+//   wifi   что с сетью: «ok off», «ok connecting КОД ИМЯ» или «ok online АДРЕС ДБМ ИМЯ»
+// и только по USB:
+//   scan                какие сети видно: «ok», дальше имена через табуляцию
+//   wifi ИМЯ<tab>ПАРОЛЬ подключиться и запомнить, wifi off забыть и выключить радио
 //
 // Один вывод на всё: щуп не переставлять. GPIO25 выбран потому, что на нём есть ЦАП.
 #include <Arduino.h>
@@ -13,6 +17,7 @@
 #include <utility>
 
 #include "command.hpp"
+#include "radio.hpp"
 
 namespace {
 constexpr uint8_t kPin = 25;
@@ -137,19 +142,24 @@ bool startTrain(const gen::Command& c) {
     return rmtInit(kPin, RMT_TX_MODE, RMT_MEM_NUM_BLOCKS_8, 1'000'000'000 / kTickNs) && rmtWriteLooping(kPin, train, n);
 }
 
-void run(const char* line) {
-    if (!strcmp(line, "id")) { Serial.println("ok dsogen 9"); return; }
-    if (!strcmp(line, "sent")) { Serial.printf("ok %lu %d\n", (unsigned long)sent.load(), int(busy.load())); return; }
+/** Выполнить команду и вернуть ответ. cable: пришла по USB, только оттуда можно менять сеть. */
+String run(const char* line, bool cable) {
+    if (!strcmp(line, "id")) return gen::kId;
+    if (!strcmp(line, "sent")) return "ok " + String(sent.load()) + " " + String(int(busy.load()));
     if (!strcmp(line, "freq")) {
         const bool square = now.kind == gen::Kind::Square;
         const uint32_t steps = 1u << gen::squareBits(now.hz, now.duty);
-        Serial.printf("ok %lu %lu\n", (unsigned long)(square ? ledcReadFreq(kPin) : 0),
-                      (unsigned long)(square ? (gen::squareLevel(now.hz, now.duty) * 1000 + steps / 2) / steps : 0));
-        return;
+        return "ok " + String(square ? ledcReadFreq(kPin) : 0) + " " +
+               String(square ? (gen::squareLevel(now.hz, now.duty) * 1000 + steps / 2) / steps : 0);
     }
-    if (!strncmp(line, "data ", 5)) { Serial.println(upload.load(line + 5) ? "ok" : "err data"); return; }
+    if (!strcmp(line, "wifi")) return radio::state();
+    if (!strcmp(line, "scan") || !strncmp(line, "wifi ", 5)) {
+        if (!cable) return "err usb only";
+        return line[0] == 's' ? radio::scan() : radio::set(line + 5);
+    }
+    if (!strncmp(line, "data ", 5)) return upload.load(line + 5) ? "ok" : "err data";
     gen::Command c;
-    if (!gen::parse(line, c)) { Serial.println("err command"); return; }
+    if (!gen::parse(line, c)) return "err command";
     stopAll();
     now = c;
     bool ok = true;
@@ -165,20 +175,31 @@ void run(const char* line) {
         case gen::Kind::Dc: gen::levelTable(c, table); ok = startDac(gen::kLevelRate); break;
     }
     if (!ok) stopAll();
-    Serial.println(ok ? "ok" : "err hardware");
+    return ok ? "ok" : "err hardware";
 }
 
-void commandTask(void*) {
-    static char line[600];                                 // самая длинная: data с 384 байтами, это 512 знаков
+// Строка, которая ещё не пришла целиком. У USB и Wi-Fi своя.
+struct Line {
+    char text[600];                                        // самая длинная: data с 384 байтами, это 512 знаков
     size_t n = 0;
-    for (;; delay(1)) {
-        while (Serial.available()) {
-            const char ch = char(Serial.read());
-            if (ch != '\n' && ch != '\r') { if (n < sizeof line - 1) line[n++] = ch; continue; }
-            line[n] = 0;
-            if (n) run(line);
+    void take(Stream& from, bool cable) {
+        while (from.available()) {
+            const char ch = char(from.read());
+            if (ch != '\n' && ch != '\r') { if (n < sizeof text - 1) text[n++] = ch; continue; }
+            text[n] = 0;
+            if (n) from.print(run(text, cable) + "\r\n");   // одним куском, чтобы по сети ушёл один пакет
             n = 0;
         }
+    }
+};
+
+void commandTask(void*) {
+    static Line usb, net;
+    radio::start();
+    for (;; delay(1)) {
+        usb.take(Serial, true);
+        if (radio::look()) net.n = 0;
+        if (radio::client) net.take(radio::client, false);
     }
 }
 }  // namespace

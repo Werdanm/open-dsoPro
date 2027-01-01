@@ -140,6 +140,18 @@ and checks what it showed. This is a second board, the debugger stays on its own
    **Power the debugger separately, from a power bank,** and not from the computer the generator is plugged into.
 3. **Run:** `python tools/bench.py --gen COM7 --esp32 dap.local`. `pip install pyserial` is needed.
 
+**The generator over Wi-Fi.** It takes the same commands over the network, so it can run from a power bank, away from the computer.
+
+1. Once, over USB: `python tools/generator_wifi.py`. It shows the networks the board sees, asks for the password and waits for the connection.
+   The board remembers the network. 2.4 GHz only. The password goes only through the cable and is stored on the board unencrypted.
+2. Then use `--gen wifi` instead of `--gen COM7` in all the scripts: the computer finds the board by itself. If it doesn't
+   (a guest network, several boards), give the address: `--gen 192.168.0.50`. It is shown by `generator_wifi.py --state`.
+
+- USB keeps working as before. `generator_wifi.py --forget` erases the network and turns the radio off.
+- There is one client at a time, a new one replaces the previous one. Anyone on the same network can switch signals: there is no password for that.
+- Version ten of the generator firmware is needed. On 01.01.2027 the short `bench.py` set over Wi-Fi passed on the scope,
+  all 14 checks in 4 min 51 s, and 2000 pulses out of 2000 were sent. Not measured: how much noise the radio adds to the DAC signals.
+
 ⚠ **Don't connect the debugger's GND to the probe ground,** including through the computer. Verified on the scope: when both ESP32s are plugged
 into one laptop, the signal goes off scale downwards. So with an ST-Link the generator must be powered from another source not connected to it.
 [More](hardware-limits.md#5-safety).
@@ -213,7 +225,7 @@ how to set up the scope and what should be on the screen. The wires and power ar
 | number and Enter | go to a signal |
 | Q | quit, the generator is turned off |
 
-- The port is found automatically if there is only one board, otherwise `--gen COM7`. The list without a board: `--list`.
+- The board is found automatically: on USB, and if it isn't there, over Wi-Fi. If there are several boards on USB: `--gen COM7`. Straight over Wi-Fi: `--gen wifi`. The list without a board: `--list`.
 - There are frequencies from 5 Hz to 10 MHz, swings from 0.1 to 3.3 V, noise, AM, bursts, ringing, UART, a half-height pulse, a missing pulse
   and rare pulses for the width trigger. For the rare ones the number sent is counted at the bottom: compare it with what the scope caught.
 - On square waves the bottom shows the frequency and duty that actually came out: the ESP32 divides 80 MHz and can't make exactly 7 MHz.

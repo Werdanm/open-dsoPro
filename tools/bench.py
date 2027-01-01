@@ -4,6 +4,7 @@
   pio run -d tools/generator -t upload --upload-port COM7      один раз прошить генератор
   python tools/bench.py --gen COM7 --esp32 dap.local           короткий набор, прибор подключён через ESP32
   python tools/bench.py --gen COM7 --esp32 dap.local phosphor  только названное и подробнее
+  python tools/bench.py --gen wifi --esp32 dap.local           генератор по Wi-Fi, сеть задаёт tools/generator_wifi.py
   python tools/bench.py --sim                                  без железа: проверить сам скрипт и ядро
 
 Провода: щуп X1 на GPIO25 (D25), его земля на GND той же платы. Прибор питать от батареи,
@@ -11,7 +12,7 @@
 СБРАСЫВАЕТ НАСТРОЙКИ прибора (Menu, System, Defaults). Калибровка и файлы остаются.
 Нужен pyserial (pip install pyserial), для --sim не нужен.
 """
-import argparse, math, os, re, statistics, struct, subprocess, sys, time
+import argparse, math, os, re, select, socket, statistics, struct, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
 
 import scope as dso
@@ -53,18 +54,125 @@ class SerialGenerator:
             self.s.reset_input_buffer()
             self.s.write(b'\nid\n')
             if (m := re.fullmatch(rb'ok dsogen (\d+)', self.s.readline().strip())):
-                self.version = int(m[1])                             # с 2: команды wave и train, с 3: меандр до 7 МГц, с 5: до 10 и freq, с 6: ровные фронты ниже 500 кГц, с 7: wave fm и am4, с 8: data и table, с 9: pwm
+                self.version = int(m[1])                             # с 2: команды wave и train, с 3: меандр до 7 МГц, с 5: до 10 и freq, с 6: ровные фронты ниже 500 кГц, с 7: wave fm и am4, с 8: data и table, с 9: pwm, с 10: Wi-Fi
                 break
         else:
             raise Error(f'{port}: генератор не отвечает. Прошит ли он: pio run -d tools/generator -t upload --upload-port {port}')
         self.s.timeout = 3
 
-    def ask(self, line):
+    def ask(self, line, wait=3):
+        self.s.timeout = wait
         self.s.write(line.encode() + b'\n')
         return self.s.readline().decode(errors='replace').strip()
 
     def close(self):
         self.s.close()
+
+
+GEN_PORT = 3377                                                      # kPort в tools/generator/src/radio.hpp
+
+
+def find_on_wifi(wait=3):
+    """Адреса генераторов, ответивших на широковещательный запрос."""
+    mine = {i[4][0] for i in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)} | {''}
+    sockets, found = [], []
+    try:
+        for ip in mine:                                              # в каждую сеть отдельно: иначе запрос ушёл бы только в одну, хоть в VPN
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            sockets.append(s)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+            try:
+                s.bind((ip, 0))
+            except OSError:
+                sockets.pop().close()
+        end = time.time() + wait
+        while not found and time.time() < end:                       # запрос может пропасть, поэтому повторяем
+            for s in sockets:
+                try:
+                    s.sendto(b'dsogen?', ('255.255.255.255', GEN_PORT))
+                except OSError:                                      # из этой сети не уходит
+                    pass
+            until = time.time() + 0.5
+            while (left := until - time.time()) > 0:
+                for s in select.select(sockets, [], [], left)[0]:
+                    try:
+                        data, (ip, _) = s.recvfrom(64)
+                    except OSError:
+                        continue
+                    if data.startswith(b'ok dsogen') and ip not in found:
+                        found.append(ip)
+    finally:
+        for s in sockets:
+            s.close()
+    return found
+
+
+class NetGenerator:
+    """Тот же генератор по Wi-Fi. Обрыв связи поднимается как OSError, так же, как выдернутый кабель."""
+
+    def __init__(self, where):
+        if where == 'wifi':
+            found = find_on_wifi()
+            if len(found) != 1:
+                raise Error(f'генераторов по Wi-Fi несколько: {", ".join(found)}. Указать адрес: --gen {found[0]}' if found else
+                            'генератор по Wi-Fi не найден. Подключить его к сети: python tools/generator_wifi.py')
+            where = found[0]
+        self.where = where
+        try:
+            self.s = socket.create_connection((where, GEN_PORT), 5)
+        except OSError as e:
+            raise ConnectionError(f'{where}: генератор не отвечает по Wi-Fi: {e}')
+        self.s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        self.rest = b''
+        try:
+            m = re.fullmatch(r'ok dsogen (\d+)', self.ask('id'))
+        except OSError:
+            self.close()
+            raise
+        if not m:
+            self.close()
+            raise Error(f'{where}: это не генератор')
+        self.version = int(m[1])
+
+    def ask(self, line, wait=5):
+        self.s.settimeout(wait)
+        try:
+            self.s.sendall(line.encode() + b'\n')
+            while b'\n' not in self.rest:
+                if not (more := self.s.recv(4096)):
+                    raise ConnectionError('связь закрыта, возможно, генератор занял другой скрипт')
+                self.rest += more
+        except OSError as e:                                         # опоздавший ответ спутался бы со следующим, поэтому дальше не говорим
+            self.close()
+            raise ConnectionError(f'{self.where}: генератор по Wi-Fi: {e}')
+        answer, self.rest = self.rest.split(b'\n', 1)
+        return answer.decode(errors='replace').strip()
+
+    def close(self):
+        self.s.close()
+
+
+def usb_ports():
+    try:
+        from serial.tools import list_ports
+    except ImportError:
+        raise Error('нет pyserial, поставить: pip install pyserial')
+    return [p.device for p in list_ports.comports() if p.vid in (0x10C4, 0x1A86, 0x0403)]    # CP210x, CH340, FTDI: мосты на DevKit
+
+
+def usb_port():
+    usb = usb_ports()
+    if len(usb) != 1:
+        raise Error(f'{"не вижу платы генератора на USB" if not usb else "плат несколько: " + ", ".join(usb)}. Указать порт: --gen COM7')
+    return usb[0]
+
+
+def open_generator(where):
+    """Порт (COM7, /dev/ttyUSB0), «wifi» или адрес платы."""
+    return SerialGenerator(where) if re.match(r'com\d+$|/dev/|\\\\', where, re.I) else NetGenerator(where)
+
+
+GEN_HELP = 'генератор: порт DevKit, например COM7, или wifi, или его адрес'
 
 
 class SimGenerator:
@@ -864,11 +972,11 @@ def simulated(n, check, out, events):
 
 def real(a, checks):
     if not a.gen:
-        raise Error('не указан порт генератора: --gen COM7. Список портов: pio device list')
+        raise Error('не указан генератор: --gen COM7 или --gen wifi. Список портов: pio device list')
     gen = ocd = None
     start, passed = time.time(), 0
     try:
-        gen = SerialGenerator(a.gen)
+        gen = open_generator(a.gen)
         ocd = dso.OpenOcd(a.port or 6666, a.port is None, a.speed, False, a.esp32)
         b = Bench(ocd, gen, a.out, a.events or (60 if a.checks else 30), bool(a.checks))
         if link not in checks:
@@ -896,7 +1004,7 @@ def main():
     names = {c.__name__: c for c in CHECKS}
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('checks', nargs='*', metavar='проверка', help=', '.join(names))
-    p.add_argument('--gen', metavar='ПОРТ', help='порт DevKit, например COM7')
+    p.add_argument('--gen', metavar='ГДЕ', help=GEN_HELP)
     p.add_argument('--sim', action='store_true', help='на симуляторе: pio run -e sim')
     p.add_argument('--out', default=os.path.join(ROOT, '.pio', 'bench'), help='куда класть снимки экрана')
     p.add_argument('--events', type=int, help='импульсов на каждую проверку триггера: 30, а в --sim и по имени 60')

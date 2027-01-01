@@ -290,9 +290,9 @@ def simulated(n, name, out):
 def real(a, names):
     gen = ocd = None
     try:
-        gen = bench.SerialGenerator(a.gen)
+        gen = bench.open_generator(a.gen)
         if gen.version < 7 and {'persistence-fm', 'phosphor-am'} & set(names):
-            raise Error(f'persistence-fm и phosphor-am нужна седьмая версия генератора: pio run -d tools/generator -t upload --upload-port {a.gen}')
+            raise Error('persistence-fm и phosphor-am нужна седьмая версия генератора: pio run -d tools/generator -t upload --upload-port ПОРТ')
         ocd = dso.OpenOcd(6666, True, a.speed, False, a.esp32)
         b = bench.Bench(ocd, gen, a.out, 0, False)
         good = [take(b, n) for n in names]
@@ -309,7 +309,7 @@ def real(a, names):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('names', nargs='*', metavar='снимок', help=', '.join(SHOTS))
-    p.add_argument('--gen', metavar='ПОРТ', help='порт DevKit, например COM7')
+    p.add_argument('--gen', metavar='ГДЕ', help=bench.GEN_HELP)
     p.add_argument('--sim', action='store_true', help='на симуляторе: pio run -e sim')
     p.add_argument('--out', default=os.path.join(bench.ROOT, '.pio', 'shots'), help='куда класть')
     p.add_argument('--speed', type=int, default=1000, help='частота SWD, кГц')
@@ -318,7 +318,7 @@ def main():
     if unknown := [n for n in a.names if n not in SHOTS]:
         p.error(f'нет снимков: {", ".join(unknown)}')
     if not a.sim and not a.gen:
-        p.error('нужен --gen ПОРТ или --sim')
+        p.error('нужен --gen ПОРТ, --gen wifi или --sim')
     names = a.names or list(SHOTS)
     os.makedirs(a.out, exist_ok=True)
     try:
