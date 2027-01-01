@@ -241,6 +241,38 @@ how to set up the scope and what should be on the screen. The wires and power ar
 - Version six of the generator firmware is needed. If an older one is installed, the script asks to flash it again.
 - The settings from the descriptions have been verified in the simulator, not yet on the scope.
 
+### Signals for videos
+
+`python tools/demo.py` shows the features of the scope one at a time: 15 scenes, each with its own signal, the setup before filming and the steps "what to do, what will be seen".
+After them come 7 free scenes without a script. The wires and power are the same, the script doesn't touch the scope settings. Its text is in Russian only.
+
+| Key | What it does |
+|---|---|
+| ↑ ↓ | choose a parameter |
+| ← → | change it in large steps |
+| A D | change it in small steps |
+| R | return the values of the scene |
+| Enter | output again; the single pulse comes out only this way |
+| space, Backspace | next and previous scene |
+| number and Enter | go to a scene |
+| Q | quit, the generator is turned off |
+
+| Signal | What can be changed |
+|---|---|
+| ordinary, 5 Hz … 20 kHz | shape (sine, triangle, saw, square, stairs, ringing, ECG), frequency, swing, middle, duty of the square wave, noise |
+| AM and FM | shape and frequency of the carrier, shape and frequency of the modulation, depth or frequency deviation, swing, middle, noise |
+| bursts | shape, frequency, periods per burst, bursts per second, swing, middle |
+| fast square wave, 10 Hz … 10 MHz | frequency and duty |
+| pulses | width, period, which one is special and its width |
+| UART | letters and speed |
+
+- **The swing changes only on signals from the DAC.** The fast square wave, pulses and UART come from a digital output: always 0 and 3.3 V.
+- **The carrier goes up to 20 kHz** and is at most 204 times faster than the modulation: the generator table has 4096 points, and a period needs at least 20.
+  What the generator can't do, the script doesn't turn on and says why.
+- The board is found automatically: on USB, and if it isn't there, over Wi-Fi. Straight over Wi-Fi: `--gen wifi`. The list without a board: `--list`.
+- Version eight of the generator firmware is needed. The PC computes the shape and sends it as a table, which takes up to half a second. The previous signal goes on meanwhile.
+- The scenes have been verified in the simulator: `python tools/check_demo.py`, pictures of the scenes with `--shots`. Not yet on the scope.
+
 ### soak.py results
 
 27.12.2026 on the scope: four rounds, 114 minutes, 296 cases. The scope didn't crash or lose samples, 295 passed the first time.

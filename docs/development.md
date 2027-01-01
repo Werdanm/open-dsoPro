@@ -45,6 +45,7 @@ Details for [CLAUDE.md](../CLAUDE.md), which has the file map, build and test co
 | `soak.py` | long run on the device: random signals and settings, about 28 minutes per round |
 | `shots.py` | takes the pictures for README and `docs` from the device, same wiring as `bench.py`; `--sim` rehearses it |
 | `signals.py` | the same signals for checking by hand |
+| `demo.py` | adjustable signals for videos, one scene per device feature; `check_demo.py` checks it in the simulator, `--shots 3` takes pictures of scene 3 into `.pio/demo` |
 | `generator/` | firmware of the signal generator, a separate project; commands over USB or Wi-Fi (`radio.hpp`) |
 | `generator_wifi.py` | puts the generator on Wi-Fi, once, over USB; then `--gen wifi` in the other scripts |
 
