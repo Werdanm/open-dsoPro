@@ -30,7 +30,7 @@ MAGIC = (0x4F736444, 0x31786F42)
 FIELDS = ['magic0', 'magic1', 'ticks', 'cmd', 'arg', 'keyMask', 'keyMs', 'stage', 'full', 'kind', 'x', 'y', 'w', 'h', 'bytes']
 OFFSET = {n: i * 4 for i, n in enumerate(FIELDS)}
 HEAD, DATA_WORDS = len(FIELDS), 640 // 4
-CMD = dict(info=1, shot=2, record=3, flash=4, files=5, get=6, put=7, curve=8)
+CMD = dict(info=1, shot=2, record=3, flash=4, files=5, get=6, put=7, curve=8, delete=9)
 TEXT, OLD_PIXELS, OLD_FILL, SAMPLES, BYTES, END, NEED, PICTURE = range(1, 9)
 KINDS = {'png': 1, 'gz': 2}                                    # FileKind в src/core/files.hpp
 KEYS = ['acdc', 'up', 'menu', 'run', 'left', 'ok', 'right', 'auto', 'probe', 'down', 'trig', 'half']
@@ -381,6 +381,17 @@ class Scope:
         """[(номер, расширение, размер)], новые первыми."""
         text = b''.join(p[5] for p in self.ask('files') if p[0] == TEXT).decode()
         return [(int(m[1]), m[2], int(m[3])) for m in re.finditer(r'(\d+)\.(\w+)=(\d+)', text)]
+
+    def remove(self, number, ext):
+        """Удалить один файл. Сумма из списка не даст удалить другой, появившийся под тем же номером."""
+        text = b''.join(p[5] for p in self.ask('files') if p[0] == TEXT).decode()
+        m = re.search(rf'^{number}\.{ext}\.crc=(\d+)$', text, re.M)
+        if not m:
+            raise Error(f'на приборе нет файла {number}.{ext}')
+        self.ocd.write(self.box + HEAD * 4, int(m[1]))
+        reply = b''.join(p[5] for p in self.ask('delete', number << 2 | KINDS[ext])).decode()
+        if 'deleted=1' not in reply:
+            raise Error(f'файл {number}.{ext} не удалён: {reply.strip()}')
 
     def fetch(self, number, ext):
         data, size = b'', -1

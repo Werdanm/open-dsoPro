@@ -163,14 +163,15 @@ By default only what the simulator can't show runs on the scope: processor speed
 | `autoset` | AUTO finds the signal: sine, square waves, narrow pulses | 1 kHz sine and 300 kHz pulses |
 | `slope` | on a gentle sine the rising trigger doesn't fire on the falling side | 10 recordings |
 | `held` | arrows with MENU, TRIG and 1X/10X held, TRIG together with RUN: what should change does, and the recording shows it | yes |
+| `memory` | the stack after the deepest call chains: save and open Raw and PNG, open a PNG during capture, save with Phosphor. At least 256 bytes must stay untouched. Deletes only its own files | yes |
 | `phosphor` | every 19th pulse is shorter than the others: visible, paler than the frequent ones, fades when gone | only by name |
 | `average` | Average 64 removes noise and doesn't shrink a sine | only by name |
 | `reference` | the reference curve matches the remembered one, stays without a signal and stretches correctly at another scale | only by name |
 
-- The short set takes 3 min 30 s on the scope, measured over Wi-Fi.
+- The short set takes 3 min 30 s on the scope, measured over Wi-Fi. On 01.01.2027 with `memory` it took 4 min 50 s, all 14 passed.
   All 13 checks by name, still without `kept`: 4 min 39 s, measured over Wi-Fi.
 - A named check runs in more detail, with all cases: `bench.py --gen COM7 phosphor average`. More pulses for the trigger: `--events 500`.
-- After 280 seconds no new checks are started, the skipped ones are listed in the output. Screenshots are in `.pio/bench`:
+- After 340 seconds no new checks are started, the skipped ones are listed in the output. Screenshots are in `.pio/bench`:
   in the short set these are the caught rare pulse, the pauses at 300 kHz and the 1 µs pulses in Peak.
 - Without hardware: `bench.py --sim`, the simulator imitates the same signal. All checks with all cases run there.
 - **`slope` doesn't always pass in the simulator**, so it isn't run there without a name. The simulator has noise of 0.7 ADC codes, and on a gentle signal
@@ -301,7 +302,7 @@ its own ADC clock: it checks the pace and chooses the moment of reading. If the 
 | Peak from 2 ms/div (1 ms with a fast processor), HD from 500 µs/div, a roll in `Acquire: Auto` | 4096 points | 12,288 points of 2 bytes |
 
 In all modes except persistence 5424 bytes remain after the ring and the storage. The end is taken by averaging (2400), the rest or all of it
-by [the window of the previous event](capture.md#the-previous-event-in-normal) in Normal.
+by [the window of the previous event](capture.md#the-previous-event-in-normal) in Normal. What else takes RAM and what can be freed: [RAM](memory.md).
 
 **Three search modes.** At 20 MSa/s, and in Auto with the width trigger and where the search doesn't keep up with the samples, the ring is filled completely and then
 scanned: events between fillings are missed. In the other cases DMA writes into the same ring without

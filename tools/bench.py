@@ -739,9 +739,86 @@ def deadtime(b):
     b.check(torn == 0, f'сбоев захвата {torn}')
 
 
+STACK_LEFT = 256                                                     # столько байт стека должно остаться нетронутыми
+
+
+def memory(b):
+    """Стек на самых глубоких цепочках вызовов: сохранить и открыть Raw и PNG. Чужие файлы на приборе не трогает."""
+    key = lambda f: f[:2]
+    if not hasattr(b, 'had'):                                        # повтор после сбоя связи считает от первого списка
+        b.had = {key(f) for f in b.scope.files()}
+    mine = lambda: [key(f) for f in b.scope.files() if key(f) not in b.had]
+
+    def clean():
+        for f in mine():
+            b.scope.remove(*f)
+
+    def stack(what):
+        left = b.scope.info(board=True).get('stack_free')            # симулятор о стеке не знает: там сверяем только сами действия
+        if left is None:
+            b.notes.append(what)
+        else:
+            b.check(left >= STACK_LEFT, f'{what}: стек {left}')
+
+    def save(what):
+        b.keys('run')
+        b.wait_for(lambda i: not i['running'] and i['memory'], 4000, 'остановка с записью')
+        b.scope.key('probe', long=True)
+        b.scope.wait(300)
+        b.keys('down*2 ok')                                          # PNG+Raw
+        for _ in range(30):
+            b.scope.wait(300)
+            if len(found := mine()) == 2:
+                break
+        b.check(sorted(e for _, e in found) == ['gz', 'png'] and len({n for n, _ in found}) == 1, f'{what}: сохранено {found}')
+        stack(what)
+
+    def open_file(row):
+        """row: 0 = новейший Raw, 1 = PNG той же записи."""
+        b.close_menu()
+        b.keys('menu down*4 ok')
+        b.scope.wait(300)
+        b.keys(('down ' if row else '') + 'ok ok')
+        b.scope.wait(2500)
+
+    def picture(what, running):
+        open_file(1)
+        stack(what)
+        b.keys('run')                                                # поверх картинки любая кнопка только закрывает её
+        b.scope.wait(200)
+        b.check(b.info()['running'] == running, f'{what}: картинка была на экране')
+
+    clean()
+    try:
+        stack('до проверки')
+        b.signal('square 50 500')
+        b.scope.timebase(20 * MS)                                    # медленно: захват идёт и пока читаем файл
+        b.scope.wait(1500)
+        save('сохранить')
+        open_file(0)
+        b.check(b.info()['file'] == mine()[0][0], 'Raw открыт')
+        stack('открыть Raw')
+        picture('открыть PNG', 0)
+        b.close_menu()
+        b.keys('run')
+        b.wait_for(lambda i: i['running'], 2000, 'пуск')
+        picture('открыть PNG во время захвата', 1)
+        b.close_menu()
+        clean()
+        b.signal('square 20000 500')
+        b.scope.timebase(20 * US)
+        b.menu(DISPLAY, (TRACE, 'right'))                                # Phosphor: рисование с самым глубоким стеком
+        b.scope.wait(1000)
+        save('сохранить с Phosphor')
+        b.close_menu()
+    finally:
+        clean()
+    b.check(not mine(), 'свои файлы удалены')
+
+
 # На приборе только то, чего нет в симуляторе: скорость процессора, остановка DMA, шум, вход. Рисование и расчёты там те же самые.
 # Остальное на приборе запускается по имени.
-DEVICE = [link, trigger, edges, holdoff, busy, pretrigger, kept, deadtime, tape, peak, autoset, slope, held]
+DEVICE = [link, trigger, edges, holdoff, busy, pretrigger, kept, deadtime, tape, peak, autoset, slope, held, memory]
 CHECKS = [*DEVICE, phosphor, average, reference]
 
 
@@ -822,7 +899,7 @@ def main():
     p.add_argument('--sim', action='store_true', help='на симуляторе: pio run -e sim')
     p.add_argument('--out', default=os.path.join(ROOT, '.pio', 'bench'), help='куда класть снимки экрана')
     p.add_argument('--events', type=int, help='импульсов на каждую проверку триггера: 30, а в --sim и по имени 60')
-    p.add_argument('--limit', type=int, default=280, help='после стольких секунд новых проверок не начинать')
+    p.add_argument('--limit', type=int, default=340, help='после стольких секунд новых проверок не начинать')
     p.add_argument('--port', type=int, help='порт уже запущенного OpenOCD')
     p.add_argument('--speed', type=int, default=1000, help='частота SWD, кГц')
     p.add_argument('--esp32', metavar='АДРЕС', help='отладчик ESP32 с wireless-esp8266-dap, обычно dap.local')

@@ -47,7 +47,8 @@ private:
     uint8_t fails_ = 0;
     uint32_t next_ = 1, wrote_ = 0;         // свободное место и место последней записи
     uint64_t changedAt_ = 0, startedAt_ = 0;
-    uint8_t now_[kSlot] = {}, image_[kSlot] = {}, head_[kSlot] = {};
+    uint8_t now_[kSlot] = {};
+    uint8_t image_[kSlot] = {};             // что записано последним; пока стирается сектор, здесь его начало с байтами стока
 };
 
 }  // namespace dso

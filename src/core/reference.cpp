@@ -12,12 +12,12 @@ Column between(Column a, Column b, int f, int whole) {
 
 bool Reference::take(const View& v) {
     int last = -1;
-    if (std::none_of(v.col, v.col + kWaveW, some)) return false;
+    if (std::none_of(v.col.begin(), v.col.end(), some)) return false;
     for (int x = 0; x < kWaveW; ++x) {
-        col[x] = v.col[x];
+        col.set(x, v.col[x]);
         if (!some(col[x])) continue;
         // Отдельные точки соединяем: иначе на другой развёртке они разошлись бы.
-        if (v.dot && last >= 0) for (int i = last + 1; i < x; ++i) col[i] = between(col[last], col[x], i - last, x - last);
+        if (v.dot && last >= 0) for (int i = last + 1; i < x; ++i) col.set(i, between(col[last], col[x], i - last, x - last));
         last = x;
     }
     return on = true;
