@@ -147,11 +147,11 @@ void Average::show(View& v, Curve curve) {
                 ++bands_;
             }
         }
-        v.col[x] = hi == kNone ? Column{1, 0} : Column{uint16_t((lo + 8) >> 4), uint16_t((hi + 8) >> 4)};
-        if (dots && !dots_ && hi != kNone) v.col[x].lo = v.col[x].hi = uint16_t((lo + hi + 16) >> 5);
+        if (dots && !dots_ && hi != kNone) lo = hi = (lo + hi) / 2;
+        v.col.set(x, hi == kNone ? Column{1, 0} : Column{uint16_t((lo + 8) >> 4), uint16_t((hi + 8) >> 4)});
     }
     if (dots) {                                           // пока столбцов с точками мало, рисуем их крупными, как без усреднения
-        const auto filled = std::count_if(v.col, v.col + kWaveW, [](Column c) { return c.lo <= c.hi; });
+        const auto filled = std::count_if(v.col.begin(), v.col.end(), [](Column c) { return c.lo <= c.hi; });
         v.dot = filled * 4 <= kWaveW ? 2 : 1;
         return;
     }
@@ -160,7 +160,7 @@ void Average::show(View& v, Curve curve) {
         if (v.col[x].lo > v.col[x].hi) continue;
         for (int i = was + 1; was >= 0 && i < x; ++i) {
             const int q = v.col[was].lo + (v.col[x].lo - v.col[was].lo) * (i - was) / (x - was);
-            v.col[i] = {uint16_t(q), uint16_t(q)};
+            v.col.set(i, {uint16_t(q), uint16_t(q)});
         }
         was = x;
     }

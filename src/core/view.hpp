@@ -12,13 +12,28 @@ namespace dso {
 
 struct Column { uint16_t lo, hi; };         // коды АЦП × 16; lo > hi = данных нет
 
+// Столбцы всего поля, по 3 байта вместо 4: код × 16 не больше 255 × 16 = 4080 и входит в 12 бит.
+// Таких наборов в памяти всегда два, экранный и опорный. Читается как обычный Column, записывать через set().
+struct Columns {
+    struct Packed {
+        uint8_t b[3];
+        operator Column() const { return {uint16_t(b[0] | (b[1] & 15) << 8), uint16_t(b[1] >> 4 | b[2] << 4)}; }
+    };
+    Packed at[kWaveW];
+    Column operator[](int64_t x) const { return at[x]; }
+    void set(int x, Column c) { at[x] = {{uint8_t(c.lo), uint8_t(c.lo >> 8 | c.hi << 4), uint8_t(c.hi >> 4)}}; }
+    const Packed* begin() const { return at; }
+    const Packed* end() const { return at + kWaveW; }
+};
+static_assert(sizeof(Columns) == 3 * kWaveW);
+
 // Наименьшая и наибольшая выборка на участке from...to (позиции в записи, Q16). lo > hi = участок вне записи.
 Column extent(const Record& r, int64_t from, int64_t to);
 
 struct View {
-    Column col[kWaveW];
+    Columns col;
     int dot = 0;                            // 0: столбцы соединены; иначе отдельные точки, 2 = крупные
-    void clear() { for (auto& c : col) c = {1, 0}; }
+    void clear() { for (int x = 0; x < kWaveW; ++x) col.set(x, {1, 0}); }
     // feed: лента продолжает писаться во время расчёта, её надо успевать разбирать.
     void build(const Record& r, const Horizontal& h, Acquisition* feed = nullptr);
 };

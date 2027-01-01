@@ -8,7 +8,7 @@
 namespace dso {
 
 struct Reference {
-    Column col[kWaveW];
+    Columns col;
     bool on = false;
     int32_t uv = 1;                         // микровольт на код
     int ground = 128;                       // код нуля

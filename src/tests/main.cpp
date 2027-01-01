@@ -656,7 +656,7 @@ static void autosetIgnoresSpikes() {
 }
 static int filled(const App& app) {
     int n = 0;
-    for (const Column& c : app.view().col) n += c.lo <= c.hi;
+    for (const Column c : app.view().col) n += c.lo <= c.hi;
     return n;
 }
 static void keysShortLongRepeat() {
@@ -1717,6 +1717,18 @@ static void settingsWhileWaiting() {
     runFor(app, 6000);
     CHECK(sim::setPrograms == 1 && app.shown().length > 5'000 && app.acquisition().stats().scanGaps == 0);
 }
+// Столбец хранится в трёх байтах: любая пара кодов возвращается такой же и не задевает соседей.
+static void columnsKeepEveryCode() {
+    static Columns c;
+    bool same = true;
+    for (int lo = 0; lo < 4096; ++lo) for (int hi = lo % 7; hi < 4096; hi += 7) {
+        c.set(10, {uint16_t(hi), uint16_t(lo)});
+        c.set(12, {uint16_t(hi), uint16_t(lo)});
+        c.set(11, {uint16_t(lo), uint16_t(hi)});
+        same &= c[11].lo == lo && c[11].hi == hi && c[10].lo == hi && c[10].hi == lo && c[12].lo == hi && c[12].hi == lo;
+    }
+    CHECK(same);
+}
 static void settingsStorage() {
     sim::reset();
     auto wait = [](SettingsStore& s, double seconds) {
@@ -1737,6 +1749,20 @@ static void settingsStorage() {
     CHECK(sim::setPrograms == 200 && sim::setErases == 3);
     const uint8_t stock[5] = {0, 0xFF, 0, 2, 0};
     CHECK(std::equal(stock, stock + 5, sim::setSector));
+    // Настройку сменили, пока сектор стирается: байты стока на месте, а записано последнее.
+    for (int erases = sim::setErases, i = 0; sim::setErases == erases && i < 100; ++i) {
+        v.levelUv = 200'000 + i * 1000;
+        s.offer(v);
+        for (int k = 0; k < 300 && sim::setErases == erases; ++k) { sim::advance(hal::kCpuHz / 100); s.step(); }
+    }
+    CHECK(sim::setErases == 4);
+    v.levelUv = 555'000;
+    s.offer(v);
+    wait(s, 6);
+    CHECK(SettingsStore().load(r) && r.levelUv == 555'000 && std::equal(stock, stock + 5, sim::setSector));
+    s.offer([&] { Saved w = v; w.levelUv = 556'000; return w; }());   // ещё одна, чтобы было какой оборваться
+    wait(s, 3);
+    v.levelUv = 556'000;
     // Последняя запись оборвалась: действует предыдущая, а место под новую найдётся.
     uint32_t last = 0;
     for (uint32_t i = 1; i < SettingsStore::kSlots; ++i) if (sim::setSector[i * 64] != 0xFF) last = i;
@@ -2410,7 +2436,8 @@ static void curveIsTheScreen() {
         CHECK(r.field("drawn") == "1" && r.field("end") == "1" && r.field("theme").size() == sizeof(Theme) * 2);
         CHECK(r.field("ground_y") == std::to_string(s.groundY) && r.field("px_q12") == std::to_string(s.pxPerCodeQ12));
         CHECK(r.field("cur_x1") == std::to_string(s.cursorX[1]) && r.field("time").starts_with("H "));
-        CHECK(r.beam.size() == size_t(kWaveW) && std::memcmp(r.beam.data(), shown.col, sizeof shown.col) == 0);
+        CHECK(r.beam.size() == size_t(kWaveW));
+        for (size_t x = 0; x < r.beam.size(); ++x) CHECK(r.beam[x].lo == shown.col[x].lo && r.beam[x].hi == shown.col[x].hi);
         CHECK(r.ref.size() == size_t(kWaveW) && r.parts <= 6);
         int texts = 0;
         for (size_t at = 0; (at = r.text.find("\ntext=", at)) != std::string::npos; ++at) ++texts;
@@ -2720,7 +2747,7 @@ static void stillPartSeesEverything() {
     with("reference zero", [](Scene& c) { ++c.refScale.ground; });
     with("reference place", [](Scene& c) { ++c.refScale.groundY; });
     with("reference trigger", [](Scene& c) { ++c.time.trigX; });
-    ref.col[319 % kWaveW].hi ^= 1;
+    ref.col.set(319 % kWaveW, {0, 1});
     differs("reference point", stillPart(s, 320));
     text[1].text = "3 V";
     differs("text", stillPart(s, 320));
@@ -3585,7 +3612,7 @@ static void keptSurvivesTheWait() {
         CHECK(good);
         if (act == None) {
             int blank = 0;
-            for (const Column& c : app.scene().view->col) blank += c.lo > c.hi;
+            for (const Column c : app.scene().view->col) blank += c.lo > c.hi;
             CHECK(blank <= 1);                                                    // сдвинутый экран тоже покрыт целиком
         }
     }
@@ -3688,7 +3715,7 @@ static void tapeComesBackWhole() {
         app.press(KeyRun);
         runFor(app, 300);
         CHECK(!app.running() && app.inMemory());
-        const std::vector<Column> was(app.scene().view->col, app.scene().view->col + kWaveW);
+        const std::vector<Column> was(app.scene().view->col.begin(), app.scene().view->col.end());
         app.press(KeyTrig);
         for (int again = 0; again < 2; ++again) {
             if (!app.running()) app.press(KeyRun);
@@ -3742,7 +3769,7 @@ static void keptOnRarePaths() {
         app.press(KeyRight);                                                      // на прежней развёртке экран полон
         runFor(app, 300);
         int blank = 0;
-        for (const Column& c : app.scene().view->col) blank += c.lo > c.hi;
+        for (const Column c : app.scene().view->col) blank += c.lo > c.hi;
         CHECK(app.inMemory() && app.timebase() == 7 && blank <= 1);
     }
     {
@@ -3769,7 +3796,7 @@ static void keptOnRarePaths() {
         runFor(app, 4000);
         CHECK(app.averaged() >= 16);
         const auto& col = app.scene().view->col;
-        if (!normal) { want.assign(col, col + kWaveW); continue; }
+        if (!normal) { want.assign(col.begin(), col.end()); continue; }
         int off = 0;
         for (int x = 0; x < kWaveW; ++x) off += std::abs(col[x].lo - want[x].lo) > 64 || std::abs(col[x].hi - want[x].hi) > 64;
         if (off > 12) std::printf("  average beside the window: %d columns off\n", off);
@@ -4682,7 +4709,7 @@ static void averageFollowsTheSignal() {
         hz = tb == 10 ? 2.0003e3 : 1.00037e6;
         runFor(app, tb == 10 ? 500 : 250);
         static Column soon[kWaveW];
-        std::copy(app.view().col, app.view().col + kWaveW, soon);
+        std::copy(app.view().col.begin(), app.view().col.end(), soon);
         runFor(app, 1500);
         int off = 0;
         for (int x = 0; x < kWaveW; ++x) {
@@ -6416,7 +6443,7 @@ static void averagedDotsStayDots() {
         runFor(app, 4000);
         CHECK(app.averaged() == 64 && app.view().dot > 0);
         int filled = 0, tall = 0;
-        for (const Column& c : app.view().col) { filled += c.lo <= c.hi; tall += c.hi > c.lo; }
+        for (const Column c : app.view().col) { filled += c.lo <= c.hi; tall += c.hi > c.lo; }
         CHECK(filled > 200 && tall == 0);
         app.press(KeyRun);
         runFor(app, 500);
@@ -6571,7 +6598,7 @@ int main(int argc, char** argv) {
         {"fifteenCatchesAll", fifteenCatchesAll}, {"fifteenWhereItFits", fifteenWhereItFits}, {"busySignalIsCaptured", busySignalIsCaptured},
         {"fallbacksCatchAll", fallbacksCatchAll}, {"slowSearchIsAdmitted", slowSearchIsAdmitted}, {"cpuCaptureMeasures", cpuCaptureMeasures},
         {"voltsAreRight", voltsAreRight}, {"probeKeepsTrigger", probeKeepsTrigger}, {"zeroAdjust", zeroAdjust}, {"voltsAdjust", voltsAdjust}, {"calibrationStorage", calibrationStorage},
-        {"settingsSurvive", settingsSurvive}, {"defaultsResetCursors", defaultsResetCursors}, {"settingsWhileWaiting", settingsWhileWaiting}, {"settingsStorage", settingsStorage}, {"rmsAndMean", rmsAndMean},
+        {"settingsSurvive", settingsSurvive}, {"defaultsResetCursors", defaultsResetCursors}, {"settingsWhileWaiting", settingsWhileWaiting}, {"settingsStorage", settingsStorage}, {"columnsKeepEveryCode", columnsKeepEveryCode}, {"rmsAndMean", rmsAndMean},
         {"atMostSixMeasures", atMostSixMeasures}, {"stopBeforeFirstRecord", stopBeforeFirstRecord},
         {"impossibleWidthIsAdmitted", impossibleWidthIsAdmitted}, {"selfTestDoesNotSpoilPhosphor", selfTestDoesNotSpoilPhosphor},
         {"interruptedEraseOfSettings", interruptedEraseOfSettings}, {"interruptedEraseOfCalibration", interruptedEraseOfCalibration}, {"failedWriteKeepsStockNumbers", failedWriteKeepsStockNumbers},

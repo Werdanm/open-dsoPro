@@ -76,14 +76,14 @@ void View::build(const Record& r, const Horizontal& h, Acquisition* feed) {
             const int64_t i = (a + 0xFFFF) >> 16;
             int lo = 1, hi = 0;
             if (i >= 0 && i <= last && i << 16 < b) r.span(uint32_t(i), lo, hi);
-            col[x] = {uint16_t(lo), uint16_t(hi)};
+            col.set(x, {uint16_t(lo), uint16_t(hi)});
             continue;
         }
         const int64_t i0 = a >> 16, i1 = (b + 0xFFFF) >> 16;
-        if (i0 < 0 || i1 > last) { col[x] = {1, 0}; continue; }
+        if (i0 < 0 || i1 > last) { col.set(x, {1, 0}); continue; }
         int lo, hi;
         if (sppQ16 >= 65536 || r.store == Store::Peak) {
-            col[x] = extent(r, a, b);
+            col.set(x, extent(r, a, b));
             continue;
         } else {                                          // точек меньше, чем пикселей
             const bool line = h.curve == Curve::Lines;
@@ -96,7 +96,7 @@ void View::build(const Record& r, const Horizontal& h, Acquisition* feed) {
                 hi = std::max(hi, mid);
             }
         }
-        col[x] = {uint16_t(lo), uint16_t(hi)};
+        col.set(x, {uint16_t(lo), uint16_t(hi)});
     }
 }
 

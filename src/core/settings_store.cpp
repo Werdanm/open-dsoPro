@@ -149,7 +149,7 @@ void SettingsStore::step() {
                 hal::programSettings(wrote_ * kSlot, image_, kSlot);
             } else {
                 // Байты стока вернём на место. Чистые он сам заменит своими заводскими.
-                if (wipe_) std::memset(head_, 0xFF, kSlot); else hal::flashRead(hal::kSettingsAt, head_, kSlot);
+                if (wipe_) std::memset(image_, 0xFF, kSlot); else hal::flashRead(hal::kSettingsAt, image_, kSlot);
                 wipe_ = false;
                 hal::eraseSettings();
                 startedAt_ = hal::now();
@@ -158,9 +158,9 @@ void SettingsStore::step() {
             break;
         case State::Erasing: {
             uint8_t two[2 * kSlot];
+            std::memcpy(two, image_, kSlot);              // до program(): она кладёт сюда настройки
             next_ = 1;
             program();
-            std::memcpy(two, head_, kSlot);
             std::memcpy(two + kSlot, image_, kSlot);
             hal::programSettings(0, two, sizeof two);
             break;
