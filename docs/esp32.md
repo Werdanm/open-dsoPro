@@ -51,7 +51,7 @@ or over USB from a page opened from a file. The cable can stay in the scope, the
 - While another program controls the scope, the board refuses to update over Wi-Fi. A page opened from a file can't do it over Wi-Fi even with the checkbox on `/wifi`.
 - Verified on an ESP32-C3 on 01.01.2027: writing takes 5–10 s over Wi-Fi and 11 s over USB, the restart up to 5 s. An interrupted write and a damaged file change nothing, a firmware
   that crashes at startup was rolled back at once, one that nobody reached after 3 minutes. Switching the power off during the write is not verified.
-- Over USB the exchange was checked with a program, not with the page in Chrome. For now updating over Wi-Fi is more reliable: if opening the port restarts the board, the old firmware comes back.
+- Over USB the update was checked with a program, not yet with the page in Chrome. Controlling the scope over USB in Chrome was verified on 01.01.2027: opening the port doesn't restart the board, and after the cable is reconnected the page finds the board again without a reload.
 - A board with version 0.4 or older has to be flashed over USB once, like a new one: it can't update itself yet.
 
 ## Setting up Wi-Fi
