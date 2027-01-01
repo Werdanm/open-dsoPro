@@ -24,7 +24,8 @@ public:
     void add(const Record& r, const Horizontal& h, int most);
     // В Dots кривая не соединяется: в столбце стоит среднее только тех выборок, что в него попали.
     void show(View& v, Curve curve);
-    void measure(Measurement& m, const View& v) const;    // напряжения по усреднённой кривой; v из show()
+    // Напряжения по усреднённой кривой; v из show(). fast: волна короче двух столбцов.
+    void measure(Measurement& m, const View& v, bool fast) const;
 
 private:
     bool changed(uint32_t moved, uint32_t compared);

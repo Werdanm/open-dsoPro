@@ -298,7 +298,7 @@ void App::lookFaster() {
             const uint64_t cycle = std::max<uint64_t>(256, hal::kCpuHz * 256'000ull / found.freqMilliHz / r.period);   // Q8
             const uint64_t whole = (uint64_t(r.length) << 8) / cycle * cycle >> 8;
             const Measurement even = measure(r, 0, int64_t(whole), nullptr, false);
-            if (even.valid) { found.meanQ8 = even.meanQ8; found.meanSqQ8 = even.meanSqQ8; }
+            if (even.valid) { found.meanQ8 = even.meanQ8; found.meanQ16 = even.meanQ16; found.meanSqQ8 = even.meanSqQ8; }
         }
         if (tooFewToCount(found, r.period)) found.periodic = false;   // размах и среднее верны и тогда
     }
@@ -360,8 +360,10 @@ void App::trueFrequency() {
     // Среднее по одним крайним значениям завышало бы Rms. Если размах тот же, верное взяли из быстрой выборки.
     if (last_.store == Store::Peak && std::abs(seen - was) * 8 <= was) {
         meas_.meanQ8 = quick_.meanQ8;
+        meas_.meanQ16 = quick_.meanQ16;
         meas_.meanSqQ8 = quick_.meanSqQ8;
         whole_.meanQ8 = quick_.meanQ8;
+        whole_.meanQ16 = quick_.meanQ16;
         whole_.meanSqQ8 = quick_.meanSqQ8;
     }
     if (hd) {                                             // в записи от быстрой волны осталась линия, её размах ничего не значит
@@ -554,8 +556,13 @@ void App::measureShown(uint64_t s, int64_t from, Acquisition* feed, bool part) {
     whole_ = all;
     wholeOk_ = all.valid && !avgShown_ && !part;          // среднее по кадрам копится только для экрана
     trueFrequency();
+    // В HD числа быстрого сигнала взяты из быстрой проверки: в усреднённой кривой, как и в записи, от него осталась линия.
+    // У шума частота тоже бывает, поэтому волна должна идти ровно: слабый сигнал в шуме меряем по кривой, ради этого и усредняют.
+    const bool line = borrowed_ && last_.store == Store::Hd;
+    const bool fast = avgShown_ && !line && meas_.periodic && meas_.freqMilliHz * (2 * s >> 16) * last_.period > hal::kCpuHz * 1000ull
+                      && (borrowed_ || steady(last_, all));
     hideDoubtful();
-    if (avgShown_) average_.measure(meas_, view_);
+    if (avgShown_ && !line) average_.measure(meas_, view_, fast);
 }
 
 // Кадр показали, а цифры нет, и следующий так и не пришёл: иначе под новой кривой остались бы цифры прошлого события.
@@ -2265,6 +2272,8 @@ void App::report(remote::Text& t) const {
     t.add("duty_permille", meas_.dutyPermille);
     t.add("min_uv", toUv(levels().minQ4 * 16));
     t.add("max_uv", toUv(levels().maxQ4 * 16));
+    t.add("avg_uv", toUv(int(levels().meanQ8)));
+    t.add("rms_uv", rmsUv(levels()));
     t.add("keep_us", keptUs_);                            // копирование прошлого окна в Normal. Последним: ответ почти полон
 }
 
@@ -2619,6 +2628,12 @@ void App::drawMenuRow(int row) {
     drawPlaque(p, item == MenuItem::AFile ? name : Menu::label(item), v, active ? t.focusText : t.volt);
 }
 
+// Действующее значение вместе с постоянной составляющей: корень из среднего квадрата отклонений от нуля вольт.
+int64_t App::rmsUv(const Measurement& m) const {
+    const int64_t g = recGround_, sq = int64_t(m.meanSqQ8) - (2 * g * m.meanQ16 >> 8) + g * g * 256;
+    return int64_t(isqrt(uint64_t(std::max<int64_t>(sq, 0)) << 8)) * recUv_ / 256;
+}
+
 // Надписи поверх графика.
 void App::layoutText() {
     const Theme& t = theme();
@@ -2678,18 +2693,13 @@ void App::layoutText() {
         if (doubtful) items_[n - 1].color = t.bad;
         // И ширина импульса там известна только до точки: импульс 1 мкс в точке 8 мкс выглядит шире.
         if (measStore_ == Store::Peak && !borrowed_ && 1 << i == MDuty) v = put(v, "~");
-        const int g = recGround_;
         const Measurement& m = levels();
         switch (1 << i) {
             case MFreq: v = si(v, int64_t(1'000'000'000'000'000'000ull / meas_.periodPs), -6, "Hz", true); break;
             case MPeriod: v = si(v, int64_t(meas_.periodPs), -12, "s", true); break;
             case MDuty: si(v, meas_.dutyPermille, -1, "%", true); break;
             case MVpp: si(v, int64_t(m.maxQ4 - m.minQ4) * recUv_ / 16, -6, "V", true); break;
-            case MRms: {
-                const int64_t sq = int64_t(m.meanSqQ8) - 2 * int64_t(g) * m.meanQ8 + int64_t(g) * g * 256;
-                si(v, int64_t(isqrt(uint64_t(std::max<int64_t>(sq, 0)) << 8)) * recUv_ / 256, -6, "V", true);
-                break;
-            }
+            case MRms: si(v, rmsUv(m), -6, "V", true); break;
             case MAvg: si(v, toUv(int(m.meanQ8)), -6, "V", true); break;
             case MMax: si(v, toUv(m.maxQ4 * 16), -6, "V", true); break;
             case MMin: si(v, toUv(m.minQ4 * 16), -6, "V", true); break;

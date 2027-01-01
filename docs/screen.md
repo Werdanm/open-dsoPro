@@ -98,7 +98,8 @@ Vpp, Rms, Avg, Max and Min are computed from the averaged curve, frequency and d
 
 **A fast signal on a slow timebase** stays a solid band, as without averaging. The scope also averages the bounds of every
 column and draws a band where they are noticeably farther apart than noise would have pushed them. Rms and Avg are then computed from
-the last capture. A weak fast signal barely above the noise may disappear together with the noise.
+the last capture. With about three samples per period (2 MHz at 200 µs/div) the band may come out narrower than the signal; then Vpp, Max
+and Min come from the last capture too and are more accurate than the picture. In HD all of them come from the [short fast check](capture.md#a-fast-signal-on-a-slow-timebase). A weak fast signal barely above the noise may disappear together with the noise.
 
 - **Only for a repeating signal.** Everything not tied to the trigger disappears: a rare pulse, UART data,
   interference of another frequency. Look for those in Persistence or Peak.

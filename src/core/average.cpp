@@ -166,7 +166,10 @@ void Average::show(View& v, Curve curve) {
     }
 }
 
-void Average::measure(Measurement& m, const View& v) const {
+void Average::measure(Measurement& m, const View& v, bool fast) const {
+    // Полос быстрая волна может и не дать: при трёх выборках на период границы столбцов прыгают из-за биений, и это похоже на шум.
+    // Кривая там сплющена, и верны только числа захвата.
+    if (fast && bands_ <= kWaveW / 10) return;
     uint32_t lo = kNone, hi = 0, sum = 0, n = 0;
     uint64_t sq = 0;
     for (const Column c : v.col) if (c.lo <= c.hi) {
@@ -185,6 +188,7 @@ void Average::measure(Measurement& m, const View& v) const {
     m.maxQ4 = uint16_t(hi);
     if (bands_ > kWaveW / 10) return;                     // точек на быстрый сигнал мало: среднее и Rms по всем выборкам захвата
     m.meanQ8 = sum / n;
+    m.meanQ16 = uint32_t((uint64_t(sum) << 8) / n);
     m.meanSqQ8 = sq / n / 256;
 }
 

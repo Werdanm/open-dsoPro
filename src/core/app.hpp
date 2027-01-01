@@ -266,6 +266,7 @@ private:
     bool wholeOk_ = false;                  // whole_ относится к тому же захвату, что и meas_
     bool wholeShown() const { return set_.whole && wholeOk_ && meas_.valid; }
     const Measurement& levels() const { return wholeShown() ? whole_ : meas_; }
+    int64_t rmsUv(const Measurement& m) const;
     Record last_;
     Settings set_;
     Menu menu_;

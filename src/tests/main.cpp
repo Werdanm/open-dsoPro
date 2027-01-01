@@ -6557,6 +6557,95 @@ static void peakDutyIsMarked() {
         if (shown && !c.hz) CHECK(!std::strcmp(shown, "--"));
     }
 }
+static const char* measureText(const App& app, const char* name) {
+    const Scene& s = app.scene();
+    for (int i = 0; i + 1 < s.texts; ++i) if (!std::strcmp(s.text[i].text, name)) return s.text[i + 1].text;
+    return "";
+}
+// Числа на экране, а не внутренние: формула Rms живёт в layoutText, и ошибку в ней измерения сами не покажут.
+static double shownVolts(App& app, const char* name) {
+    const char* t = measureText(app, name);
+    if (*t == '~') ++t;
+    char* e;
+    const double v = std::strtod(t, &e);
+    return *e == 'm' ? v / 1000 : *e == 'u' ? v / 1e6 : v;
+}
+static App& measuring(int range, int tb, bool average, Acquire acq = Acquire::Auto) {
+    App& app = withoutPopup(freshApp(nullptr, true, 8, 8));
+    const_cast<Settings&>(app.settings()).measures = MDuty | MVpp | MRms | MAvg | MMax | MMin;
+    while (app.range() < range) app.press(KeyUp);
+    if (average) setItem(app, MenuPage::Display, MenuItem::Trace, 4);      // 16 кадров
+    if (acq != Acquire::Auto) setAcquire(app, acq);
+    toTimebase(app, tb);
+    return app;
+}
+static void voltsOnScreen() {
+    // Меандр с заполнением 20% и 70%, положение нуля вверху и внизу. Целое число периодов на экране, иначе Rms зависел бы от места.
+    static double duty;
+    for (double d : {0.2, 0.7}) for (int shift : {0, 20, -20}) {
+        App& app = measuring(3, 9, false);
+        duty = d;
+        sim::setSignal([](double t) { return std::fmod(t * 5000, 1.0) < duty ? 1.5 : -0.5; });
+        app.press(KeyOk);
+        for (int i = 0; i < std::abs(shift); ++i) app.press(shift > 0 ? KeyUp : KeyDown);
+        app.press(KeyOk); app.press(KeyOk);
+        levelTo(app, 500'000);
+        runFor(app, 1200);
+        const double avg = 2 * d - 0.5, rms = std::sqrt(d * 2.25 + (1 - d) * 0.25);
+        const bool ok = std::fabs(shownVolts(app, "Rms") / rms - 1) < 0.02 && std::fabs(shownVolts(app, "Avg") - avg) < 0.03
+            && std::fabs(shownVolts(app, "Max") - 1.5) < 0.12 && std::fabs(shownVolts(app, "Min") + 0.5) < 0.12
+            && std::fabs(shownVolts(app, "Vpp") - 2) < 0.2 && std::fabs(std::atof(measureText(app, "Duty")) - d * 100) < 1;
+        if (!ok) std::printf("  duty %.1f shift %d: Rms %s of %.3f, Avg %s of %.3f, Max %s, Min %s, Duty %s\n", d, shift, measureText(app, "Rms"), rms,
+                             measureText(app, "Avg"), avg, measureText(app, "Max"), measureText(app, "Min"), measureText(app, "Duty"));
+        CHECK(ok);
+    }
+}
+static void weakRmsIsSteady() {
+    // Среднее, отброшенное до 1/256 кода, добавляло в Rms до целого кода в квадрате: один шум показывал то 29, то 47 мВ.
+    static double amp;
+    for (double a : {0.0, 0.05, 0.1, 0.4}) {
+        App& app = measuring(3, 9, false);
+        amp = a;
+        sim::setSignal([](double t) { return amp * std::sin(6.283185307 * 5003 * t); });
+        runFor(app, 500);
+        const double code = kUvPerCode[2] / 1e6, want = std::sqrt(a * a / 2 + (0.49 + 1 / 12.0) * code * code);
+        for (int i = 0; i < 8; ++i) {
+            runFor(app, 300);
+            const double rms = shownVolts(app, "Rms");
+            if (std::fabs(rms / want - 1) >= 0.04) std::printf("  amplitude %.2f: Rms %.4f of %.4f\n", a, rms, want);
+            CHECK(std::fabs(rms / want - 1) < 0.04);
+        }
+    }
+}
+static void averageKeepsRms() {
+    // Усреднение не должно занижать Rms быстрого сигнала ни в HD, где от него осталась линия, ни при трёх выборках на период.
+    static double hz;
+    struct Case { double hz; int tb; Acquire acq; };
+    for (const Case& c : {Case{1000.3, 9, Acquire::Auto}, Case{2.0003e6, 9, Acquire::Auto}, Case{1.8e6, 9, Acquire::Normal}, Case{100.03e3, 13, Acquire::Auto},
+                          Case{300.07e3, 14, Acquire::Normal}, Case{20.003e3, 13, Acquire::Hd}, Case{300.07e3, 12, Acquire::Hd}, Case{300.07e3, 13, Acquire::Hd},
+                          Case{2.0003e6, 13, Acquire::Hd}, Case{2.0003e6, 14, Acquire::Hd}}) {
+        App& app = measuring(3, c.tb, true, c.acq);
+        hz = c.hz;
+        sim::setSignal([](double t) { return 1.5 * std::sin(6.283185307 * hz * t); });
+        runFor(app, 1500);
+        for (int i = 0; i < 6; ++i) {
+            runFor(app, 300);
+            const double rms = shownVolts(app, "Rms"), vpp = shownVolts(app, "Vpp");
+            const bool ok = app.averaged() > 1 && std::fabs(rms / 1.0607 - 1) < 0.03 && vpp > 2.5 && vpp < 3.3;
+            if (!ok) std::printf("  %.0f Hz, tb %d, acquire %d: %d frames, Rms %.3f, Vpp %.2f\n", hz, c.tb, int(c.acq), app.averaged(), rms, vpp);
+            CHECK(ok);
+        }
+    }
+    // А один шум частоты не имеет, хотя фронты в нём находятся: числа по-прежнему от кривой, ради этого и усредняют.
+    for (int tb : {9, 11}) {
+        App& app = measuring(3, tb, true);
+        sim::noiseCodes = 2;
+        sim::setSignal([](double) { return 0.0; });
+        runFor(app, 2500);
+        if (shownVolts(app, "Rms") >= 0.035) std::printf("  noise, tb %d: %d frames, Rms %.3f\n", tb, app.averaged(), shownVolts(app, "Rms"));
+        CHECK(app.averaged() == 16 && shownVolts(app, "Rms") < 0.035);           // в самом шуме 0,077 В
+    }
+}
 static void idleModeIsExplained() {
     // HD и Peak на быстрой развёртке ничего не меняют: прибор обязан сказать, откуда они работают.
     App& app = freshApp("sine", true, 8, 8);
@@ -6921,7 +7010,7 @@ int main(int argc, char** argv) {
         {"curveStyles", curveStyles}, {"dotsFillThePhosphor", dotsFillThePhosphor}, {"curveIsOnlyDrawing", curveIsOnlyDrawing}, {"curveKeepsThePhosphor", curveKeepsThePhosphor},
         {"strongFilterFollowsTheNoise", strongFilterFollowsTheNoise}, {"lowTipEndsThePulse", lowTipEndsThePulse}, {"holdoffFindsTheStart", holdoffFindsTheStart},
         {"autosetFindsSlowSignals", autosetFindsSlowSignals}, {"fastSignalIsNotFaked", fastSignalIsNotFaked}, {"rollSurvivesTheShift", rollSurvivesTheShift},
-        {"idleModeIsExplained", idleModeIsExplained}, {"normalTapeKeepsSamples", normalTapeKeepsSamples}, {"aliasCheckIsSeparate", aliasCheckIsSeparate}, {"areaMeasuresTheRecord", areaMeasuresTheRecord}, {"areaAdmitsTheLostRecord", areaAdmitsTheLostRecord}, {"areaIsHonestInHd", areaIsHonestInHd}, {"longMenuScrolls", longMenuScrolls}, {"eyeWaitsForTheEvent", eyeWaitsForTheEvent}, {"infoLeavesOnlyWarnings", infoLeavesOnlyWarnings},
+        {"voltsOnScreen", voltsOnScreen}, {"weakRmsIsSteady", weakRmsIsSteady}, {"averageKeepsRms", averageKeepsRms}, {"idleModeIsExplained", idleModeIsExplained}, {"normalTapeKeepsSamples", normalTapeKeepsSamples}, {"aliasCheckIsSeparate", aliasCheckIsSeparate}, {"areaMeasuresTheRecord", areaMeasuresTheRecord}, {"areaAdmitsTheLostRecord", areaAdmitsTheLostRecord}, {"areaIsHonestInHd", areaIsHonestInHd}, {"longMenuScrolls", longMenuScrolls}, {"eyeWaitsForTheEvent", eyeWaitsForTheEvent}, {"infoLeavesOnlyWarnings", infoLeavesOnlyWarnings},
         {"narrowPulsesKeepTheirRate", narrowPulsesKeepTheirRate}, {"tapeForgetsTheOldSignal", tapeForgetsTheOldSignal}, {"fewPointsKeepTheRate", fewPointsKeepTheRate}, {"averageLeavesPeak", averageLeavesPeak}, {"idlePeakWarns", idlePeakWarns}, {"quickMeanTakesWholePeriods", quickMeanTakesWholePeriods}, {"hdAliasKeepsRms", hdAliasKeepsRms}, {"peakDutyIsMarked", peakDutyIsMarked},
         {"tapeKeepsTheEnvelope", tapeKeepsTheEnvelope}, {"autoShowsWhatItCannotTrigger", autoShowsWhatItCannotTrigger}, {"strongFilterLetsGo", strongFilterLetsGo},
         {"levelStaysAtTheEdge", levelStaysAtTheEdge}, {"holdoffKeepsTheOnlyEvent", holdoffKeepsTheOnlyEvent}, {"holdoffSurvivesBusySignal", holdoffSurvivesBusySignal},

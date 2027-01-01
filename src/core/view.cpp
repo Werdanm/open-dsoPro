@@ -156,6 +156,7 @@ Measurement measure(const Record& r, int64_t from, int64_t to, Acquisition* feed
     m.min = uint8_t(lo / 16);
     m.max = uint8_t((hi + 15) / 16);
     m.meanQ8 = uint32_t(uint64_t(sum) * 16 / n);
+    m.meanQ16 = uint32_t(uint64_t(sum) * 4096 / n);
     m.meanSqQ8 = sq / n;
     if (!frequency || hi - lo < 8 * 16 || r.lost) return m;
 

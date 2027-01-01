@@ -606,6 +606,54 @@ def peak(b):
     b.screen('peak')
 
 
+def rms(b):
+    """Rms на экране сходится с размахом и с расчётом по точкам той же записи: постоянное напряжение, синус в DC и AC, слабый синус."""
+    # Вольты не сверяем: ЦАП генератора сам неточный. Сверяем отношения внутри одного захвата, тогда не мешает и плохой контакт щупа.
+    def read(what):
+        b.scope.wait(700)
+        i = b.info()
+        if 'rms_uv' not in i:
+            raise Error('прошивка не сообщает Rms, нужна новее')
+        full, mean, swing = i['rms_uv'] / 1e6, i['avg_uv'] / 1e6, (i['max_uv'] - i['min_uv']) / 1e6
+        b.notes.append(f'{what}: Rms {full:.3f}, Avg {mean:.3f}, Vpp {swing:.2f} В')
+        return full, mean, swing
+
+    def sine(what):
+        full, mean, swing = read(what)
+        part = math.sqrt(max(full * full - mean * mean, 0)) * 2 * math.sqrt(2) / max(swing, 0.01)
+        b.check(0.92 < part < 1.06, f'размах по Rms {part * 100:.0f}% от Vpp')
+
+    def by_points(what, times):
+        worst = 0
+        for _ in range(times):
+            b.keys('run')                                            # STOP
+            i = b.wait_for(lambda i: not i['running'] and i['memory'], 2000, 'остановка')
+            b.scope.wait(300)
+            i = b.info()
+            at, half = i['rec_trig_q16'] >> 16, 5 * 500 * 120 // i['rec_period']      # полэкрана: 5 клеток по 500 мкс, 120 тактов в мкс
+            v = b.points()[max(at - half, 0):at + half]
+            right = math.sqrt(sum((q / 16 - i['rec_ground']) ** 2 for q in v) / len(v)) * i['rec_uv_code']
+            worst = max(worst, abs(i['rms_uv'] / right - 1))
+            b.keys('run')
+            b.scope.wait(400)
+        b.check(worst < 0.02, f'{what}: Rms {i["rms_uv"] / 1e3:.1f} мВ, от расчёта по точкам не дальше {worst * 100:.1f}%')
+
+    b.scope.timebase(500 * US)                                       # пять периодов синуса
+    b.signal('dc 500')
+    full, mean, _ = read('постоянное')
+    b.check(mean > 1 and abs(full / mean - 1) < 0.02, f'Rms / Avg {full / max(mean, 0.01):.3f} вместо 1')
+    b.signal('sine 1000 900 0')
+    b.level()
+    sine('синус DC')
+    b.keys('acdc')
+    b.wait_for(lambda i: abs(i.get('avg_uv', 0)) < 100_000, 20_000, 'заряд входного конденсатора')   # несколько секунд
+    sine('синус AC')
+    by_points('синус AC', 2)
+    b.signal('sine 1000 30 0')
+    b.scope.wait(700)
+    by_points('слабый', 5)
+
+
 def autoset(b):
     """AUTO находит сигнал: верная частота, от двух до пяти периодов на экране, сигнал не мельче полутора клеток."""
     # У пологого синуса на двух периодах одно показание гуляет на 0,2% (одно отклонение): это шум, а не ошибка.
@@ -949,7 +997,7 @@ def memory(b):
 # На приборе только то, чего нет в симуляторе: скорость процессора, остановка DMA, шум, вход. Рисование и расчёты там те же самые.
 # Остальное на приборе запускается по имени.
 DEVICE = [link, trigger, edges, holdoff, busy, pretrigger, kept, deadtime, tape, peak, autoset, slope, held, memory]
-CHECKS = [*DEVICE, phosphor, average, reference]
+CHECKS = [*DEVICE, phosphor, average, reference, rms]
 
 
 def run(b, check):

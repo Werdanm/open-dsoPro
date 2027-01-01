@@ -43,6 +43,7 @@ struct Measurement {
     uint8_t min = 0, max = 0;               // коды АЦП
     uint16_t minQ4 = 0, maxQ4 = 0;          // они же × 16: в HD точнее
     uint32_t meanQ8 = 0;
+    uint32_t meanQ16 = 0;                   // оно же точнее, для Rms: там ошибка среднего умножается на два кода нуля, около 256
     uint64_t meanSqQ8 = 0;                  // среднее квадратов кодов
     bool periodic = false;
     bool noDuty = false;                    // выборок на период хватает на частоту, но не на заполнение

@@ -180,6 +180,7 @@ By default only what the simulator can't show runs on the scope: processor speed
 | `deadtime` | a second event soon after the first and pulses every 10, 40 and 270 ms: how many are caught | yes |
 | `tape` | a roll at 100 ms/div runs without breaks | yes |
 | `peak` | a 1 µs pulse is visible at 10 ms/div | yes |
+| `rms` | Rms agrees with Avg on a constant voltage and with Vpp on a sine, in DC and AC; on a weak sine it equals the value computed from the points of the same recording. Needs firmware that reports `rms_uv` | only by name |
 | `autoset` | AUTO finds the signal: sine, square waves, narrow pulses | 1 kHz sine and 300 kHz pulses |
 | `slope` | on a gentle sine the rising trigger doesn't fire on the falling side | 10 recordings |
 | `held` | arrows with MENU, TRIG and 1X/10X held, TRIG together with RUN: what should change does, and the recording shows it | yes |
