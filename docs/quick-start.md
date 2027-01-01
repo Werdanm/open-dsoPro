@@ -23,7 +23,7 @@ everything is done in a browser. Details and other ways: [Flashing the scope](fl
 - A piece of **micro-USB** cable, with data lines too: a plug on the scope side and four wires inside. The shorter the better.
 - A soldering iron and a **multimeter** with a continuity test: to check the wires before soldering and look for shorts after.
 - A computer with **Chrome or Edge**: not every browser can flash boards over USB.
-- 2.4 GHz Wi-Fi. The board doesn't see 5 GHz networks.
+- 2.4 GHz Wi-Fi, the board doesn't see 5 GHz networks. Without Wi-Fi you can work over USB.
 
 ## 1. Clean the oscilloscope
 
@@ -97,26 +97,36 @@ the page will tell you if the fourth is needed.
 
 ## 3. Flash the ESP32-C3
 
-Don't plug the cable into the oscilloscope yet.
+Don't plug the cable into the oscilloscope yet. There is nothing to download: the site writes the board firmware, the control page and the oscilloscope firmware itself.
 
-### Download the firmware
+### Write the firmware
 
-Open the [latest release](https://github.com/Werdanm/open-dsoPro/releases/latest) and download **`esp32c3-full.bin`** from the **Assets** list. You don't need to sign in to GitHub.
-Nothing else is required: the oscilloscope firmware is already inside this file.
+1. **Hold down the `BOOT` button on the ESP32-C3 and, without releasing it, plug the USB cable** into the board and the computer. Release it after two seconds. BOOT turns on flashing mode, a new board may need it.
+2. In Chrome or Edge open **[werdanm.github.io/open-dsoPro](https://werdanm.github.io/open-dsoPro/)** and press **“Choose the board and flash it”**.
+3. In the browser window choose the port of the board, usually `USB JTAG/serial debug unit`, and agree to erase the board.
+4. Wait while the page writes and checks the firmware, usually less than a minute. If it asks, unplug USB and plug it in again, **this time without pressing BOOT**. At the end it says “Done: the board works”.
 
-### Write it to the board
+### Connect the board to Wi-Fi
 
-⚠ **Connect a new board to USB for the first time only with the BOOT button held down, otherwise you won't be able to flash it.** BOOT puts the board into flashing mode.
+1. On the same page press **“Set up Wi-Fi”**. Keep the cable plugged in, there is no need to choose the port again.
+2. Choose your 2.4 GHz network, enter the password and press “Connect the board”. Write down the address the page shows.
+3. Open **`http://dsopro.local`** or the address you wrote down. The oscilloscope page appears, now served by the board itself.
 
-1. **Hold down the `BOOT` button on the ESP32-C3 and, without releasing it, plug the USB cable** into the board and the computer. Release the button after a second or two.
-   If the board was already connected, unplug the cable and do it again this way.
-2. Open [esptool.spacehuhn.com](https://esptool.spacehuhn.com/), press **Connect** and choose the port of the board, usually `USB JTAG/serial debug unit`.
-   If it isn't in the list or flashing doesn't start, repeat step 1.
-3. Leave one line with a file: address **`0`**, file `esp32c3-full.bin`. If there are more lines, remove them with the red cross.
+You can skip Wi-Fi and [work over USB](esp32.md#over-usb): press “Use over USB” on the flashing page. Then the board has to stay connected to the computer.
+
+<details><summary>Fallback: flash with a file and set up Wi-Fi from a phone</summary>
+
+If the site doesn't open or can't cope with the board.
+
+1. Open the [latest release](https://github.com/Werdanm/open-dsoPro/releases/latest) and download **`esp32c3-full.bin`** from the **Assets** list. You don't need to sign in to GitHub.
+2. Connect the board to USB with the `BOOT` button held down, release it after two seconds.
+3. Open [esptool.spacehuhn.com](https://esptool.spacehuhn.com/), press **Connect** and choose the port of the board, usually `USB JTAG/serial debug unit`.
+   If it isn't in the list or flashing doesn't start, repeat step 2.
+4. Leave one line with a file: address **`0`**, file `esp32c3-full.bin`. If there are more lines, remove them with the red cross.
 
    ![Address 0, file esp32c3-full.bin, the Program button](flash-esp32.png)
 
-4. Press **Program** and confirm. Writing takes a few seconds and should end like this:
+5. Press **Program** and confirm. Writing takes a few seconds and should end like this:
 
    ```
    Flashing esp32c3-full.bin... 100%
@@ -127,11 +137,9 @@ Nothing else is required: the oscilloscope firmware is already inside this file.
    ```
 
    The numbers may differ, `at 0x0` and `Done!` are what matters.
-5. **Restart the board:** unplug USB and plug it in again, **this time without pressing BOOT**. It won't start the new firmware by itself, that is what the last line says.
+6. **Restart the board:** unplug USB and plug it in again, **this time without pressing BOOT**. It won't start the new firmware by itself, that is what the last line says.
 
-### Connect the board to Wi-Fi
-
-If you already have the page file `scope.html` on the computer, this can be done [over USB, without a phone](esp32.md#setting-up-wi-fi).
+Then connect the board to Wi-Fi:
 
 1. From a phone, connect to the **`open-dsoPro`** network, password **`dsopro123`**.
 2. The setup page opens by itself. If it doesn't, open `http://192.168.4.1/wifi`.
@@ -140,11 +148,13 @@ If you already have the page file `scope.html` on the computer, this can be done
 
 The RU and EN buttons at the top of the setup page switch its language.
 
+</details>
+
 ## 4. Flash the oscilloscope
 
 1. Unplug the ESP32 from USB. **Disconnect the oscilloscope probe from any circuits.** The battery must be charged.
 2. Plug the cable into the oscilloscope all the way, connect the ESP32 to USB, switch the oscilloscope on.
-3. Open the oscilloscope page, the **“Stock”** section, “Install over stock”.
+3. Open the oscilloscope page (`http://dsopro.local`, or without Wi-Fi the one opened by “Use over USB”), the **“Stock”** section, “Install over stock”.
 
 Then follow the steps on the page:
 
@@ -167,15 +177,19 @@ The cable stays in place, the NRST wire is not needed.
    Don't unplug the board meanwhile. The Wi-Fi settings are kept, the oscilloscope is not touched yet.
 3. Press “Update” in the same section: the oscilloscope firmware was inside the same file. The files, settings and calibration of the oscilloscope are kept.
 
-If the page has no “Firmware of the ESP32 itself” block, the board has version 0.4 or older. Then, once, unplug the cable from the oscilloscope and repeat step 3 of this guide
-with the new `esp32c3-full.bin`. This erases the Wi-Fi settings of the board. Then plug the cable back in and press “Update”.
+Without downloading: connect the board to the computer over USB, open the [flashing page](https://werdanm.github.io/open-dsoPro/), press “Choose the board and flash it” and then “Update and keep the settings”. Don't press BOOT. Then do item 3.
+
+If the page has no “Firmware of the ESP32 itself” block, the board has version 0.4 or older. Then, once, unplug the cable from the oscilloscope and repeat step 3
+of this guide. This erases the Wi-Fi settings of the board. Then plug the cable back in and press “Update”.
 
 ## If it doesn't work
 
 | What you see | What to do |
 |---|---|
 | The board has no port or flashing doesn't start | unplug the cable, hold BOOT, plug the cable in and only then release it; try another cable; close other programs that hold the port |
-| No `open-dsoPro` network after flashing | unplug USB and plug it in again; check that the address was `0`; bring the phone right up to the board; download fresh firmware: with old versions the signal of some boards was not visible. [More](esp32.md#if-it-doesnt-work) |
+| The page says the browser cannot work with USB | open it on a computer in Chrome or Edge: a phone, Firefox and Safari won't do |
+| Writing the firmware to the ESP32 was interrupted | this can't damage the board: connect it with the BOOT button held down and flash it again |
+| No `open-dsoPro` network after flashing with a file | unplug USB and plug it in again; check that the address was `0`; bring the phone right up to the board; download fresh firmware: with old versions the signal of some boards was not visible. [More](esp32.md#if-it-doesnt-work) |
 | `dsopro.local` doesn't open | open the address you wrote down in step 3 or find it in the router; the computer must be in the same network |
 | “The ESP32 answers but the scope does not” | switch the oscilloscope on, check that the micro-USB plug is all the way in and that the green and white wires are not swapped, then the GND contact |
 | The page asks to check NRST | connect or check the NRST wire, GPIO5 |

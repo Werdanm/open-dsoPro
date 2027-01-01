@@ -18,7 +18,10 @@ npm run build --prefix web            the page, it goes there too
 pio run -d esp32 -e c3 -t upload      the ESP32 is connected over USB with a cable that has data lines
 ```
 
-Without building: download the files from the [latest release](https://github.com/Werdanm/open-dsoPro/releases/latest), no GitHub sign-in needed. Builds between releases are started by hand,
+Without building, the easiest way is the [flashing page](https://werdanm.github.io/open-dsoPro/): it writes the board over USB from Chrome or Edge and sets up Wi-Fi right away. If the board already has our firmware, it offers to update it and keep the settings.
+Verified on an ESP32-C3 on 01.01.2027 from a local address: erasing and writing in 9 s. A new board that needs the BOOT button has not been verified. From this site the scope can be controlled only over USB: the browser doesn't let it reach the board over Wi-Fi.
+
+With files: download them from the [latest release](https://github.com/Werdanm/open-dsoPro/releases/latest), no GitHub sign-in needed. Builds between releases are started by hand,
 their files are on the Actions tab, under Artifacts: these need a sign-in and are kept for 30 days.
 
 - `esp32c3-full.bin`: everything for the ESP32-C3 in one file, the page and the scope firmware are already inside. To write it: `esptool --chip esp32c3 write-flash 0 esp32c3-full.bin`.

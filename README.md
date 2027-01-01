@@ -150,8 +150,8 @@ We recommend installing open-dsoPro **only if the copy has been taken and checke
 
 You need an ESP32-C3 board with a USB cable, a piece of micro-USB cable for the scope and a computer with Chrome or Edge.
 
-1. Flash the ESP32-C3 from a web site, right in the browser. ⚠ Connect a new board to USB for the first time **with the BOOT button held down**.
-2. Connect it to your Wi-Fi from a phone.
+1. Flash the ESP32-C3 on the [flashing page](https://werdanm.github.io/open-dsoPro/), right in the browser. ⚠ Connect a new board to USB for the first time **with the BOOT button held down**.
+2. Connect it to your Wi-Fi there, or stay on USB.
 3. Connect it to the micro-USB connector of the oscilloscope.
 4. Open the page and press “Erase stock and install”.
 
