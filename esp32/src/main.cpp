@@ -8,9 +8,12 @@
 #include <atomic>
 #include <esp_http_server.h>
 #include <esp_partition.h>
+#include <ping/ping_sock.h>
 
+#include "net.hpp"
 #include "server.hpp"
 #include "store.hpp"
+#include "usb.hpp"
 #include "ws.hpp"
 
 extern const uint8_t pageStart[] asm("_binary__pio_scope_html_gz_start"), pageEnd[] asm("_binary__pio_scope_html_gz_end");
@@ -50,7 +53,10 @@ const char* why() {                                          // эти стро�
 
 // У части дешёвых плат антенна плохо согласована: на полной мощности (19,5 дБм) их сети не видно даже рядом.
 // Библиотека принимает мощность только при включённом радио, поэтому вызывать после WiFi.mode и softAP.
-void quieter() { WiFi.setTxPower(WIFI_POWER_8_5dBm); }
+// Другую мощность можно выбрать на странице, но с неё плату может стать не слышно. Поэтому сначала она на пробу, см. net.hpp.
+int power = net::kUsual, kept = net::kUsual;                 // какая сейчас и какая записана, в четвертях дБм
+uint32_t trial = 0;                                          // с какого времени идёт проба
+bool quieter() { return WiFi.setTxPower(wifi_power_t(power)); }
 
 void ownNet(bool on) {
     if (on == own) return;
@@ -114,48 +120,108 @@ esp_err_t getPage(httpd_req_t* r) {
     httpd_resp_set_hdr(r, "Cache-Control", "no-cache");
     return httpd_resp_send(r, reinterpret_cast<const char*>(pageStart), pageEnd - pageStart);
 }
+// Проверка связи с роутером. Считает задача ping, начинают её под Lock.
+struct Check { std::atomic<bool> running = false; std::atomic<uint32_t> sent = 0, got = 0, sum = 0, worst = 0; } check;
+bool startCheck() {
+    if (check.running) return true;
+    esp_ping_config_t c = ESP_PING_DEFAULT_CONFIG();
+    c.count = 20;
+    c.interval_ms = 100;
+    c.timeout_ms = 500;
+    WiFi.gatewayIP().to_ip_addr_t(&c.target_addr);
+    esp_ping_callbacks_t on{};
+    on.on_ping_success = [](esp_ping_handle_t h, void*) {
+        uint32_t ms = 0;
+        esp_ping_get_profile(h, ESP_PING_PROF_TIMEGAP, &ms, sizeof ms);
+        ++check.sent;
+        ++check.got;
+        check.sum += ms;
+        if (ms > check.worst) check.worst = ms;
+    };
+    on.on_ping_timeout = [](esp_ping_handle_t, void*) { ++check.sent; };
+    on.on_ping_end = [](esp_ping_handle_t h, void*) { check.running = false; esp_ping_delete_session(h); };
+    esp_ping_handle_t h = nullptr;
+    if (esp_ping_new_session(&c, &on, &h) != ESP_OK) return false;
+    check.sent = check.got = check.sum = check.worst = 0;
+    check.running = true;
+    if (esp_ping_start(h) == ESP_OK) return true;
+    check.running = false;
+    esp_ping_delete_session(h);
+    return false;
+}
+
+bool scanning = false, scanFailed = false;                   // поиск по просьбе с USB: идёт сам, обмен с прибором не ждёт
+std::string nets = "[]";
+std::string found(int n) {
+    std::string s = "[";
+    for (int i = 0; i < n && s.size() < 4000; ++i) if (WiFi.SSID(i).length()) s += (s.size() > 1 ? "," : "") + ws::quoted(WiFi.SSID(i).c_str());
+    WiFi.scanDelete();
+    return s + "]";
+}
+void letScan() { if (WiFi.status() != WL_CONNECTED) { WiFi.disconnect(); delay(100); tried = millis(); } }   // во время подключения поиск не работает
+
+/** Всё о сети. Вызывать под Lock. */
+std::string netState() {
+    if (scanning) if (const int n = WiFi.scanComplete(); n != WIFI_SCAN_RUNNING) {
+        scanning = false;
+        scanFailed = n < 0;
+        nets = found(n);
+    }
+    const bool online = WiFi.status() == WL_CONNECTED;
+    const auto number = [](const char* name, long v) { return ",\"" + std::string(name) + "\":" + std::to_string(v); };
+    const uint32_t got = check.got;
+    return "{\"ssid\":" + ws::quoted(ssid().c_str()) + ",\"connected\":" + (online ? "true" : "false") +
+           ",\"ip\":" + ws::quoted(online ? WiFi.localIP().toString().c_str() : "") + ",\"why\":" + ws::quoted(online ? "" : why()) +
+           ",\"file\":" + (fromDisk ? "true" : "false") + number("rssi", online ? WiFi.RSSI() : 0) + number("power", power) + number("kept", kept) +
+           ",\"scan\":\"" + (scanning ? "running" : scanFailed ? "failed" : "done") + "\",\"nets\":" + nets +
+           ",\"ping\":{\"running\":" + (check.running ? "true" : "false") + number("sent", check.sent) + number("got", got) +
+           number("ms", got ? check.sum / got : 0) + number("worst", check.worst) + "}}";
+}
+/** Перейти в другую сеть. Вызывать под Lock. */
+void change(const net::Network& to) {
+    prefs.putString("ssid", to.name.c_str());
+    prefs.putString("password", to.password.c_str());
+    reason = 0;
+    tries = 2;
+    since = millis();
+    wasOnline = false;
+    join();
+}
 esp_err_t getWifi(httpd_req_t* r) {
     if (!ours(r)) return refuse(r);
     Lock l;
-    const bool online = WiFi.status() == WL_CONNECTED;
-    return json(r, "{\"ssid\":" + ws::quoted(ssid().c_str()) + ",\"connected\":" + (online ? "true" : "false") +
-                   ",\"ip\":" + ws::quoted(online ? WiFi.localIP().toString().c_str() : "") + ",\"why\":" + ws::quoted(online ? "" : why()) +
-                   ",\"file\":" + (fromDisk ? "true" : "false") + "}");
+    return json(r, netState());
 }
 esp_err_t postScan(httpd_req_t* r) {                         // POST: с ним браузер всегда сообщает, с какого сайта запрос
     if (!ours(r)) return refuse(r);
     if (dapBusy()) return fail(r, "409 Conflict", "The scope is being controlled, a network scan would break the link");
     Lock l;
-    if (WiFi.status() != WL_CONNECTED) { WiFi.disconnect(); delay(100); tried = millis(); }   // во время подключения поиск не работает
+    letScan();
     const int n = WiFi.scanNetworks();
     if (n < 0) return fail(r, "503 Service Unavailable", "The network scan failed");
-    std::string s = "[";
-    for (int i = 0; i < n; ++i) if (WiFi.SSID(i).length()) s += (s.size() > 1 ? "," : "") + ws::quoted(WiFi.SSID(i).c_str());
-    WiFi.scanDelete();
-    return json(r, s + "]");
+    return json(r, found(n));
 }
 esp_err_t postWifi(httpd_req_t* r) {
     if (!ours(r)) return refuse(r);
     char d[128];
     size_t n = 0;
     if (!body(r, d, sizeof d, n)) return ESP_FAIL;
-    const std::string_view all(d, n);
-    const size_t line = all.find('\n');
-    const std::string name(ws::trim(all.substr(0, line)));
-    if (line == std::string_view::npos || name.empty() || name.size() > 32) return fail(r, "400 Bad Request", "The network name is missing or too long");
-    const std::string password(all.substr(line + 1));
-    if (password.size() > 63 || (!password.empty() && password.size() < 8)) return fail(r, "400 Bad Request", "A Wi-Fi password has 8 to 63 characters");
+    net::Network to;
+    if (const char* const why = net::parse({d, n}, to)) return fail(r, "400 Bad Request", why);
     httpd_resp_sendstr(r, "ok");
     delay(300);                                               // ответу надо уйти до смены сети
     Lock l;
-    prefs.putString("ssid", name.c_str());
-    prefs.putString("password", password.c_str());
-    reason = 0;
-    tries = 2;
-    since = millis();
-    wasOnline = false;
-    join();
+    change(to);
     return ESP_OK;
+}
+esp_err_t postNet(httpd_req_t* r) {
+    if (!ours(r)) return refuse(r);
+    char d[32];
+    size_t n = 0;
+    if (!body(r, d, sizeof d, n)) return ESP_FAIL;
+    bool ok = true;
+    const std::string s = netCommand({d, n}, false, ok);
+    return ok ? json(r, s) : fail(r, "400 Bad Request", s.c_str());
 }
 esp_err_t postFile(httpd_req_t* r) {
     if (!ours(r)) return refuse(r);
@@ -167,17 +233,24 @@ esp_err_t postFile(httpd_req_t* r) {
     prefs.putBool("file", fromDisk);
     return httpd_resp_sendstr(r, "ok");
 }
-// ---- прошивка осциллографа: страница забирает её отсюда и кладёт сюда другую. Обработчики сервер вызывает по одному.
-const esp_partition_t* shelf = nullptr;
-size_t shelved = 0;                                          // сколько байт загружено со страницы, 0: отдаём вшитую
-uint32_t builtIn = 0;
+// ---- прошивка осциллографа: страница забирает её отсюда и кладёт сюда другую, по Wi-Fi или по USB
+struct ScopeFlash {
+    const esp_partition_t* part = nullptr;
+    bool erase(size_t at, size_t n) { return esp_partition_erase_range(part, at, n) == ESP_OK; }
+    bool write(size_t at, const void* d, size_t n) { return esp_partition_write(part, at, d, n) == ESP_OK; }
+    bool read(size_t at, void* d, size_t n) const { return part && esp_partition_read(part, at, d, n) == ESP_OK; }
+} scopeFlash;
+store::Shelf shelf(scopeFlash);
+SemaphoreHandle_t shelfLock;                                 // обработчики страниц сервер вызывает по одному, но есть ещё USB
+struct ShelfLock { ShelfLock() { xSemaphoreTake(shelfLock, portMAX_DELAY); } ~ShelfLock() { xSemaphoreGive(shelfLock); } };
 uint8_t piece[store::kSector];
+constexpr char kWrongSize[] = "Not a scope firmware: wrong size", kNoRoom[] = "No room for the firmware",
+               kNotTaken[] = "The ESP32 flash did not accept the firmware, or another upload has started";
 
 void findShelf() {
-    builtIn = store::crc32(scopeStart, scopeEnd - scopeStart);
-    shelf = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "scope");
-    store::Mark m;
-    if (shelf && esp_partition_read(shelf, 0, &m, sizeof m) == ESP_OK) shelved = store::usable(m, builtIn);
+    shelfLock = xSemaphoreCreateMutex();
+    scopeFlash.part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_ANY, "scope");
+    shelf.start(store::crc32(scopeStart, scopeEnd - scopeStart));
 }
 /** Страница, открытая файлом с диска, для браузера чужая: без этого заголовка он не покажет ей даже отказ. */
 bool admit(httpd_req_t* r) {
@@ -189,39 +262,39 @@ esp_err_t getScope(httpd_req_t* r) {
     if (!admit(r)) return refuse(r);
     httpd_resp_set_type(r, "application/octet-stream");
     httpd_resp_set_hdr(r, "Cache-Control", "no-store");
-    if (!shelved) {
+    size_t size;
+    { ShelfLock l; size = shelf.size(); }
+    if (!size) {
         httpd_resp_set_hdr(r, "Content-Encoding", "gzip");
         return httpd_resp_send(r, reinterpret_cast<const char*>(scopeStart), scopeEnd - scopeStart);
     }
-    for (size_t at = 0; at < shelved; at += sizeof piece) {
-        const size_t n = std::min(sizeof piece, shelved - at);
-        if (esp_partition_read(shelf, store::kSector + at, piece, n) != ESP_OK ||
-            httpd_resp_send_chunk(r, reinterpret_cast<const char*>(piece), ssize_t(n)) != ESP_OK) return ESP_FAIL;   // связь закроется, страница увидит обрыв
+    for (size_t at = 0; at < size; at += sizeof piece) {
+        const size_t n = std::min(sizeof piece, size - at);
+        bool ok;
+        { ShelfLock l; ok = shelf.size() == size && shelf.read(at, piece, n); }   // тем временем её могли заменить по USB
+        if (!ok || httpd_resp_send_chunk(r, reinterpret_cast<const char*>(piece), ssize_t(n)) != ESP_OK) return ESP_FAIL;   // связь закроется, страница увидит обрыв
     }
     return httpd_resp_send_chunk(r, nullptr, 0);
 }
 esp_err_t postScope(httpd_req_t* r) {
     if (!admit(r)) return refuse(r);
+    if (!scopeFlash.part) return fail(r, "500 Internal Server Error", kNoRoom);
     const size_t size = r->content_len;
-    if (size < store::kLeast || size > store::kMost) return fail(r, "400 Bad Request", "Not a scope firmware: wrong size");
-    if (!shelf) return fail(r, "500 Internal Server Error", "No room for the firmware");
-    shelved = 0;
-    bool ok = esp_partition_erase_range(shelf, 0, store::kSector) == ESP_OK;   // отметка пропадает первой, а новая пишется последней
-    for (size_t at = 0; ok && at < size;) {
+    uint32_t ticket;
+    { ShelfLock l; ticket = shelf.begin(size); }
+    if (!ticket) return fail(r, "400 Bad Request", kWrongSize);
+    for (size_t at = 0; at < size;) {
         const size_t n = std::min(sizeof piece, size - at);
         for (size_t have = 0; have < n;) {
             const int k = httpd_req_recv(r, reinterpret_cast<char*>(piece) + have, n - have);
             if (k <= 0) return ESP_FAIL;
             have += size_t(k);
         }
-        ok = esp_partition_erase_range(shelf, store::kSector + at, store::kSector) == ESP_OK &&
-             esp_partition_write(shelf, store::kSector + at, piece, n) == ESP_OK;
+        bool ok;
+        { ShelfLock l; ok = shelf.put(ticket, at, piece, n); }
+        if (!ok) return fail(r, "500 Internal Server Error", kNotTaken);
         at += n;
     }
-    const store::Mark m = store::mark(size, builtIn);
-    ok = ok && esp_partition_write(shelf, 0, &m, sizeof m) == ESP_OK;
-    if (!ok) return fail(r, "500 Internal Server Error", "The ESP32 flash did not accept the firmware");
-    shelved = size;
     return httpd_resp_sendstr(r, "ok");
 }
 esp_err_t lost(httpd_req_t* r, httpd_err_code_t) {            // сюда попадает и проверка интернета, которую делает телефон
@@ -232,13 +305,71 @@ esp_err_t lost(httpd_req_t* r, httpd_err_code_t) {            // сюда поп
 }  // namespace
 
 bool fileAllowed() { return fromDisk; }
+std::string netCommand(std::string_view c, bool cable, bool& ok) {
+    const auto no = [&](const char* why) { ok = false; return std::string(why); };
+    Lock l;
+    if (c == "state") return netState();
+    if (c == "ping") {
+        if (WiFi.status() != WL_CONNECTED) return no("The board is not connected to a network");
+        return startCheck() ? netState() : no("The network check did not start");
+    }
+    if (c.starts_with("power ")) {
+        const int next = net::power(c.substr(6)), was = power;
+        if (!next) return no("No such transmit power");
+        power = next;
+        if (!quieter()) { power = was; return no("The transmit power did not change"); }
+        trial = millis();
+        return netState();
+    }
+    if (c == "keep") {
+        if (power != kept) prefs.putChar("power", int8_t(kept = power));
+        return netState();
+    }
+    if (!cable) return no("Unknown command");
+    if (c == "scan") {
+        if (scanning) return netState();
+        letScan();
+        nets = "[]";
+        scanFailed = WiFi.scanNetworks(true) == WIFI_SCAN_FAILED;
+        scanning = !scanFailed;
+        return netState();
+    }
+    if (c.starts_with("wifi\n")) {
+        net::Network to;
+        if (const char* const why = net::parse(c.substr(5), to)) return no(why);
+        if (scanning) { WiFi.scanDelete(); scanning = false; }
+        change(to);
+        return netState();
+    }
+    return no("Unknown command");
+}
+ScopePiece scopePiece(size_t at, uint8_t* out, size_t room) {
+    ShelfLock l;
+    const bool packed = !shelf.size();
+    ScopePiece p{packed, packed ? size_t(scopeEnd - scopeStart) : shelf.size(), 0};
+    if (at >= p.total) return p;
+    const size_t n = std::min(room, p.total - at);
+    if (packed) memcpy(out, scopeStart + at, n);
+    else if (!shelf.read(at, out, n)) return p;
+    p.size = n;
+    return p;
+}
+const char* putScopePiece(uint32_t& ticket, size_t total, size_t at, const uint8_t* d, size_t n) {
+    if (!scopeFlash.part) return kNoRoom;
+    ShelfLock l;
+    if (!at && !(ticket = shelf.begin(total))) return kWrongSize;
+    return shelf.put(ticket, at, d, n) ? nullptr : kNotTaken;
+}
 
 void setup() {
+    Serial.setRxBufferSize(usb::kMost + usb::kAround);        // лишнее порт молча теряет, а страница шлёт и не дожидаясь ответа
+    Serial.setTxBufferSize(4096);
     Serial.begin(115200);
     Serial.setTxTimeoutMs(0);                                 // без компьютера на USB вывод просто теряется, ждать его нельзя
     lock = xSemaphoreCreateMutex();
     prefs.begin("wifi");
     fromDisk = prefs.getBool("file", false);
+    if (const int p = prefs.getChar("power", net::kUsual); net::power(std::to_string(p))) power = kept = p;
     WiFi.onEvent([](arduino_event_id_t, arduino_event_info_t e) {
         const uint8_t code = e.wifi_sta_disconnected.reason;
         if (code != WIFI_REASON_ASSOC_LEAVE && code != WIFI_REASON_STA_LEAVING) reason = code;   // это мы отключились сами
@@ -256,6 +387,7 @@ void setup() {
     httpd_config_t c = HTTPD_DEFAULT_CONFIG();
     c.stack_size = 8192;
     c.lru_purge_enable = true;
+    c.max_uri_handlers = 12;
     ESP_ERROR_CHECK(httpd_start(&h, &c));
     const auto on = [&](const char* uri, httpd_method_t m, esp_err_t (*f)(httpd_req_t*)) {
         const httpd_uri_t u{.uri = uri, .method = m, .handler = f, .user_ctx = nullptr};
@@ -267,6 +399,7 @@ void setup() {
     on("/api/wifi", HTTP_POST, postWifi);
     on("/api/scan", HTTP_POST, postScan);
     on("/api/file", HTTP_POST, postFile);
+    on("/api/net", HTTP_POST, postNet);
     on("/firmware.bin", HTTP_GET, getScope);
     on("/firmware.bin", HTTP_POST, postScope);
     httpd_register_err_handler(h, HTTPD_404_NOT_FOUND, lost);
@@ -285,6 +418,7 @@ void loop() {
             tried = now - kRetryMs;                           // пропала: искать сразу
             Serial.printf("network: %s\n", online ? WiFi.localIP().toString().c_str() : "not connected");
         }
+        if (power != kept && now - trial > net::kTrialMs) { power = kept; quieter(); }   // страница не подтвердила: возможно, она нас больше не слышит
         const bool guests = own && WiFi.softAPgetStationNum();
         if (!guests) alone = now;
         if (online && now - since > 5000) tries = 0;          // не сразу: прежняя сеть отключается с задержкой
@@ -294,11 +428,10 @@ void loop() {
             if (now - since > kGiveUpMs) ownNet(true);
             // Поиск своей сети сбивает канал и рвёт гостю связь. Но совсем не искать нельзя: телефон, запомнивший open-dsoPro, не пустил бы нас домой.
             const bool wait = guests && !tries && now - alone < kGuestMs;
-            if (!wait && now - tried >= (guests && !tries ? kGuestRetryMs : kRetryMs)) { if (tries) --tries; join(); }
+            if (!wait && WiFi.scanComplete() != WIFI_SCAN_RUNNING && now - tried >= (guests && !tries ? kGuestRetryMs : kRetryMs)) { if (tries) --tries; join(); }
         }
     }
-    if (Serial.available()) {                                 // любая клавиша в мониторе порта: рассказать, что происходит
-        while (Serial.available()) Serial.read();
+    if (keyPressed()) {                                       // любая клавиша в мониторе порта: рассказать, что происходит
         Lock l;
         Serial.printf("network \"%s\": %s %s (%d), own network %s, guests %d, TX power %.1f dBm, scope %s, free memory %lu, uptime %lu s\n", ssid().c_str(),
                       WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString().c_str() : "not connected", why(), reason, !own ? "off" : ownOk ? "on" : "failed to start",

@@ -27,7 +27,7 @@
   button, input, select { font: inherit; color: inherit; min-height: 44px; border-radius: 8px; }
   button { cursor: pointer; padding: 8px 16px; border: 1px solid var(--frame); background: none; }
   button:disabled { opacity: .45; cursor: default; }
-  input:not([type]), select { padding: 6px 10px; border: 1px solid var(--frame); background: var(--bg); }
+  input:not([type]), input[type=password], select { padding: 6px 10px; border: 1px solid var(--frame); background: var(--bg); }
   input[type=checkbox] { width: 20px; height: 20px; min-height: 0; margin: 0; flex: none; accent-color: var(--focus); }
   :focus-visible { outline: 3px solid var(--trigger); outline-offset: 2px; }
   .main { background: var(--focus); border-color: var(--focus); color: var(--focus-text); font-weight: 600; }
@@ -56,6 +56,9 @@
   #lang { display: flex; margin-top: auto; }
   #lang button { flex: 1; padding: 6px 0; }
   #connect { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; padding: 8px 11px; }
+  #usb { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; margin-top: 8px; padding: 8px 11px; }
+  #usb[hidden] { display: none; }
+  #ground { margin: 0 0 12px; padding: 10px 14px; border-left: 4px solid var(--bad); }
   /* Огонёк связи: серый нет, жёлтый идёт работа, зелёный есть. */
   #dot { flex: none; width: 12px; height: 12px; border-radius: 50%; background: rgb(128 136 152); border: 2px solid var(--bg); transition: background-color .2s; }
   [data-link=busy] #dot { background: rgb(250 220 60); animation: pulse .9s ease-in-out infinite alternate; }
@@ -113,7 +116,8 @@
     body { display: block; }
     aside { height: auto; flex-direction: row; align-items: center; padding: 8px 12px; }
     h1 { font-size: 17px; }
-    aside form { margin: 0 0 0 auto; }
+    aside form { display: flex; gap: 8px; margin: 0 0 0 auto; }
+    #connect, #usb { width: auto; margin: 0; white-space: nowrap; }
     #menu { position: absolute; inset: 100% 0 auto; padding: 8px 12px 12px; background: var(--plaque); box-shadow: 0 12px 20px rgb(0 0 0 / .25); visibility: hidden; opacity: 0; transform: translateY(-8px); transition: transform .18s ease, opacity .18s ease, visibility .18s; }
     .open #menu { visibility: visible; opacity: 1; transform: none; }
     .open #burger i:nth-child(1) { transform: translateY(7px) rotate(45deg); }
@@ -144,10 +148,12 @@
     <button type="button" lang="en" title="English" aria-pressed="false">EN</button>
   </div>
   </div>
-  <form id="form"><button id="connect" class="main"><span id="dot"></span><span id="connectText" class="label" data-i18n="connect.connect"></span></button></form>
+  <form id="form"><button id="connect" class="main"><span id="dot"></span><span id="connectText" class="label" data-i18n="connect.connect"></span></button>
+    <button id="usb" type="button" hidden data-i18n-label="connect.usb"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3h8v6H8zM6 9h12v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4zM12 18v4"/></svg><span class="label" data-i18n="connect.usb"></span></button></form>
 </aside>
 <main>
   <div id="status" role="status" data-i18n="page.theScopeMustBe"></div>
+  <p id="ground" class="card" hidden data-i18n="usb.ground"></p>
 
   <section id="page-screen" role="tabpanel" aria-labelledby="tab-screen" class="cols">
     <div id="stage">
@@ -308,6 +314,26 @@
           <option value="dark" data-i18n="page.dark"></option>
         </select>
       </label>
+    </div>
+    <div class="card stack" id="netCard" hidden>
+      <h3 data-i18n="net.title"></h3>
+      <p id="netState" role="status"></p>
+      <div class="row" id="netNeedsUsb" hidden><button id="netUsb" data-i18n="net.byUsb"></button></div>
+      <form id="netForm" class="stack" hidden>
+        <label class="row"><span data-i18n="net.name"></span> <input id="ssid" list="nets" maxlength="40" size="18" autocomplete="off" spellcheck="false" required><datalist id="nets"></datalist></label>
+        <label class="row"><span data-i18n="net.password"></span> <input id="wifiPassword" type="password" maxlength="63" size="18" autocomplete="off"></label>
+        <div class="row"><button id="netJoin" class="main" data-i18n="net.join"></button><button id="netScan" type="button" data-i18n="net.scan"></button></div>
+        <p id="netStatus" role="status"></p>
+      </form>
+      <p id="netElsewhere" hidden><a href="/wifi" data-i18n="net.change"></a></p>
+      <div id="netTune" class="stack" hidden>
+        <h4 data-i18n="net.quality"></h4>
+        <div class="row"><button id="netCheck" type="button" data-i18n="net.check"></button></div>
+        <label class="row"><span data-i18n="net.power"></span> <select id="power"></select><button id="powerTry" type="button" data-i18n="net.tryPower"></button></label>
+        <div class="row"><button id="powerAuto" type="button" data-i18n="net.auto"></button></div>
+        <p id="tuneStatus" role="status"></p>
+        <p class="hint" data-i18n="net.powerHint"></p>
+      </div>
     </div>
   </section>
 </main>

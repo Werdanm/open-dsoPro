@@ -11,6 +11,9 @@ import { copySpi, haltAtStart, keyEmpty, letRun, sameDevice, restoreSpi, StillHe
 import { NoAnswer, NoStore, putStored, stored } from '../src/store.ts';
 import { type Key, Scope, unpack } from '../src/scope.ts';
 import { type Chip, start, type Fake } from './dap-sim.ts';
+import { frame, Frames, openUsb } from '../src/usb.ts';
+import { type Ask, asker, check, join, Lost, poor, scan, type Step, tryPower, tunePower, worse } from '../src/wifi.ts';
+import { usbPort } from './usb-port.ts';
 
 type Work = (scope: Scope, dap: Dap, fake: Fake) => Promise<void>;
 async function withScope(own: boolean, work: Work) {
@@ -687,6 +690,166 @@ test('файл прошивки: целый, обрезанный, чужой', 
   const wrong = good.slice();
   wrong[3] = 0x10;                                           // стек не в RAM
   assert.throws(() => parseImage(wrong), /не прошивка/);
+});
+
+test('USB: кадры, порезанные как угодно, с мусором между ними', () => {
+  const a = frame(new Uint8Array([2, 0, 9])), big = frame(new Uint8Array(8193).fill(7)), text = new Uint8Array([111, 0xA5, 107, 10]);
+  assert.deepEqual([...a.subarray(0, 7)], [0xA5, 0x5A, 3, 0, 2, 0, 9]);
+  const bad = a.slice();
+  bad[6] ^= 1;
+  const all = Uint8Array.from([...text, ...a, ...bad, 0xA5, 0x5A, 0, 0, ...big, ...text, ...a]);
+  for (const step of [1, 7, 64, all.length]) {
+    const frames = new Frames(), got: number[] = [];
+    for (let i = 0; i < all.length; i += step) got.push(...frames.push(all.subarray(i, i + step)).map(b => b.length));
+    assert.deepEqual(got, [3, 8193, 3], `кусками по ${step}`);
+  }
+});
+
+test('USB: прибор целиком, отключение и второе подключение', async () => {
+  const fake = await start('sine', 0, true), port = usbPort(`ws://127.0.0.1:${fake.port}/`);
+  port.deaf = 1;                                             // открытие порта перезапустило плату
+  port.tail = true;
+  try {
+    for (const time of ['первый', 'второй']) {
+      const dap = await Dap.over(() => openUsb(port));
+      await dap.connect();
+      const scope = await Scope.find(dap), state = (await scope.info()).get('state');
+      await tap(scope, 'run');
+      assert.notEqual((await scope.info()).get('state'), state, time);
+      assert.equal((await scope.shot()).length, 320 * 240);
+      await assert.rejects(openUsb(port), /занят/, 'порт уже открыт этой страницей');
+      dap.close();
+      assert.ok(!dap.isOpen);
+    }
+    await sleep(100);
+    const once = ['hello', 'bye', 'requestToSend=false', 'dataTerminalReady=false', 'close'];   // RTS раньше DTR, иначе плата перезапустится
+    // Чужой хвост проглатывает ответ на первое приветствие, поэтому их может быть и два подряд.
+    assert.deepEqual(port.log.filter((s, i, all) => s !== 'hello' || all[i - 1] !== 'hello'), [...once, ...once]);
+  } finally { fake.close(); }
+});
+
+test('USB: занято, молчит, отдали другому, выдернули кабель', async () => {
+  const fake = await start('sine', 0, true), port = usbPort(`ws://127.0.0.1:${fake.port}/`);
+  try {
+    port.busy = true;
+    await assert.rejects(openUsb(port), /другая программа/);
+    port.busy = false;
+    port.deaf = 100;
+    await assert.rejects(openUsb(port, 900), /не ответила/);
+    port.deaf = 0;
+    for (const [breakIt, why] of [[() => port.gone(), /другой программе/], [() => port.unplug(), /оборвалось/]] as const) {
+      const dap = await Dap.over(() => openUsb(port));       // после каждого отказа порт свободен
+      await dap.connect();
+      const closed = new Promise<void>(ok => { dap.onclose = ok; });
+      breakIt();
+      await closed;
+      assert.ok(!dap.isOpen);
+      await assert.rejects(dap.read(0x2000_0000, 4), why);
+      await sleep(50);
+    }
+  } finally { fake.close(); }
+});
+
+test('USB: прошивка внутри ESP32, пока прибором управляют', async () => {
+  const fake = await start('sine', 0, true), port = usbPort(`ws://127.0.0.1:${fake.port}/`, fake.store);
+  const first = firmwareFile(60_000, '0.3', 1), second = parseImage(firmwareFile(70_004, '0.4', 2));
+  const link = (holds: boolean) => (e: unknown) => e instanceof NoAnswer && e.holds === holds;
+  fake.store.builtIn = Buffer.from(first);
+  try {
+    let cable = await openUsb(port);
+    const dap = await Dap.over(async () => cable);
+    await dap.connect();
+    const scope = await Scope.find(dap);
+    let stop = false;
+    const busy = (async () => { while (!stop) assert.equal((await scope.shot()).length, 320 * 240); })();
+    assert.deepEqual((await stored(cable)).data, first);     // вшитая, сжатая
+    assert.equal((await putStored(cable, second)).id, second.id);
+    assert.deepEqual((await stored(cable)).data, second.data);
+    stop = true;
+    await busy;
+    await assert.rejects(putStored(cable, { ...second, data: new Uint8Array(100) }), /wrong size/);
+    assert.equal((await stored(cable)).id, second.id);
+    fake.store.spoil = true;
+    await assert.rejects(putStored(cable, second), /испорчен/);
+    await assert.rejects(stored(cable), e => !(e instanceof NoAnswer));   // негодную можно заменить
+    fake.store.spoil = false;
+    await putStored(cable, second);
+    for (const [work, pieces, holds] of [[() => stored(cable), 0, false], [() => stored(cable), 3, true], [() => putStored(cable, second), 3, true]] as const) {
+      port.mute = pieces;
+      const wait = assert.rejects(work(), link(holds));
+      await sleep(300);
+      port.gone();                                           // плата отдала прибор другому посреди передачи
+      await wait;
+      port.mute = -1;
+      cable = await openUsb(port);
+    }
+    assert.deepEqual((await stored(cable)).data, first);     // замена оборвалась: снова вшитая
+    cable.close();
+    await assert.rejects(stored(cable), link(false));
+  } finally { fake.close(); }
+});
+
+test('Wi-Fi платы: сеть по USB, мощность на пробу', async () => {
+  const fake = await start(null, 0, true), port = usbPort(`ws://127.0.0.1:${fake.port}/`, fake.store, fake.net), { net } = fake;
+  try {
+    const cable = await openUsb(port), ask = asker(cable), fast = 1;
+    assert.equal((await ask('state')).ssid, '');
+    assert.deepEqual((await scan(ask, fast)).nets, ['home', 'cafe']);
+    await assert.rejects(check(ask, fast), /не подключена к сети/);
+    await assert.rejects(join(ask, 'home', 'short', fast), /от 8 до 63/);
+    await assert.rejects(join(ask, 'home', 'wrong password', fast), /не подошёл пароль/);
+    await assert.rejects(join(ask, 'дом', 'password', fast), /сеть не найдена/);
+    const got = await tryPower(ask, 44, fast);               // сети нет: сравнить не с чем, но выбор остаётся
+    assert.deepEqual([got.was, got.stays, net.kept], [null, true, 44]);
+    assert.equal((await join(ask, 'home ', 'password', fast)).ip, '192.168.1.50');
+    assert.equal((await check(ask, fast)).got, 20);
+
+    net.lost = p => p === 78 ? 20 : p > 50 ? 5 : p === 8 ? 1 : 0;
+    assert.ok((await tryPower(ask, 8, fast)).stays);         // один потерянный ответ ещё не повод
+    assert.equal(net.kept, 8);
+    for (const p of [60, 78]) {                              // хуже; плата выпала из сети
+      const back = await tryPower(ask, p, fast);
+      assert.deepEqual([back.stays, back.now === null, net.power, net.kept, net.connected], [false, p === 78, 8, 8, true]);
+    }
+    cable.close();
+
+    const at = `127.0.0.1:${fake.port}`, web = asker(at);    // по Wi-Fi то же, кроме смены сети и поиска
+    assert.ok((await tryPower(web, 34, fast)).stays);
+    assert.equal(net.kept, 34);
+    let seen: Step[] = [];
+    const tune = (a: Ask) => tunePower(a, done => { seen = done; }, fast), tried = () => seen.map(s => s.power);
+    net.lost = p => p > 44 ? 20 : 0;                         // на 13 дБм плата выпала из сети: дальше не идём
+    assert.equal(await tune(web), 34);
+    assert.deepEqual([tried(), net.kept, net.power, net.connected], [[20, 34, 44, 52], 34, 34, true]);
+    net.lost = p => p < 60 ? 10 : 0;                         // плата далеко: нужна мощность побольше
+    assert.equal(await tune(web), 60);
+    assert.deepEqual([tried().at(-1), net.kept], [78, 60]);
+    net.lost = () => 0;
+    net.mute = true;                                         // роутер на проверку не отвечает, но сеть есть
+    await assert.rejects(tune(web), /не ответил ни на одной/);
+    assert.deepEqual([tried(), net.kept, net.power], [[20, 34, 44, 52], 60, 60]);
+    net.mute = false;
+    let away = 0;                                            // на 11 дБм страница потеряла плату, та вернулась сама
+    net.lost = () => 0;
+    assert.equal(await tune(async c => {
+      if (c === 'power 44') { away = 3; net.power = net.kept; }
+      if (away && away--) throw new Lost('');
+      return web(c);
+    }), 34);
+    assert.deepEqual([tried(), net.kept, net.power], [[20, 34, 44], 34, 34]);
+    await assert.rejects(web('scan'), /Unknown/);
+    await assert.rejects(web('wifi\nhome\npassword'), /Unknown/);
+    await assert.rejects(web('power 84'), /No such/);
+    fake.close();
+    await assert.rejects(web('state'), /не отвечает/);
+  } finally { fake.close(); }
+});
+
+test('Wi-Fi платы: когда стало хуже, а когда плохо', () => {
+  const c = (got: number, ms = 4) => ({ running: false, sent: 20, got, ms, worst: ms });
+  assert.ok(!worse(c(20), c(19)) && worse(c(20), c(18)) && !worse(c(20, 4), c(20, 10)) && worse(c(20, 6), c(20, 13)) && !worse(c(20, 40), c(20, 60)) && worse(c(20, 40), c(20, 61)));
+  assert.ok(!worse(c(0, 0), c(0, 0)) && worse(c(20), c(0, 0)));   // роутер молчал и раньше; замолчал после смены
+  assert.ok(!poor(c(20)) && !poor(c(18)) && poor(c(17)) && !poor(c(0)));
 });
 
 test('словари: одни ключи и подстановки, в разметке только известные ключи', async () => {

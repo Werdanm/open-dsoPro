@@ -6,11 +6,13 @@ import { crc32, type Image, inspect, installed, installOverStock, interrupted, m
 import { NoAnswer, NoStore, putStored, stored } from './store.ts';
 import { FilePanel, save as saveFile } from './files.ts';
 import { Painter } from './screen.ts';
-import { decimal, type Lang, put, setLang, t } from './lang.ts';
+import { bind, decimal, type Lang, put, setLang, t } from './lang.ts';
+import { type Cable, choosePort, openUsb, type Port, usbWorks } from './usb.ts';
+import { asker, type Ask, type Check, check, join, kPowers, kUsualPower, type Net, NoNet, poor, reason, scan, type Step, tryPower, tunePower } from './wifi.ts';
 import { readVariant2 } from './transfer/image.ts';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
-const form = $<HTMLFormElement>('form'), host = $<HTMLInputElement>('host'), connect = $<HTMLButtonElement>('connect');
+const form = $<HTMLFormElement>('form'), host = $<HTMLInputElement>('host'), connect = $<HTMLButtonElement>('connect'), byUsb = $<HTMLButtonElement>('usb');
 const status = $('status'), speed = $('speed'), screen = $<HTMLCanvasElement>('screen'), pad = $<HTMLFieldSetElement>('keys');
 const shot = $<HTMLButtonElement>('shot'), live = $<HTMLInputElement>('live'), save = $<HTMLButtonElement>('save');
 
@@ -33,6 +35,8 @@ const kRest = 100, kCurveRest = 25;                          // мс между 
 let image: Image | null = null;                              // что записать в прибор
 let opening = false, flashing = false;                       // идёт подключение; идёт обновление прошивки
 let link: { dap: Dap; scope: Scope } | null = null;
+let port: Port | null = null;                                // подключаемся по USB через этот порт; null: по Wi-Fi
+let cable: Cable | null = null;                              // последняя связь по USB, может быть уже закрыта
 let wanted = false;                                          // нужна свежая картинка
 let asked = false;                                           // и именно снимок
 const held = new Map<string, Key>();                         // кто держит кнопку: клавиша или палец
@@ -80,10 +84,12 @@ function drop(message: () => string, bad = false) {
 }
 
 async function dial(attach = (dap: Dap) => dap.connect()) {
-  const address = host.value.trim();
-  if (!/^[\w.-]+$/.test(address)) throw new Error(t('error.badAddress'));
-  const dap = await Dap.open(address);
+  const address = host.value.trim(), usb = port;
+  if (!usb && !/^[\w.-]+$/.test(address)) throw new Error(t('error.badAddress'));
+  if (usb) await loading;                                    // порт могли открыть, чтобы прочитать прошивку из ESP32
+  const dap = await (usb ? Dap.over(async () => cable = await openUsb(usb)) : Dap.open(address));
   try { await attach(dap); } catch (e) { dap.close(); throw e; }
+  if (usb) return dap;
   try { localStorage.setItem(kHostKey, address); } catch { /* хранилище запрещено: адрес просто не запомнится */ }
   return dap;
 }
@@ -104,14 +110,16 @@ async function open(ready?: Dap): Promise<boolean> {
     scope.keys.onerror = e => { if (link === mine) drop(() => e.message, true); };
     dap.onclose = () => { if (link === mine) drop(() => t('error.linkLost'), true); };
     setLink(mine);
-    say(() => t('status.connected'));
+    say(() => t(port ? 'status.connectedUsb' : 'status.connected'));
     wanted = true;
     void watch(mine);
     void showFirmware();
+    setTimeout(() => void showNet());                         // когда opening уже снят
     return true;
   } catch (e) {
     dap?.close();
     say(() => (e as Error).message, true);
+    if (port) { void showFirmware(); setTimeout(() => void showNet()); }   // прибор не ответил, но прошивку из ESP32 достать можно
     return false;
   } finally {
     opening = false;
@@ -222,6 +230,7 @@ function openTab(next: typeof tab) {
   setMenu(false);
   files.setVisible(tab === 'files');
   void showFirmware();
+  void showNet();
 }
 for (const t of kTabs) $(`tab-${t}`).onclick = e => { openTab(t); (e.currentTarget as HTMLElement).blur(); };
 
@@ -272,6 +281,8 @@ const title = (b: { version: string; id: string }) => t('firmware.build', { vers
 function lockButtons() {
   connect.disabled = opening || flashing;
   host.disabled = opening || flashing || !!link;
+  byUsb.disabled = opening || flashing;
+  byUsb.hidden = !usbWorks || !!link;
   document.body.dataset.link = opening || flashing ? 'busy' : link ? 'on' : 'off';
   pick.disabled = replace.disabled = flashing || opening;
   updateButton.disabled = opening || flashing || !image;
@@ -281,6 +292,7 @@ function lockButtons() {
   var2Check.disabled = flashing || !flashCopy;
   $<HTMLButtonElement>('spiBack').disabled = $<HTMLButtonElement>('flashBack').disabled = opening || flashing;
   installButton.disabled = opening || flashing || !image;
+  lockNet();
 }
 
 const replace = $<HTMLButtonElement>('replace'), replaceFile = $<HTMLInputElement>('replaceFile');
@@ -292,6 +304,15 @@ let loading: Promise<void> = Promise.resolve();
 
 /** Где лежит прошивка. Страницу отдала эта же плата: вместе с портом, у симулятора он не 80. */
 const storeAt = (address: string) => address === location.hostname ? location.host : address;
+const kCable = ' usb';                                       // вместо адреса, когда связь по USB. С пробелом: адресом такое быть не может
+/** Спросить саму плату: про прошивку, которую она хранит, и про Wi-Fi. По USB осциллограф не нужен: он может быть стёрт или выключен, тогда порт открываем на время. */
+async function withBoard<T>(address: string, work: (at: string | Cable) => Promise<T>): Promise<T> {
+  if (!port) return work(storeAt(address));
+  if (cable?.isOpen) return work(cable);
+  let own: Cable;
+  try { own = await openUsb(port); } catch (e) { throw new NoAnswer((e as Error).message); }
+  try { return await work(own); } finally { own.close(); }
+}
 const sentence = (s: string) => /[.!?…]$/.test(s) ? s : `${s}.`;
 
 function chosen32(next: Image) {
@@ -308,11 +329,12 @@ function noImage(why: () => string, bad = false, whyStock = why) {
 /** Узнать, какая прошивка лежит в ESP32: её и пишут кнопки «Обновить» и «Стереть сток и поставить». */
 function loadStored() {
   return loading = loading.then(async () => {
-    const address = host.value.trim(), { signal } = stopLoading;
-    if (flashing || address === asked32 || !/^[\w.-]+$/.test(address)) return;
+    const address = port ? kCable : host.value.trim(), { signal } = stopLoading;
+    if (flashing || address === asked32 || !port && !/^[\w.-]+$/.test(address)) return;
+    if (port && opening) return;                             // порт сейчас занимает подключение, после него спросят снова
     noImage(() => t('store.reading'));
     try {
-      const next = await stored(storeAt(address), signal);
+      const next = await withBoard(address, at => stored(at, signal));
       if (flashing || signal.aborted) return;                // после операции её finally спросит снова
       asked32 = holder = address;
       $('storeCard').hidden = false;
@@ -357,7 +379,8 @@ replaceFile.onchange = async () => {
     bar.hidden = false;
     tellStore(() => t('store.writing'));
     asked32 = '';                                            // при сбое там может оказаться другое: спросить снова
-    try { chosen32(await putStored(storeAt(address), next)); } catch (e) { if (!byHand) image = null; throw e; }
+    if (port) await loading;                                 // чтение могло открыть порт
+    try { chosen32(await withBoard(address, at => putStored(at, next))); } catch (e) { if (!byHand) image = null; throw e; }
     tellStore(() => t('store.done', { version: title(next) }));
   } catch (e) {
     tellStore(() => (e as Error).message, true);
@@ -369,19 +392,27 @@ replaceFile.onchange = async () => {
   }
 };
 // Адрес сменили: прошивка прежней платы не в счёт, и ждать её ответа незачем.
-host.onchange = () => {
+host.onchange = () => { byHand = false; forgetStored(); };
+/** Прошивка из ESP32 больше не в счёт. Выбранная файлом остаётся. */
+function forgetStored() {
   stopLoading.abort();
   stopLoading = new AbortController();
   asked32 = holder = '';
-  byHand = false;
-  image = null;
+  if (!byHand) image = null;
   $('storeCard').hidden = true;
   pick.hidden = true;
   tellStore(() => '');
   noImage(() => t('store.reading'));
   lockButtons();
   void showFirmware();
-};
+}
+/** Сменить способ связи: по USB или, если next нет, по Wi-Fi. */
+function through(next: Port | null) {
+  const same = next === port;                                // другой порт это, возможно, другая плата
+  port = next;
+  $('ground').hidden = !next;                                // до подключения: кабель уже вставлен
+  if (!same) { net = null; forgetStored(); }
+}
 
 function choose(next: Image, from: () => string) {
   image = next;
@@ -648,6 +679,131 @@ fromFile('flashBack', 'flashBackFile', parseStock, d => {
   });
 });
 
+// ---- Wi-Fi платы: wifi.ts
+const netCard = $('netCard'), ssid = $<HTMLInputElement>('ssid'), power = $<HTMLSelectElement>('power');
+const tellNet = line($('netState')), tellJoin = line($('netStatus')), tellTune = line($('tuneStatus'));
+const served = location.protocol === 'http:';                // страницу отдала сама плата
+let netBusy = false;
+let net: Net | null = null;
+const dbm = (quarters: number) => decimal(String(quarters / 4));
+for (const p of kPowers) {
+  const o = new Option('', String(p));
+  bind(o, () => { o.textContent = t(p === kUsualPower ? 'net.usualDbm' : 'net.dbm', { dbm: dbm(p) }); });
+  power.append(o);
+}
+
+function lockNet() {
+  const no = netBusy || opening || flashing;
+  for (const id of ['netUsb', 'netJoin', 'netScan', 'netCheck', 'powerTry']) $<HTMLButtonElement>(id).disabled = no;
+  $<HTMLButtonElement>('netCheck').disabled ||= !net?.connected;
+  $<HTMLButtonElement>('powerAuto').disabled = no || !net?.connected;
+  power.disabled = no;
+}
+
+/** Поговорить с платой о сети. Ошибку получает say. */
+async function withNet(say: typeof tellNet, work: (ask: Ask) => Promise<void>) {
+  if (netBusy || opening || flashing) return;
+  const alone = port && !cable?.isOpen;                      // порт открываем сами: подключение в это время начинать нельзя
+  netBusy = true;
+  if (alone) opening = true;
+  lockButtons();
+  try {
+    if (alone) await loading;
+    await withBoard(host.value.trim(), at => work(asker(at)));
+  } catch (e) { say(() => (e as Error).message, true); if (e instanceof NoNet) hideNet(); } finally {
+    netBusy = false;
+    if (alone) opening = false;
+    lockButtons();
+  }
+}
+function hideNet() { $('netForm').hidden = $('netElsewhere').hidden = $('netTune').hidden = true; }
+
+function takeNet(next: Net) {
+  if (!net || net.kept !== next.kept) power.value = String(next.kept);
+  net = next;
+  $('nets').replaceChildren(...[...new Set(next.nets)].map(n => new Option(n)));
+  if (next.ssid && !ssid.value) ssid.value = next.ssid;
+  tellNet(() => !next.ssid ? t('net.none')
+    : !next.connected ? t('net.away', { name: next.ssid, why: next.why ? `: ${reason(next.why)}.` : '.' })
+    : t('net.online', { name: next.ssid, ip: next.ip, rssi: next.rssi })
+      + ' ' + t(next.rssi >= -67 ? 'net.strong' : next.rssi >= -75 ? 'net.fair' : 'net.weak'), next.connected && next.rssi < -75);
+  $('netForm').hidden = !port;
+  $('netElsewhere').hidden = !!port;
+  $('netTune').hidden = false;
+  lockNet();
+}
+
+async function showNet() {
+  if (tab !== 'settings' || netBusy || opening || flashing) return;
+  netCard.hidden = !port && !served && !usbWorks;
+  $('netNeedsUsb').hidden = !!port || served;
+  if (netCard.hidden) return;
+  if (!port && !served) { hideNet(); tellNet(() => t('net.needsUsb')); return; }
+  if (!net) tellNet(() => t('net.reading'));
+  await withNet(tellNet, async ask => {
+    const now = await ask('state');
+    takeNet(now);
+    if (!port || now.ssid || now.nets.length) return;
+    tellJoin(() => t('net.scanning'));                       // новая плата: список сетей сразу пригодится
+    takeNet(await scan(ask));
+    tellJoin(() => '');
+  });
+}
+$('netUsb').onclick = async () => { if (!opening && !flashing && await pickPort()) void showNet(); };
+$('netScan').onclick = () => void withNet(tellJoin, async ask => {
+  tellJoin(() => t('net.scanning'));
+  const found = await scan(ask);
+  takeNet(found);
+  tellJoin(() => t(found.nets.length ? 'net.found' : 'net.nothing', { count: found.nets.length }));
+});
+$<HTMLFormElement>('netForm').onsubmit = e => {
+  e.preventDefault();
+  void withNet(tellJoin, async ask => {
+    tellJoin(() => t('net.joining'));
+    let now: Net;
+    try { now = await join(ask, ssid.value, $<HTMLInputElement>('wifiPassword').value); } catch (e) {
+      await ask('state').then(takeNet, () => {});
+      throw e;
+    }
+    takeNet(now);
+    $<HTMLInputElement>('wifiPassword').value = '';
+    tellJoin(() => t('net.joined', { ip: now.ip }));
+  });
+};
+const result = (c: Check) => c.got ? t('net.result', { lost: c.sent - c.got, sent: c.sent, ms: c.ms, worst: c.worst }) : t('net.noPing');
+$('netCheck').onclick = () => void withNet(tellTune, async ask => {
+  tellTune(() => t('net.checking'));
+  const c = await check(ask);
+  tellTune(() => `${result(c)} ${c.got ? t(poor(c) ? 'net.poor' : 'net.good') : ''}`, poor(c));
+});
+$('powerAuto').onclick = () => {
+  if (!port && link && !confirm(t('net.confirmAuto'))) return;
+  void withNet(tellTune, async ask => {
+    let steps: Step[] = [];
+    const list = () => steps.map(({ power: p, check: c }) => t('net.step', { dbm: dbm(p), result: c?.got ? t('net.short', { lost: c.sent - c.got, sent: c.sent, ms: c.ms }) : t('net.noReply') })).join('; ');
+    const chosen = await tunePower(ask, (done, next) => {
+      steps = done;
+      tellTune(() => [t('net.tuning', { dbm: dbm(next) }), list()].filter(Boolean).join(' '));
+    });
+    takeNet(await ask('state'));
+    power.value = String(chosen);
+    tellTune(() => `${t('net.tuned', { dbm: dbm(chosen) })} ${list()}.`);
+  });
+};
+$('powerTry').onclick = () => {
+  const next = Number(power.value);
+  if (next > kUsualPower && next !== net?.kept && !confirm(t('net.confirmPower'))) return;
+  void withNet(tellTune, async ask => {
+    tellTune(() => t('net.trying'));
+    const { was, now, stays } = await tryPower(ask, next);
+    const old = net!.kept;
+    takeNet(await ask('state'));
+    if (!stays) power.value = String(old);
+    tellTune(() => [t(stays ? 'net.powerKept' : 'net.powerBack', { dbm: dbm(stays ? next : old) }),
+      was && t('net.before', { result: result(was) }), now ? t('net.after', { result: was?.got && !now.got ? t('net.silence') : result(now) }) : was ? t('net.dropped') : t('net.notMeasured')].filter(Boolean).join(' '), !stays);
+  });
+};
+
 // ---- установка поверх стока
 const tellInstall = line($('installStatus'));
 
@@ -742,7 +898,23 @@ addEventListener('pagehide', () => link?.dap.close());
 form.onsubmit = e => {
   e.preventDefault();
   if (flashing || opening) return;
-  if (link) drop(() => t('status.disconnected')); else void open();
+  if (link) drop(() => t('status.disconnected')); else { through(null); void open(); }
+};
+/** Спросить у браузера порт и дальше работать через него. false: порта нет. */
+async function pickPort(): Promise<boolean> {
+  opening = true;                                            // пока открыто окно выбора порта
+  lockButtons();
+  let next: Port | null = null;
+  try { next = await choosePort(); } catch (e) { say(() => (e as Error).message, true); }
+  opening = false;
+  lockButtons();
+  if (next) through(next);
+  return !!next;
+}
+byUsb.onclick = async () => {
+  byUsb.blur();
+  if (flashing || opening || link) return;
+  if (await pickPort()) void open();
 };
 shot.onclick = () => { live.checked = false; wanted = asked = true; shot.blur(); };   // иначе кривая тут же закрыла бы его
 live.onchange = () => live.blur();
@@ -759,3 +931,4 @@ try { saved = localStorage.getItem(kHostKey); savedLang = localStorage.getItem(k
 chooseLang(savedLang === 'en' ? 'en' : 'ru');                 // всегда: тексты разметки берутся из словаря
 // Страницу отдала сама ESP32: тогда и прибор там же.
 host.value = location.protocol === 'http:' ? location.hostname : saved ?? 'dap.local';
+lockButtons();                                               // и показать кнопку USB там, где он есть

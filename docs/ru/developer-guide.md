@@ -71,7 +71,8 @@ python tools/scope.py sweep=out
 ## Управление из браузера
 
 Страница показывает экран прибора и нажимает его кнопки через ESP32. Python и OpenOCD ей не нужны.
-Со [своей прошивкой ESP32](esp32.md) страницу отдаёт сама плата, `http://dsopro.local`, и шаги ниже не нужны. С wireless-esp8266-dap:
+Со [своей прошивкой ESP32](esp32.md) страницу отдаёт сама плата, `http://dsopro.local`, и шаги ниже не нужны.
+Она же работает и [по USB](esp32.md#по-usb), тогда страница открывается файлом. С wireless-esp8266-dap:
 
 1. Собрать: `npm install --prefix web`, затем `npm run build --prefix web`. Получится один файл `web/dist/scope.html`.
 2. Открыть его в Edge или Chrome, вписать адрес ESP32 и нажать «Подключить». Если имя `dap.local` не находится, вписать IP.

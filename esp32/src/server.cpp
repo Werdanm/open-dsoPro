@@ -1,14 +1,17 @@
-// Порт 3240: команды отладчика. По первым байтам видно, кто пришёл: браузер (WebSocket) или OpenOCD (elaphureLink).
+// Команды отладчика. Порт 3240: по первым байтам видно, кто пришёл, браузер (WebSocket) или OpenOCD (elaphureLink).
+// То же по USB: usb.hpp. Прибор один, поэтому и управляет кто-то один.
 #include "server.hpp"
 
 #include <Arduino.h>
 #include <atomic>
+#include <esp_rom_crc.h>
 #include <lwip/sockets.h>
 #include <mbedtls/base64.h>
 #include <mbedtls/md.h>
 
 #include "dap.hpp"
 #include "pins.hpp"
+#include "usb.hpp"
 #include "ws.hpp"
 
 namespace {
@@ -19,7 +22,20 @@ SwdPins pins;
 dap::Dap<SwdPins> probe(pins);
 uint8_t in[dap::kPacket + 2048], out[dap::kPacket + 16];
 size_t have = 0;
-std::atomic<bool> taken = false;
+enum class Owner : uint8_t { None, Net, Usb };
+std::atomic<Owner> owner = Owner::None;                      // кто сейчас управляет прибором: только он трогает pins и probe
+bool take(Owner who) { Owner none = Owner::None; return owner.compare_exchange_strong(none, who); }
+void release() {
+    pins.reset(false);                                        // программа могла пропасть, удерживая сброс
+    pins.connect(false);
+    owner = Owner::None;
+}
+/** Команда от страницы: одна и целая. Возвращает длину ответа, 0 = отвечать не надо. */
+size_t obey(const uint8_t* d, size_t n, uint8_t* reply) {
+    const size_t whole = dap::commandLength(d, n);
+    if (whole == dap::kUnknown || whole == dap::kIncomplete) { reply[0] = 0xFF; return 1; }
+    return probe.execute(d, n, reply);
+}
 
 bool sendAll(int s, const uint8_t* d, size_t n) {
     while (n) {
@@ -98,11 +114,7 @@ void browser(int s) {
         uint8_t kind = 2;
         if (f.code == 8) return;
         if (f.code == 9 && f.size < 126) { kind = 10; n = f.size; memcpy(body, f.data, n); }
-        else if (f.code == 2) {
-            const size_t whole = dap::commandLength(f.data, f.size);
-            if (whole == dap::kUnknown || whole == dap::kIncomplete) { body[0] = 0xFF; n = 1; }
-            else n = probe.execute(f.data, f.size, body);
-        }
+        else if (f.code == 2) n = obey(f.data, f.size, body);
         drop(f.total);
         if (!n && kind == 2) continue;
         uint8_t head[4];
@@ -154,13 +166,13 @@ void serve(void* arg) {
         if (!memcmp(in, kLink, 4)) openocd(s);
         else if (!memcmp(in, "GET ", 4)) browser(s);
     }
-    pins.reset(false);                                        // программа могла пропасть, удерживая сброс
-    pins.connect(false);
     shutdown(s, SHUT_RDWR);
     close(s);
-    taken = false;
+    release();
     vTaskDelete(nullptr);
 }
+
+std::atomic<bool> usbYield = false;                          // прибор нужен по сети: если страница на USB молчит, отпустить
 
 /** Прибор занят: сказать об этом странице. Буфер свой, общий сейчас у того, кто управляет. */
 void turnAway(int s) {
@@ -181,7 +193,6 @@ void turnAway(int s) {
 }
 
 void listenTask(void*) {
-    pins.begin();
     const int s = socket(AF_INET, SOCK_STREAM, 0);
     sockaddr_in a{};
     a.sin_family = AF_INET;
@@ -202,13 +213,125 @@ void listenTask(void*) {
         setsockopt(c, IPPROTO_TCP, TCP_KEEPINTVL, &step, sizeof step);
         setsockopt(c, IPPROTO_TCP, TCP_KEEPCNT, &tries, sizeof tries);
         setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, &slow, sizeof slow);
-        for (int i = 0; taken && i < 20; ++i) delay(50);      // страницу перезагрузили: прошлое соединение вот-вот закроется
-        if (taken) { turnAway(c); close(c); continue; }
-        taken = true;
-        if (xTaskCreate(serve, "dap", 8192, reinterpret_cast<void*>(intptr_t(c)), 5, nullptr) != pdPASS) { close(c); taken = false; }
+        bool mine = take(Owner::Net);
+        for (int i = 0; !mine && i < 20; ++i) {               // страницу перезагрузили: прошлое соединение вот-вот закроется
+            usbYield = true;                                  // и по USB могла остаться брошенная страница
+            delay(50);
+            mine = take(Owner::Net);
+        }
+        if (!mine) { turnAway(c); close(c); continue; }
+        if (xTaskCreate(serve, "dap", 8192, reinterpret_cast<void*>(intptr_t(c)), 5, nullptr) != pdPASS) { close(c); owner = Owner::None; }
+    }
+}
+
+// ---- USB
+constexpr uint32_t kTailMs = 100;                            // кадр приходит за миллисекунды: не пришёл хвост, значит его и не будет
+constexpr uint32_t kSilentMs = 10'000;                       // страница напоминает о себе каждые 2 с, фоновую вкладку браузер придерживает
+constexpr uint32_t kUnplugMs = 500;                          // isPlugged() на миг пропадает и на исправном кабеле
+TaskHandle_t usbTask = nullptr;
+uint8_t usbIn[usb::kMost + usb::kAround], usbOut[usb::kMost + usb::kAround];
+std::atomic<bool> asked = false;
+
+uint32_t romCrc(const uint8_t* d, size_t n) { return esp_rom_crc32_le(0, d, n); }
+
+void usbLeave() {
+    if (owner != Owner::Usb) return;
+    release();
+    Serial.setTxTimeoutMs(0);                                 // дальше только диагностика, её никто не обязан читать
+}
+/** Отправить тело, лежащее в usbOut + 4. Не берут: страницы уже нет. */
+void usbSend(size_t size) {
+    const size_t n = usb::wrap(usbOut, size, romCrc);
+    if (Serial.write(usbOut, n) != n) usbLeave();
+}
+void usbTell(uint8_t kind, uint8_t value) { usbOut[4] = kind; usbOut[5] = value; usbSend(2); }
+
+void usbHear(const uint8_t* d, size_t n) {
+    switch (d[0]) {
+        case usb::kHello: {
+            usbLeave();                                       // страницу перезагрузили: начать с чистого листа
+            bool mine = take(Owner::Usb);
+            for (int i = 0; !mine && i < 20; ++i) { delay(50); mine = take(Owner::Usb); }   // прошлая могла уходить с Wi-Fi
+            Serial.setTxTimeoutMs(100);
+            usbTell(usb::kHello, !mine);
+            if (!mine) Serial.setTxTimeoutMs(0);
+            break;
+        }
+        case usb::kCommand: {
+            if (owner != Owner::Usb) { usbTell(usb::kGone, 0); break; }
+            usbOut[4] = usb::kCommand;
+            if (const size_t k = obey(d + 1, n - 1, usbOut + 5)) usbSend(k + 1);
+            break;
+        }
+        case usb::kGet: {
+            if (owner != Owner::Usb) { usbTell(usb::kGone, 0); break; }
+            if (n != 5) break;
+            const uint32_t at = dap::u32(d + 1);
+            const ScopePiece p = scopePiece(at, usbOut + 4 + 10, usb::kPiece);
+            usbOut[4] = usb::kGet;
+            usbOut[5] = p.packed;
+            dap::put32(usbOut + 6, uint32_t(p.total));
+            dap::put32(usbOut + 10, at);
+            usbSend(10 + p.size);
+            break;
+        }
+        case usb::kPut: {
+            if (owner != Owner::Usb) { usbTell(usb::kGone, 0); break; }
+            if (n < 9) break;
+            static uint32_t ticket = 0;
+            const char* const why = putScopePiece(ticket, dap::u32(d + 1), dap::u32(d + 5), d + 9, n - 9);
+            const size_t k = why ? strlen(why) : 0;
+            usbOut[4] = usb::kPut;
+            usbOut[5] = why != nullptr;
+            if (k) memcpy(usbOut + 6, why, k);
+            usbSend(2 + k);
+            break;
+        }
+        case usb::kNet: {
+            if (owner != Owner::Usb) { usbTell(usb::kGone, 0); break; }
+            bool ok = true;
+            const std::string s = netCommand({reinterpret_cast<const char*>(d + 1), n - 1}, true, ok);
+            const size_t k = std::min(s.size(), usb::kMost - 2);
+            usbOut[4] = usb::kNet;
+            usbOut[5] = !ok;
+            memcpy(usbOut + 6, s.data(), k);
+            usbSend(2 + k);
+            break;
+        }
+        case usb::kBye: usbLeave(); break;
+    }
+}
+
+void usbLoop(void*) {
+    size_t got = 0;
+    uint32_t fresh = 0, heard = 0, plugged = 0;
+    for (;;) {
+        const size_t k = Serial.available() > 0 ? Serial.read(usbIn + got, sizeof usbIn - got) : 0;
+        const uint32_t now = millis();
+        if (Serial.isPlugged()) plugged = now;
+        if (owner == Owner::Usb && (now - plugged > kUnplugMs || (usbYield && now - heard > kSilentMs))) usbLeave();
+        usbYield = false;
+        if (k) { fresh = now; got += k; }
+        else if (got && now - fresh > kTailMs) { --got; memmove(usbIn, usbIn + 1, got); }   // искать следующий кадр внутри оборванного
+        else { ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(5)); continue; }
+        for (;;) {
+            const usb::Letter l = usb::letter(usbIn, got, romCrc);
+            if (l.skip && owner != Owner::Usb) asked = true;  // клавиша в мониторе порта
+            if (l.total) { usbHear(l.body, l.size); heard = millis(); }
+            const size_t used = l.skip + l.total;
+            got -= used;
+            memmove(usbIn, usbIn + used, got);
+            if (!l.total) break;
+        }
     }
 }
 }  // namespace
 
-void startDapServer() { xTaskCreate(listenTask, "dap-listen", 6144, nullptr, 5, nullptr); }
-bool dapBusy() { return taken; }
+void startDapServer() {
+    pins.begin();
+    xTaskCreate(listenTask, "dap-listen", 6144, nullptr, 5, nullptr);
+    xTaskCreate(usbLoop, "dap-usb", 8192, nullptr, 5, &usbTask);
+    Serial.onEvent(ARDUINO_HW_CDC_RX_EVENT, [](void*, esp_event_base_t, int32_t, void*) { xTaskNotifyGive(usbTask); });
+}
+bool dapBusy() { return owner != Owner::None; }
+bool keyPressed() { return asked.exchange(false); }

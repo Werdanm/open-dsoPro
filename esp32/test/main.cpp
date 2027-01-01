@@ -1,4 +1,5 @@
 // Обмен отладчика против модели прибора: она видит только такты и биты на двух проводах, как настоящий процессор.
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
@@ -6,7 +7,9 @@
 #include <vector>
 
 #include "dap.hpp"
+#include "net.hpp"
 #include "store.hpp"
+#include "usb.hpp"
 #include "ws.hpp"
 
 using Bytes = std::vector<uint8_t>;
@@ -318,8 +321,87 @@ void shelf() {
     CHECK(!store::usable(store::mark(store::kMost + 1, 7), 7) && !store::usable(store::mark(100, 7), 7));
 }
 
+void uploads() {
+    struct Flash {
+        Bytes d = Bytes(store::kSector + store::kMost, 0xFF);
+        int left = -1;                                        // через сколько действий flash откажет
+        bool fine() { return !left ? false : (left -= left > 0, true); }
+        bool erase(size_t at, size_t n) { if (!fine()) return false; std::fill_n(d.begin() + at, n, 0xFF); return true; }
+        bool write(size_t at, const void* s, size_t n) {
+            if (!fine()) return false;
+            for (size_t i = 0; i < n; ++i) d[at + i] &= static_cast<const uint8_t*>(s)[i];   // запись только гасит биты
+            return true;
+        }
+        bool read(size_t at, void* o, size_t n) const { std::copy_n(d.begin() + at, n, static_cast<uint8_t*>(o)); return true; }
+    } f;
+    const auto file = [](size_t n, uint8_t seed) { Bytes b(n); for (size_t i = 0; i < n; ++i) b[i] = uint8_t(i * 7 + (i >> 8) + seed); return b; };
+    store::Shelf s(f);
+    const auto load = [&](const Bytes& b, size_t upTo = ~size_t(0)) {
+        const uint32_t t = s.begin(b.size());
+        for (size_t at = 0; at < b.size() && at < upTo; at += store::kSector)
+            if (!s.put(t, at, b.data() + at, std::min(store::kSector, b.size() - at))) return false;
+        return t != 0;
+    };
+    const auto holds = [&](const Bytes& b) { Bytes o(b.size()); return s.size() == b.size() && s.read(0, o.data(), o.size()) && o == b; };
+    const Bytes one = file(10'000, 1), two = file(store::kSector * 2, 2);
+    s.start(7);
+    CHECK(!s.size() && load(one) && holds(one) && load(two) && holds(two));   // второй раз поверх первой, и ровно по границе сектора
+    CHECK(!s.begin(100) && !s.begin(store::kMost + 1) && holds(two));         // отказ по размеру прежнюю не трогает
+    uint8_t x[8];
+    CHECK(!s.read(two.size() - 4, x, 8) && !s.read(two.size() + 1, x, 0));
+    { store::Shelf again(f); again.start(7); CHECK(again.size() == two.size()); again.start(8); store::Shelf other(f); other.start(8); CHECK(!other.size()); }
+    CHECK(load(one, 4096) && !s.size());                      // оборвалась на середине
+    { store::Shelf again(f); again.start(7); CHECK(!again.size()); }
+    const uint32_t old = s.begin(one.size());
+    CHECK(s.put(old, 0, one.data(), 4096) && !s.put(old, 0, one.data(), 4096) && !s.put(old, 8192, one.data(), 1808) && !s.put(old, 4096, one.data(), 100));
+    const uint32_t next = s.begin(two.size());                // начали другую: прежней дальше нельзя, а она своё закончит
+    CHECK(!s.put(old, 4096, one.data(), 4096) && !s.put(0, 0, two.data(), 4096));
+    CHECK(s.put(next, 0, two.data(), 4096) && !s.size() && s.put(next, 4096, two.data() + 4096, 4096) && holds(two) && !s.put(next, 8192, x, 0));
+    for (int i = 0; i < 6; ++i) { f.left = i; CHECK(!load(two) && !s.size()); f.left = -1; }   // отказ flash на любом шаге
+    CHECK(load(one) && holds(one));
+    CHECK(load(file(store::kMost, 3)) && holds(file(store::kMost, 3)));
+}
+
+void network() {
+    CHECK(net::power("34") == 34 && net::power("8") == 8 && net::power("78") == 78);
+    CHECK(!net::power("") && !net::power("35") && !net::power("84") && !net::power("-4") && !net::power("034") && !net::power("3 "));
+    net::Network n;
+    CHECK(!net::parse(" home \npass word", n) && n.name == "home" && n.password == "pass word");
+    CHECK(!net::parse("cafe\n", n) && n.password.empty());
+    CHECK(net::parse("home", n) && net::parse(" \n12345678", n) && net::parse("home\n1234567", n) && net::parse("", n));
+    CHECK(net::parse(std::string(33, 'a') + "\n12345678", n) && net::parse("a\n" + std::string(64, 'b'), n) && !net::parse(std::string(32, 'a') + "\n" + std::string(63, 'b'), n));
+}
+
+void usbFrames() {
+    const auto pack = [](Bytes body) {
+        Bytes out(body.size() + usb::kAround);
+        std::copy(body.begin(), body.end(), out.begin() + 4);
+        CHECK(usb::wrap(out.data(), body.size(), store::crc32) == out.size());
+        return out;
+    };
+    const auto join = [](std::initializer_list<Bytes> parts) { Bytes all; for (const Bytes& p : parts) all.insert(all.end(), p.begin(), p.end()); return all; };
+    const auto look = [] [[gnu::noinline]] (const Bytes& d) { return usb::letter(d.data(), d.size(), store::crc32); };
+    const Bytes a = pack({2, 0, 9}), text = {'o', 'k', 0xA5, '\n'};
+    CHECK(a == Bytes({0xA5, 0x5A, 3, 0, 2, 0, 9, a[7], a[8], a[9], a[10]}));
+    for (size_t i = 0; i < a.size(); ++i) { const auto l = look(Bytes(a.begin(), a.begin() + i)); CHECK(!l.total && !l.skip); }   // по байту
+    auto l = look(join({text, a, a}));                        // текст впереди, следом ещё кадр
+    CHECK(l.skip == 4 && l.total == a.size() && l.size == 3 && l.body[2] == 9);
+    CHECK(look(text).skip == 4 && look({'x', 0xA5}).skip == 1);   // последний байт может быть началом кадра
+    Bytes bad = a;
+    bad[6] ^= 1;
+    l = look(join({bad, a}));                                 // испорченный пропускается, следующий цел
+    CHECK(l.skip == bad.size() && l.total == a.size());
+    l = look(join({{0xA5, 0x5A, 0, 0, 0xA5, 0x5A, 0xFF, 0xFF}, a}));   // невозможная длина
+    CHECK(l.skip == 8 && l.total == a.size());
+    const Bytes cut = join({Bytes(a.begin(), a.begin() + 6), a});  // хвост не пришёл: пока срок не вышел, это может быть и кадр
+    CHECK(look(join({{0xA5, 0x5A, 200, 0, 1}, a})).total == 0);
+    CHECK(look(Bytes(cut.begin() + 1, cut.end())).total == a.size());
+    const Bytes most = pack(Bytes(usb::kMost, 7));
+    CHECK(look(most).size == usb::kMost && look(pack({4})).size == 1);
+}
+
 int main() {
-    transfers(); matching(); ownCommands(); cutStream(); letters(); broken(); web(); shelf();
+    transfers(); matching(); ownCommands(); cutStream(); letters(); broken(); web(); shelf(); uploads(); network(); usbFrames();
     std::printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

@@ -131,6 +131,8 @@ Nothing else is required: the oscilloscope firmware is already inside this file.
 
 ### Connect the board to Wi-Fi
 
+If you already have the page file `scope.html` on the computer, this can be done [over USB, without a phone](esp32.md#setting-up-wi-fi).
+
 1. From a phone, connect to the **`open-dsoPro`** network, password **`dsopro123`**.
 2. The setup page opens by itself. If it doesn't, open `http://192.168.4.1/wifi`.
 3. Enter the name and password of your 2.4 GHz network, press the connect button and wait until the page says it is done. Write down the address shown there.

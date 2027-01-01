@@ -1,5 +1,6 @@
 // Связь с прибором через ESP32 с wireless-esp8266-dap. Один двоичный кадр WebSocket это одна команда CMSIS-DAP
 // (стандартный набор команд отладчика), ответ приходит таким же кадром. Дальше ESP32 говорит с процессором по SWD.
+// С нашей прошивкой ESP32 те же команды идут и по USB: usb.ts.
 // Каждый обмен ждёт сеть, поэтому обращения к памяти собираются в один кадр.
 import { t } from './lang.ts';
 
@@ -33,12 +34,44 @@ export class TransferError extends Error {
   }
 }
 
+/** Чем команды доходят до ESP32: сообщение туда, сообщение обратно, по порядку. */
+export interface Wire {
+  readonly isOpen: boolean;
+  send(bytes: Uint8Array<ArrayBuffer>): void;
+  close(): void;
+  onmessage: ((reply: Uint8Array) => void) | null;
+  onclose: ((why?: string) => void) | null;                  // why: причина, если она известна
+}
+
+function openWeb(host: string, port: number): Promise<Wire> {
+  return new Promise((ok, fail) => {
+    const ws = new WebSocket(`ws://${host}:${port}/`);
+    ws.binaryType = 'arraybuffer';
+    const wire: Wire = {
+      onmessage: null, onclose: null,
+      get isOpen() { return ws.readyState === WebSocket.OPEN; },
+      send: bytes => ws.send(bytes),
+      close: () => ws.close(),
+    };
+    const timer = setTimeout(() => {
+      fail(new Error(t('dap.noReply')));
+      ws.close();
+    }, 5000);
+    ws.onopen = () => { clearTimeout(timer); ok(wire); };
+    ws.onmessage = e => wire.onmessage?.(new Uint8Array(e.data as ArrayBuffer));
+    ws.onclose = e => {
+      clearTimeout(timer);
+      fail(new Error(t('dap.noConnection')));
+      wire.onclose?.(kRefused[e.code]?.());
+    };
+  });
+}
+
 export class Dap {
   exchanges = 0;                                             // для замера скорости
   onclose: (() => void) | null = null;
-  private readonly ws: WebSocket;
-  private readonly host: string;
-  private readonly port: number;
+  private readonly wire: Wire;
+  private readonly again: () => Promise<Wire>;
   private readonly waiting: { ok: (r: Uint8Array) => void; fail: (e: Error) => void }[] = [];   // ответы приходят по порядку
   private last: Promise<unknown> = Promise.resolve();        // операции идут строго по одной
 
@@ -46,32 +79,25 @@ export class Dap {
   private lost = false;                                      // последний обмен не удался и связь ещё не восстановлена
 
   private gone = t('error.linkLost');
-  private own = false;                                       // на ESP32 наша прошивка: ходить по Wi-Fi можно реже
+  private own = false;                                       // на ESP32 наша прошивка: обмениваться можно реже
 
-  private constructor(ws: WebSocket, host: string, port: number) { this.ws = ws; this.host = host; this.port = port; }
-
-  static open(host: string, port = 3240): Promise<Dap> {
-    return new Promise((ok, fail) => {
-      const ws = new WebSocket(`ws://${host}:${port}/`), dap = new Dap(ws, host, port);
-      ws.binaryType = 'arraybuffer';
-      const timer = setTimeout(() => {
-        fail(new Error(t('dap.noReply')));
-        ws.close();
-      }, 5000);
-      ws.onopen = () => { clearTimeout(timer); ok(dap); };
-      ws.onmessage = e => dap.waiting.shift()?.ok(new Uint8Array(e.data as ArrayBuffer));
-      ws.onclose = e => {
-        clearTimeout(timer);
-        dap.gone = kRefused[e.code]?.() ?? dap.gone;
-        fail(new Error(t('dap.noConnection')));
-        for (const w of dap.waiting.splice(0)) w.fail(new Error(dap.gone));
-        dap.onclose?.();
-      };
-    });
+  private constructor(wire: Wire, again: () => Promise<Wire>) {
+    this.wire = wire;
+    this.again = again;
+    wire.onmessage = reply => this.waiting.shift()?.ok(reply);
+    wire.onclose = why => {
+      this.gone = why ?? this.gone;
+      for (const w of this.waiting.splice(0)) w.fail(new Error(this.gone));
+      this.onclose?.();
+    };
   }
 
-  close() { this.ws.close(); }
-  get isOpen() { return this.ws.readyState === WebSocket.OPEN; }
+  static open(host: string, port = 3240): Promise<Dap> { return Dap.over(() => openWeb(host, port)); }
+  /** connect: как соединиться. Понадобится ещё раз, если связь оборвётся в неудачный момент. */
+  static async over(connect: () => Promise<Wire>): Promise<Dap> { return new Dap(await connect(), connect); }
+
+  close() { this.wire.close(); }
+  get isOpen() { return this.wire.isOpen; }
 
   /** Обмен с памятью прибора. Если прошлый кончился ошибкой, режим доступа мог остаться чужим: сначала восстановить связь. */
   private memory<T>(work: () => Promise<T>): Promise<T> {
@@ -99,9 +125,9 @@ export class Dap {
         this.waiting.push({ ok, fail });
         timer = setTimeout(() => {
           fail(new Error(t('dap.stoppedAnswering')));
-          this.ws.close();                                   // опоздавший ответ достался бы следующей команде
+          this.wire.close();                                 // опоздавший ответ достался бы следующей команде
         }, 5000);
-        this.ws.send(new Uint8Array(bytes));
+        this.wire.send(new Uint8Array(bytes));
       });
       this.exchanges++;
       if (reply[0] !== bytes[0]) throw new Error(t('dap.wrongReply'));
@@ -147,7 +173,7 @@ export class Dap {
     this.close();
     await new Promise(ok => setTimeout(ok, 1000));            // ESP32 работает с одной программой, дать ей заметить обрыв
     try {
-      const again = await Dap.open(this.host, this.port);
+      const again = await Dap.over(this.again);
       try { await again.hold(false); } finally { again.close(); }
       return true;
     } catch { return false; }
