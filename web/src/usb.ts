@@ -19,10 +19,15 @@ interface Serial {
 const serial = (globalThis.navigator as (Navigator & { serial?: Serial }) | undefined)?.serial;
 export const usbWorks = !!serial;
 
+/** Порт, который браузер уже разрешил этой странице, если он один. Спрашивать не нужно. */
+export async function knownPort(): Promise<Port | null> {
+  const known = await serial?.getPorts() ?? [];
+  return known.length === 1 ? known[0] : null;
+}
 /** Порт ESP32. Уже разрешённый берём сразу, иначе спросит браузер. null: пользователь передумал. Только по нажатию. */
 export async function choosePort(): Promise<Port | null> {
-  const known = await serial!.getPorts();
-  if (known.length === 1) return known[0];
+  const known = await knownPort();
+  if (known) return known;
   try { return await serial!.requestPort({ filters: [{ usbVendorId: 0x303A, usbProductId: 0x1001 }] }); } catch (e) {
     if ((e as Error).name === 'NotFoundError') return null;
     throw e;
@@ -45,6 +50,7 @@ export interface Cable extends Wire {
 const kMost = 8193, kAround = 8;
 const kHelloMs = 400, kGreetMs = 8000;                       // открытие порта может перезапустить плату, тогда она отвечает не сразу
 const closing = new WeakMap<Port, Promise<void>>();          // порт закрывается не мгновенно, а открыть его могут тут же
+export const released = (port: Port) => closing.get(port);
 
 export function frame(body: Uint8Array): Uint8Array {
   const out = new Uint8Array(body.length + kAround), view = new DataView(out.buffer);

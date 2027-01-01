@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>open-dsoPro</title>
+<style>
+  /* Цвета те же, что в index.html. */
+  :root {
+    color-scheme: light dark; font: 16px/1.45 "Segoe UI", system-ui, sans-serif;
+    --bg: light-dark(rgb(250 251 253), rgb(8 9 16)); --bar: light-dark(rgb(222 228 238), rgb(20 23 38));   /* тёмный bar на приборе равен bg, здесь чуть светлее */
+    --grid: light-dark(rgb(176 184 200), rgb(62 66 86)); --frame: light-dark(rgb(70 96 130), rgb(96 128 160));
+    --trace: light-dark(rgb(20 60 200), rgb(255 232 40)); --text: light-dark(rgb(16 22 36), rgb(236 240 248)); --muted: light-dark(rgb(86 98 124), rgb(140 150 176));
+    --plaque: light-dark(rgb(188 200 222), rgb(34 46 88)); --plaque-text: light-dark(rgb(18 28 52), rgb(214 224 244));
+    --focus: light-dark(rgb(250 180 40), rgb(240 170 20)); --focus-text: rgb(20 16 4);
+    --ground: light-dark(rgb(0 124 148), rgb(80 214 226)); --trigger: light-dark(rgb(214 84 0), rgb(255 136 40)); --bad: light-dark(rgb(206 24 24), rgb(255 84 76));
+  }
+  * { box-sizing: border-box; min-width: 0; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--text); }
+  h1, h2, h3, p, ol { margin: 0; }
+  h1 { font-size: 20px; }
+  h2 { font-size: 28px; line-height: 1.2; }
+  h3 { font-size: 18px; }
+  header { background: var(--plaque); color: var(--plaque-text); }
+  header > div { display: flex; align-items: center; justify-content: space-between; }
+  header > div, main { max-width: 760px; margin: 0 auto; padding: 12px 20px; }
+  main { display: flex; flex-direction: column; gap: 18px; padding-bottom: 40px; padding-top: 24px; }
+  section { display: flex; flex-direction: column; gap: 14px; border: 1px solid var(--grid); border-radius: 12px; padding: 18px 20px; }
+  button, .button { font: inherit; color: inherit; min-height: 44px; border-radius: 8px; cursor: pointer; padding: 9px 16px; border: 1px solid var(--frame); background: none; text-decoration: none; }
+  button:disabled { opacity: .45; cursor: default; }
+  .main { background: var(--focus); border-color: var(--focus); color: var(--focus-text); font-weight: 600; }
+  .danger { color: var(--bad); border-color: var(--bad); }
+  .hint { color: var(--muted); }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .box { border-left: 4px solid var(--focus); padding: 4px 14px; }
+  ol { padding-left: 22px; }
+  .bad { color: var(--bad); font-weight: 600; }
+  a { color: var(--trace); }
+  progress { width: 100%; height: 12px; accent-color: var(--focus); }
+  :focus-visible { outline: 3px solid var(--trigger); outline-offset: 2px; }
+  #lang button { padding: 6px 12px; border-color: transparent; }
+  #lang button[aria-pressed=true] { background: var(--bg); color: var(--text); }
+</style>
+<header><div>
+  <h1>open-dsoPro</h1>
+  <div id="lang" role="group" data-i18n-label="page.language">
+    <button type="button" lang="ru" title="Русский">RU</button>
+    <button type="button" lang="en" title="English">EN</button>
+  </div>
+</div></header>
+<main>
+  <h2 data-i18n="blank.head"></h2>
+  <p data-i18n="blank.intro"></p>
+  <section>
+    <p data-i18n="blank.cable"></p>
+    <p id="file" class="hint"></p>
+    <p id="noUsb" class="bad" data-i18n="blank.noUsb" hidden></p>
+    <div class="row"><button id="start" class="main" type="button" data-i18n="blank.start" disabled></button></div>
+    <p id="state" role="status"></p>
+    <progress id="progress" max="1" hidden data-i18n-label="blank.head"></progress>
+    <div id="known" class="row" hidden>
+      <button id="update" class="main" type="button" data-i18n="blank.update"></button>
+      <button id="wipe" class="danger" type="button" data-i18n="blank.wipe"></button>
+    </div>
+    <p id="replug" class="box" data-i18n="blank.replug" hidden></p>
+    <ol id="boot" class="box" style="padding-left: 32px" hidden>
+      <li data-i18n="blank.boot1"></li>
+      <li data-i18n="blank.boot2"></li>
+      <li data-i18n="blank.boot3"></li>
+    </ol>
+  </section>
+  <section id="next" hidden>
+    <h3 data-i18n="blank.nextHead"></h3>
+    <p data-i18n="blank.nextWifi"></p>
+    <div class="row"><a class="button main" href="scope.html#wifi" data-i18n="blank.wifi"></a></div>
+    <p data-i18n="blank.nextUsb"></p>
+    <div class="row"><a class="button" href="scope.html" data-i18n="blank.usb"></a></div>
+    <p class="hint" data-i18n="blank.nextScope"></p>
+  </section>
+  <p><a id="guide" data-i18n="blank.guide"></a></p>
+</main>
+<!-- install-main.ts -->

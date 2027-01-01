@@ -8,7 +8,7 @@ import { parseBoard, renew } from './board.ts';
 import { FilePanel, save as saveFile } from './files.ts';
 import { Painter } from './screen.ts';
 import { bind, decimal, type Lang, put, setLang, t } from './lang.ts';
-import { type Cable, choosePort, openUsb, type Port, samePort, usbWorks } from './usb.ts';
+import { type Cable, choosePort, knownPort, openUsb, type Port, samePort, usbWorks } from './usb.ts';
 import { asker, type Ask, type Check, check, join, kPowers, kUsualPower, type Net, NoNet, poor, reason, scan, type Step, tryPower, tunePower } from './wifi.ts';
 import { readVariant2 } from './transfer/image.ts';
 
@@ -30,6 +30,7 @@ const kCodes: Record<string, Key> = {                        // место кл�
   ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', Enter: 'ok', KeyM: 'menu', KeyR: 'run',
   KeyA: 'auto', KeyC: 'acdc', KeyX: 'probe', KeyT: 'trig', KeyH: 'half',
 };
+const wifiWorks = location.protocol !== 'https:';             // со страницы на сайте браузер на плату не пустит: остаётся USB
 const kHostKey = 'open-dsopro-host', kThemeKey = 'open-dsopro-theme', kSlimKey = 'open-dsopro-slim', kLangKey = 'open-dsopro-lang';
 const kRest = 100, kCurveRest = 25;                          // мс между снимками и между кривыми, чтобы прибор успевал и мерить, и рисовать у себя
 
@@ -285,9 +286,9 @@ let missed = false;                                          // раздел о�
 
 function lockButtons() {
   connect.disabled = opening || flashing;
-  host.disabled = opening || flashing || !!link;
+  host.disabled = opening || flashing || !!link || !wifiWorks;
   byUsb.disabled = opening || flashing;
-  byUsb.hidden = !usbWorks || !!link;
+  byUsb.hidden = !usbWorks || !!link || !wifiWorks;
   document.body.dataset.link = opening || flashing ? 'busy' : link ? 'on' : 'off';
   pick.disabled = flashing || opening;
   replace.disabled = busy();
@@ -972,7 +973,9 @@ addEventListener('pagehide', () => link?.dap.close());
 form.onsubmit = e => {
   e.preventDefault();
   if (flashing || opening) return;
-  if (link) drop(() => t('status.disconnected')); else { through(null); void open(); }
+  if (link) drop(() => t('status.disconnected'));
+  else if (!wifiWorks) void pickPort().then(ok => { if (ok) void open(); });
+  else { through(null); void open(); }
 };
 /** Спросить у браузера порт и дальше работать через него. false: порта нет. */
 async function pickPort(): Promise<boolean> {
@@ -1006,3 +1009,8 @@ chooseLang(savedLang === 'en' ? 'en' : 'ru');                 // всегда: �
 // Страницу отдала сама ESP32: тогда и прибор там же.
 host.value = location.protocol === 'http:' ? location.hostname : saved ?? 'dap.local';
 lockButtons();                                               // и показать кнопку USB там, где он есть
+// Со страницы прошивки (install.html) сюда приходят настроить Wi-Fi: порт там уже выбран.
+if (!wifiWorks || location.hash === '#wifi') void knownPort().then(known => {
+  if (known && !port && !opening) through(known);
+  if (location.hash === '#wifi') openTab('settings');
+});

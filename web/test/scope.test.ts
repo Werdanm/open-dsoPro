@@ -14,6 +14,8 @@ import { type Chip, start, type Fake } from './dap-sim.ts';
 import { again, frame, Frames, openUsb } from '../src/usb.ts';
 import { parseBoard, renew } from '../src/board.ts';
 import { type Ask, asker, check, join, Lost, poor, scan, type Step, tryPower, tunePower, worse } from '../src/wifi.ts';
+import { arise, burn, NoBoot, parseWhole, probe } from '../src/install.ts';
+import { type RomPort, romPort } from './rom-port.ts';
 import { usbPort } from './usb-port.ts';
 
 type Work = (scope: Scope, dap: Dap, fake: Fake) => Promise<void>;
@@ -937,11 +939,62 @@ test('Wi-Fi платы: когда стало хуже, а когда плохо
   assert.ok(!poor(c(20)) && !poor(c(18)) && poor(c(17)) && !poor(c(0)));
 });
 
+test('первая прошивка ESP32: какой файл годится', () => {
+  assert.equal(parseWhole(boardFile(0x1234, true)).board.build, '00001234');
+  assert.throws(() => parseWhole(boardFile(1)), /полный файл/);   // одна прошивка, с адреса 0 не запустится
+  assert.throws(() => parseWhole(new Uint8Array(100_000)), /Это не прошивка/);
+});
+
+test('первая прошивка ESP32: чистая плата, не та плата, обрыв', { concurrency: true }, async t => {
+  const whole = parseWhole(boardFile(5, true)), steps = { onErase() {}, onShare() {} };
+  await t.test('записана целиком и стёрта перед записью', async () => {
+    const port = romPort(), seen: number[] = [];
+    await burn(port, whole, { onErase: () => seen.push(-1), onShare: s => seen.push(s) });
+    assert.ok(port.flash.subarray(0, whole.data.length).equals(whole.data));
+    assert.ok(port.flash.subarray(whole.data.length).every(b => b === 0xFF));
+    assert.deepEqual(port.log, ['stub', 'erase', 'write 0', 'close']);
+    assert.deepEqual([seen[0], seen.at(-1)], [-1, 1]);
+  });
+  for (const [name, change, why] of [['другая микросхема', { chip: 9 }, /не ESP32-C3/], ['мало памяти', { size: 21 }, /мало памяти/]] as const) await t.test(name, async () => {
+    const port: RomPort = Object.assign(romPort(), change);
+    await assert.rejects(burn(port, whole, steps), why);
+    assert.ok(port.flash.every(b => b === 0x55));            // ничего не тронуто
+    assert.equal(port.log.at(-1), 'close');
+  });
+  await t.test('не в режиме прошивки', async () => {
+    const port = Object.assign(romPort(), { deaf: true });
+    await assert.rejects(burn(port, whole, steps), NoBoot);
+    assert.equal(port.readable, null);
+  });
+  await t.test('записалось не то', async () => { await assert.rejects(burn(Object.assign(romPort(), { spoil: true }), whole, steps), /прервалась.*MD5/); });
+  await t.test('чистая плата на наше приветствие молчит, порт после этого свободен', async () => {
+    const port = romPort();
+    assert.equal(await probe(port, 500), null);
+    await burn(port, whole, steps);
+  });
+});
+
+test('первая прошивка ESP32: дождаться платы после переподключения', async () => {
+  const fake = await start('sine', 0, true);
+  try {
+    const silent = romPort(), ready = usbPort(`ws://127.0.0.1:${fake.port}/`, fake.store, fake.net);
+    let asked = 0, told = 0;
+    const up = await arise(silent, () => told++, { silentMs: 100, greetMs: 200, every: 50, find: async () => ++asked < 4 ? silent : ready });
+    assert.deepEqual([up.port === ready, up.net.build, told], [true, '00000000', 1]);
+    assert.equal((await probe(ready))?.build, '00000000');
+    await assert.rejects(arise(silent, () => {}, { waitMs: 300, greetMs: 100, every: 50, find: async p => p }), /не отвечает/);
+  } finally { fake.close(); }
+});
+
 test('словари: одни ключи и подстановки, в разметке только известные ключи', async () => {
   const load = async (name: string) => readFile(new URL(`../src/${name}`, import.meta.url), 'utf8');
   const ru: Record<string, string> = JSON.parse(await load('locale/ru.json')), en: Record<string, string> = JSON.parse(await load('locale/en.json'));
   assert.deepEqual(Object.keys(en), Object.keys(ru));
+  for (const l of ['ru', 'en']) {                            // повтор JSON.parse не заметит, а текст подменится
+    const names = [...(await load(`locale/${l}.json`)).matchAll(/^ *"([^"]+)":/gm)].map(m => m[1]);
+    assert.equal(new Set(names).size, names.length, l);
+  }
   const slots = (s: string) => (s.match(/\{\w+\}/g) ?? []).sort();
   for (const key of Object.keys(ru)) assert.deepEqual(slots(en[key]), slots(ru[key]), key);
-  for (const [, key] of (await load('index.html')).matchAll(/data-i18n(?:-label|-alt)?="([^"]*)"/g)) assert.ok(key in ru, key);
+  for (const [, key] of (await load('index.html') + await load('install.html')).matchAll(/data-i18n(?:-label|-alt)?="([^"]*)"/g)) assert.ok(key in ru, key);
 });

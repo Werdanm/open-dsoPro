@@ -2,10 +2,16 @@
 # Тесты здесь не идут: симулятору нужен Windows, а его минуты на бесплатном аккаунте расходуются быстрее. Их гоняет tools/run_tests.sh.
 name: Сборка
 # Запуск вручную (вкладка Actions, «Сборка», Run workflow) или по метке версии, например v0.3. На обычный пуш не запускается.
+# Сайт с первой прошивкой платы публикуется только вручную, с галочкой publish: выбрать там метку выпуска, чтобы версии совпали.
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Опубликовать сайт на GitHub Pages
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -54,6 +60,7 @@ jobs:
             0x0 bootloader.bin 0x8000 partitions.bin \
             0xe000 ~/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin 0x10000 firmware.bin
           ls -l "$GITHUB_WORKSPACE/out"
+          cp "$GITHUB_WORKSPACE/out/esp32c3-full.bin" "$GITHUB_WORKSPACE/web/dist/site/"
 
       # archive: false отдаёт сам файл, без zip.
       - uses: actions/upload-artifact@v7
@@ -62,3 +69,21 @@ jobs:
         with: { path: out/scope.html, archive: false, if-no-files-found: error, retention-days: 30 }
       - uses: actions/upload-artifact@v7
         with: { path: out/esp32c3-full.bin, archive: false, if-no-files-found: error, retention-days: 30 }
+      - uses: actions/upload-pages-artifact@v5
+        if: inputs.publish
+        with: { path: web/dist/site }
+
+  publish:
+    if: inputs.publish
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.site.outputs.page_url }}
+    steps:
+      - id: site
+        uses: actions/deploy-pages@v5
