@@ -11,7 +11,7 @@ const kTicks = 8, kCmd = 12, kArg = 16, kKeyMask = 20, kKeyMs = 24, kStage = 28,
 const kHead = (kData - kFull) / 4, kDataWords = 640 / 4;
 const kRunning = 8;                                          // board::Stage: запуск закончен
 const kTicksPerMs = 120_000 / 4096;
-const Cmd = { Info: 1, Shot: 2, Files: 5, Get: 6, Curve: 8, Delete: 9 } as const;
+const Cmd = { Info: 1, Shot: 2, Files: 5, Get: 6, Curve: 8, Delete: 9, Calibrate: 11 } as const;
 const Kind = { Text: 1, OldPixels: 2, OldFill: 3, Bytes: 5, Picture: 8, Columns: 9 } as const;
 
 export const kWidth = 320, kHeight = 240;
@@ -23,6 +23,9 @@ const sleep = (ms: number) => new Promise<void>(ok => setTimeout(ok, ms));
 class BadShot extends Error {}                                // пришло не всё, стоит спросить ещё раз
 
 export type StoredFile = { number: number; ext: 'png' | 'gz'; size: number; crc?: number };   // crc не говорит только старая прошивка
+/** Поправки вольт: пять ступеней и щуп X10, 0,1%. uv: микровольт на код без поправок. reading: замер на ступени, пока он идёт. */
+export type Calibration = { trims: number[]; uv: number[]; x10: number; zero: string; error?: string;
+  reading?: { gain: number; seen: number; codes: number; min: number; max: number } };
 const fileKey = (f: StoredFile) => f.number << 2 | (f.ext === 'png' ? 1 : 2);   // fileKey и FileKind в src/core/files.hpp
 
 function join(parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
@@ -170,6 +173,19 @@ export class Scope {
   }
 
   info() { return this.command(() => this.words(Cmd.Info, 1)); }
+
+  /** Поправки и, если велено, дело. Все дела можно повторять: после сбоя связи так и будет. null: прошивка старая и этого не умеет. */
+  calibration(what?: 'end' | 'zero' | { gain: number } | { write: readonly number[] }): Promise<Calibration | null> {
+    const arg = !what ? 0 : what === 'end' ? 1 : what === 'zero' ? 3 : 'gain' in what ? 8 + what.gain : 2;
+    const data = typeof what === 'object' && 'write' in what ? what.write.map(v => v >>> 0) : [];
+    return this.command(async () => {
+      const r = await this.words(Cmd.Calibrate, 1, arg, data), n = (name: string) => Number(r.get(name));
+      if (!r.has('probe')) return null;
+      return { trims: [0, 1, 2, 3, 4].map(i => n(`v${i}`)).concat(n('probe')), uv: [0, 1, 2, 3, 4].map(i => n(`u${i}`)), x10: n('x10'),
+               zero: r.get('zero')!, error: r.get('error'),
+               reading: n('gain') < 0 ? undefined : { gain: n('gain'), seen: n('seen'), codes: n('mean_q8') / 256, min: n('min'), max: n('max') } };
+    });
+  }
 
   /** Файлы на приборе, новые первыми. free: свободно килобайт, старая прошивка этого не говорит. */
   files(): Promise<{ list: StoredFile[]; free: number | null }> {

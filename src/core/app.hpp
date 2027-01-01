@@ -48,6 +48,12 @@ public:
     void menuValue(MenuItem item, char* out) const;       // что написано справа от пункта
     const char* removeFile(uint32_t key, const uint32_t* crc = nullptr);   // nullptr = удалён, иначе почему нет: roll, missing, changed, flash
     const char* resetSettings();            // Defaults по команде с ПК; nullptr = сброшены, foreign = в секторе чужое, не тронуто
+    // Калибровка с ПК. Прибор только меряет и хранит поправки, считает их ПК. Отказ: слово для ответа, nullptr = сделано.
+    void watchVolts(int gain);              // мерить постоянное напряжение на этой ступени, пока ПК спрашивает
+    void endVolts() { if (auto_ == Auto::Volts) cancelAuto(); }
+    const char* writeVolts(const int32_t (&v)[6]);        // пять ступеней и щуп, 0,1%
+    const char* adjustZero();               // как Zero adjust в меню; чем кончилось, скажет reportCalibration
+    void reportCalibration(remote::Text& t);
     void requestShot() { shotAt_ = hal::now() | 1; }   // снимок экрана для ПК
     void report(remote::Text& t) const;     // состояние словами «имя=число»
     bool reportScreen(remote::Text& t) const;             // всё, кроме кривой и надписей, для рисования на ПК; false: экран так не описать
@@ -61,6 +67,7 @@ public:
     bool x10() const { return x10_; }
     bool fieldDone() const { return drawX_ >= fieldEnd(); }   // последний начатый кадр дорисован
     bool showsPicture() const { return picture_; }
+    bool stateIsCal() const { return auto_ == Auto::Volts; }
     bool inMemory() const { return recLive_; }
     bool drawing() const { return dirty_ || fieldDirty_ || drawX_ < fieldEnd(); }
     const View& view() const { return view_; }
@@ -85,7 +92,8 @@ public:
     static constexpr int kBlind = -2;       // вместо доли: импульсный триггер сработать не может
 
 private:
-    enum class Auto : uint8_t { Off, Fast, Slow, Time, Zero };
+    enum class Auto : uint8_t { Off, Fast, Slow, Time, Zero, Volts };
+    enum class ZeroEnd : uint8_t { None, Done, Signal, NotSaved, Canceled };
     enum Part : uint32_t {
         PState = 1, PTime = 2, PMemory = 4, PVolt = 8, PBattery = 16,
         PMode = 32, PProbe = 64, PCoupling = 128, PTrigger = 256,
@@ -121,9 +129,10 @@ private:
     void autosetStep();
     bool autosetRange();
     void zeroStep();
+    void startZero();
     void zeroProbe();                       // выставить ЦАП или ступень для следующего замера
     void measured();                        // цифры обновились
-    void saveCal(const char* done, bool force = false);
+    bool saveCal(const char* done, bool force = false);
     bool confirm(MenuItem item, const char* question);   // true со второго нажатия подряд
     void redrawVolts();
     Saved toSave() const;
@@ -379,6 +388,11 @@ private:
     // Подстройка нуля: шаги 0 и 1 ищут код ЦАП для двух кодов АЦП, шаги 2..6 меряют ноль ступеней.
     int zeroAt_ = 0, dacLo_ = 0, dacHi_ = 0, dacFound_[2] = {};
     Calibration newCal_;
+    ZeroEnd zeroEnd_ = ZeroEnd::None;       // чем кончилась последняя подстройка нуля
+    // Auto::Volts: последний замер для ПК.
+    uint8_t voltsGain_ = 0, voltsMin_ = 0, voltsMax_ = 0;
+    uint16_t voltsMeanQ8_ = 0, voltsSeen_ = 0;            // и сколько их было, 0 = ещё ни одного
+    uint32_t voltsAsked_ = 0;               // когда ПК спрашивал, такты / 2^20
 
     Scene scene_;
     static constexpr int kTexts = 20;

@@ -3,7 +3,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <random>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -1264,7 +1266,7 @@ static void voltsAreRight() {
             app.press(KeyProbe);
             const int g = kRanges[app.range()].gain;
             const double ratio = double(kUvPerCodeX10[g]) / kUvPerCode[g];
-            CHECK(ratio == 22);                               // измерено на приборе: одно на всех ступенях и не 10
+            CHECK(ratio == 23);                               // измерено на приборе: одно на всех ступенях и не 10
             CHECK(std::fabs(double(app.toUv(int(app.measurement().meanQ8))) - uv * ratio) < 30);   // отброшенный микровольт × 24
             runFor(app, 300);                                 // и на новых записях то же
             CHECK(std::fabs(double(app.toUv(int(app.measurement().meanQ8))) - 1e6 * ratio) < kUvPerCodeX10[g]);
@@ -1793,6 +1795,107 @@ static void settingsStorage() {
     alien.offer(v);
     wait(alien, 5);
     CHECK(sim::setPrograms == 0 && sim::setErases == 0);
+}
+// Поправка щупа, записанная при делении 22, после обновления значит те же вольты.
+static void oldProbeTrimIsKept() {
+    sim::reset();
+    Calibration c = loadCalibration();
+    c.probe = 50;
+    CHECK(saveCalibration(c) && sim::calSector[25] == 23 && loadCalibration().probe == 50);
+    const auto asOld = [](int probe) {                     // так писала прежняя прошивка
+        sim::calSector[25] = 0xFF;
+        sim::calSector[36] = uint8_t(probe >> 8); sim::calSector[37] = uint8_t(probe);
+        const uint32_t sum = crc32(sim::calSector + 16, 32, crc32(sim::calSector, 6));
+        for (int i = 0; i < 4; ++i) sim::calSector[48 + i] = uint8_t(sum >> (24 - 8 * i));
+    };
+    for (const int old : {40, -100, 200, -200}) {
+        asOld(old);
+        const int now = loadCalibration().probe;
+        CHECK(now == -kVoltsLimit || std::abs((1000 + now) * 23 - (1000 + old) * 22) <= 12);
+    }
+    asOld(0);
+    CHECK(loadCalibration().probe == 0);                   // не подстраивали: остаётся новое деление
+}
+// Калибровка с ПК: замер на ступени, запись, ноль. Настройки прибора при этом свои.
+static void pcCalibrates() {
+    const auto ask = [](App& app, uint32_t arg, std::vector<int32_t> data = {}) {
+        for (size_t i = 0; i < data.size() * 4; ++i) remoteBox.data[i] = reinterpret_cast<const uint8_t*>(data.data())[i];
+        remoteBox.full = 0;
+        remoteBox.arg = arg;
+        remoteBox.cmd = uint32_t(remote::Cmd::Calibrate);
+        remote::service(app, [](remote::Text&) {});
+        CHECK(remoteBox.full == 2 && remoteBox.kind == uint32_t(remote::Kind::Text) && remoteBox.bytes < sizeof(remote::Box::data));
+        std::map<std::string, std::string> out;
+        std::istringstream in(std::string(reinterpret_cast<const char*>(const_cast<const uint8_t*>(remoteBox.data)), remoteBox.bytes));
+        for (std::string line; std::getline(in, line);) out[line.substr(0, line.find('='))] = line.substr(line.find('=') + 1);
+        remoteBox.full = 0;
+        return out;
+    };
+    const double volts[5] = {18, 9, 4, 1.8, 0.4};
+    App& app = freshApp("dc");
+    app.press(KeyCoupling); app.press(KeyUp); app.press(KeyTrig);   // AC, другой предел, Normal: ничего из этого мешать не должно
+    runFor(app, 300);
+    const int range = app.range();
+    const TrigMode mode = app.mode();
+    int32_t want[6] = {0, 0, 0, 0, 0, 15};
+    for (int g = 0; g < 5; ++g) {
+        sim::gainError[g] = 1.03 + g * 0.01;
+        sim::setSignal([v = volts[g]](double) { return v; });
+        ask(app, 8 + g);
+        for (int i = 0; i < 20; ++i) { runFor(app, 100); ask(app, 0); }   // спрашивают: замер продолжается
+        auto r = ask(app, 8 + g);
+        CHECK(r["gain"] == std::to_string(g) && std::stoi(r["seen"]) > 5 && std::stoi(r["min"]) > 128 && std::stoi(r["max"]) < 255);
+        const double codes = std::stod(r["mean_q8"]) / 256, k = volts[g] * 1e6 / (codes * std::stod(r["u" + std::to_string(g)]));
+        CHECK(codes > 90 && std::fabs(k * sim::gainError[g] - 1) < 0.01);
+        want[g] = int32_t(std::lround((k - 1) * 1000));
+    }
+    CHECK(app.calibration().volts[0] == 0 && sim::calWrites == 0);
+    auto r = ask(app, 2, {want, want + 6});
+    CHECK(!r.count("error") && r["v4"] == std::to_string(want[4]) && r["probe"] == "15" && r["gain"] == "4" && sim::calWrites == 1);
+    CHECK(loadCalibration().volts[3] == want[3] && loadCalibration().probe == 15);
+    runFor(app, 300);
+    CHECK(ask(app, 1)["gain"] == "-1");
+    CHECK(app.running() && app.range() == range && app.mode() == mode && !app.x10());
+    app.press(KeyTrig); app.press(KeyTrig); app.press(KeyCoupling);   // Auto, DC
+    while (kRanges[app.range()].gain != 3) app.press(KeyUp);
+    sim::setSignal([](double) { return 1.8; });
+    runFor(app, 800);
+    CHECK(std::fabs(double(app.toUv(int(app.measurement().meanQ8))) - 1.8e6) < 20'000);
+
+    CHECK(ask(app, 2, {0, 0, 0, 0, 201, 0})["error"] == "range" && app.calibration().volts[3] == want[3]);
+    ask(app, 9);
+    runFor(app, 300);
+    app.press(KeyOk);                                      // на приборе нажали кнопку: он снова в руках человека
+    CHECK(ask(app, 0)["gain"] == "-1");
+    ask(app, 9);
+    runFor(app, 4000);
+    CHECK(app.stateIsCal());
+    runFor(app, 2000);                                     // страницу закрыли
+    CHECK(!app.stateIsCal() && app.running());
+
+    CHECK(ask(app, 3)["zero"] == "busy");                  // на входе 1,8 В
+    runFor(app, 4000);
+    CHECK(ask(app, 0)["zero"] == "signal");
+    sim::setSignal([](double) { return 0.0; });
+    sim::gainOffset[2] = 5;
+    ask(app, 10);                                          // прямо из замера
+    runFor(app, 100);
+    ask(app, 3);
+    runFor(app, 4000);
+    r = ask(app, 0);
+    CHECK(r["zero"] == "done" && std::abs(app.zeroTrim(2) - 5) <= 1 && r["v1"] == std::to_string(want[1]));
+    ask(app, 3);
+    runFor(app, 100);
+    app.press(KeyOk);
+    CHECK(ask(app, 0)["zero"] == "canceled");
+    sim::calSector[3000] = 1;
+    const int before = sim::calWrites;
+    CHECK(ask(app, 2, {0, 0, 0, 0, 0, 0})["error"] == "foreign" && ask(app, 3)["error"] == "foreign" && sim::calWrites == before);
+    CHECK(app.calibration().volts[3] == want[3]);
+    sim::calSector[3000] = 0xFF;
+    sim::flashBroken = true;
+    CHECK(ask(app, 2, {0, 0, 0, 0, 0, 0})["error"] == "flash");
+    sim::flashBroken = false;
 }
 static void calibrationStorage() {
     sim::reset();
@@ -6828,7 +6931,7 @@ int main(int argc, char** argv) {
         {"averagedDotsStayDots", averagedDotsStayDots}, {"messagesAreLarge", messagesAreLarge}, {"rareEventStaysInPlace", rareEventStaysInPlace},
         {"fadeTakesItsTime", fadeTakesItsTime}, {"unevenEventIsNotLost", unevenEventIsNotLost},
         {"partialFrameIsWhole", partialFrameIsWhole}, {"closedMenuLeavesNothing", closedMenuLeavesNothing}, {"beamAloneIsCheap", beamAloneIsCheap}, {"quietWaitIsNotRedrawn", quietWaitIsNotRedrawn}, {"stopAfterSilenceIsAlive", stopAfterSilenceIsAlive}, {"persistenceMeasuresTheLast", persistenceMeasuresTheLast}, {"stillPartSeesEverything", stillPartSeesEverything}, {"widthLineMoves", widthLineMoves}, {"holdoffKeepsItsTime", holdoffKeepsItsTime}, {"settingsBeforeWaiting", settingsBeforeWaiting},
-        {"pcDeletesFiles", pcDeletesFiles}, {"pcResetIsDefaults", pcResetIsDefaults}, {"pcPressIsNotLost", pcPressIsNotLost}, {"curveIsTheScreen", curveIsTheScreen}, {"curveSparesTheCapture", curveSparesTheCapture},
+        {"pcDeletesFiles", pcDeletesFiles}, {"pcResetIsDefaults", pcResetIsDefaults}, {"pcCalibrates", pcCalibrates}, {"oldProbeTrimIsKept", oldProbeTrimIsKept}, {"pcPressIsNotLost", pcPressIsNotLost}, {"curveIsTheScreen", curveIsTheScreen}, {"curveSparesTheCapture", curveSparesTheCapture},
         {"randomKeysAreSafe", randomKeysAreSafe}};
     for (const T& t : tests) {
         if (argc > 1 && !std::strstr(argv[1], t.name)) continue;   // можно назвать нужные тесты

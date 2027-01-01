@@ -28,7 +28,7 @@ class Memory {
       for (let e; (e = this.text.indexOf('\x1a')) >= 0; this.text = this.text.slice(e + 1)) this.waiting.shift()!(this.text.slice(0, e));
     });
   }
-  private async run(command: string) {
+  async run(command: string) {
     this.s.write(`set c [catch {${command}} r]; format "%d %s" $c $r\x1a`);
     const r = await new Promise<string>(ok => this.waiting.push(ok));
     if (r[0] !== '0') throw new Error(r);
@@ -242,6 +242,7 @@ export class Chip {
 
 export type Fake = {
   chip: Chip;
+  volts(v: number): Promise<unknown>;                        // постоянное напряжение на входе
   port: number;
   writes: number[];                                          // адреса, куда писала страница
   exchanges: number;                                         // сколько было обменов с памятью
@@ -493,7 +494,7 @@ export async function start(signal: string | null = 'sine', port = 0, own = fals
   });
   await new Promise<void>(ok => server.listen(port, '127.0.0.1', ok));
   const fake: Fake = {
-    port: (server.address() as AddressInfo).port, chip, writes: [], exchanges: 0, late: null, fail: null, store, net, serve,
+    port: (server.address() as AddressInfo).port, chip, volts: v => mem!.run(`volts ${v}`), writes: [], exchanges: 0, late: null, fail: null, store, net, serve,
     hangUp() { for (const s of sockets) s.destroy(); },
     close() { server.close(); server.closeAllConnections(); for (const s of sockets) s.destroy(); sim?.kill(); },
   };

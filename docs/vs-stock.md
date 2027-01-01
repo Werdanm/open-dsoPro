@@ -9,7 +9,7 @@ the two were not compared side by side on the same signal.
 
 | | Stock | open-dsoPro |
 |---|---|---|
-| **Verified on a device** | **yes, production firmware** | [yes, on one scope](developer-guide.md#testing-on-real-signals): trigger, frequency, signal shape. Volts have not been checked against a multimeter |
+| **Verified on a device** | **yes, production firmware** | [yes, on one scope](developer-guide.md#testing-on-real-signals): trigger, frequency, signal shape. Volts were compared [with a multimeter](hardware-limits.md#voltage-accuracy) |
 | **Capture** | | |
 | Reading the ADC | by the processor, in a loop | **DMA** (a block that writes samples to memory by itself), 20 MSa/s by the processor |
 | Highest sample rate | 20 MSa/s | 20 MSa/s as a setting, 15 without it |
@@ -39,7 +39,7 @@ the two were not compared side by side on the same signal.
 | Saving waveforms | **up to 300**, viewing and deleting, but [only 310 curve points](storage.md#why-stock-keeps-300-recordings-and-we-keep-4070) | **the whole recording and a PNG screenshot**, viewing and deleting, but room for 40...70 pairs |
 | Settings after power-off | only the menu items are saved | **all are saved:** menu, timebase, V/div, trigger, probe, AC/DC |
 | Zero line calibration | offset and travel, one for all ranges | the same, **plus a correction at every step** |
-| Voltage calibration | no, the factors are fixed in the code | **by a known voltage**, separately for the X10 probe |
+| Voltage calibration | no, the factors are fixed in the code | **by a known voltage**, separately for the X10 probe, on the scope or from the page |
 | Battery charge | a bar in 5% steps, lightning when charging | **percent**, lightning when charging; not verified on the board |
 | Self-test | factory one | by a button, with ADC speed and DMA losses |
 | Control from a computer and a phone | no | **[a page in the browser](developer-guide.md#control-from-a-browser) over Wi-Fi through an ESP32-C3:** live screen, buttons, files, CSV, updating; the same from the command line |

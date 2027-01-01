@@ -125,7 +125,7 @@ choose it in Menu, Display, Popup. [More](docs/screen.md#popup-with-the-new-valu
 
 - Up to 20 million samples per second, timebase from 100 ns to 50 s per division, slow signals roll across the screen.
 - **Peak** doesn't lose short pulses on a slow timebase (a 2 µs pulse in the picture), **HD** averages out noise.
-- Zero and voltage calibration. Arrows with a button held down change settings without the menu.
+- Zero and voltage [calibration](docs/storage.md#calibration) by a multimeter, on the scope or from the page. Arrows with a button held down change settings without the menu.
 - Menu in English and Russian, dark and light themes.
 
 ![Peak catches a 2 µs pulse](docs/peak.png) ![Trigger menu](docs/menu.png) ![Light theme](docs/light.png)
@@ -204,7 +204,7 @@ Version 0.5, running on a real scope since 24.12.2026.
 - **Returning to stock from the page**, from a copy taken from the same scope, worked there on 30.12.2026 too.
 - **The whole path on version 0.4** was completed on the same scope on 31.12.2026: flashing the ESP32-C3 from scratch, returning to stock, the copies and installing open-dsoPro again.
 - **Flashing the ESP32-C3 from the page, Wi-Fi setup and control over USB, updating the board itself** were verified on 01.01.2027.
-- **Not verified:** voltage accuracy against a multimeter.
+- **Volts** were compared with a multimeter on one scope on 01.01.2027: before calibration they were 0.2–3% too high, on 0.1 and 0.05 V/div 9%. Volts were calibrated from the page on the same scope.
 
 [Test results](docs/developer-guide.md#soakpy-results)
 

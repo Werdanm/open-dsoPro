@@ -104,6 +104,16 @@
   #part { height: 300px; cursor: grab; }
   #place { display: block; width: 100%; min-height: 32px; margin: 0; accent-color: var(--frame); }
   #picture { display: block; width: 100%; max-width: 640px; image-rendering: pixelated; border-radius: 8px; }
+  #calList { list-style: none; }
+  #calList li { border-bottom: 1px solid var(--grid); }
+  .calHead { display: grid; grid-template-columns: 20px minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1.2fr); gap: 10px; align-items: center; width: 100%; border: 0; text-align: left; }
+  .calHead[aria-expanded=true] { background: var(--plaque); color: var(--plaque-text); }
+  .calHead[aria-expanded=true] .hint { color: inherit; }
+  .calHead .bad { color: var(--bad); font-weight: 600; }
+  .calTaken { font-weight: 600; }
+  .calBody { padding: 14px 16px 18px 46px; }
+  .calLine { gap: 12px 32px; align-items: end; }
+  .calLive { min-width: 120px; font-size: 26px; font-weight: 600; font-variant-numeric: tabular-nums; }
   progress { width: 100%; height: 14px; accent-color: var(--focus); }
   [role=status]:empty:not(#status) { display: none; }
   code { padding: 2px 6px; border-radius: 4px; background: var(--bar); overflow-wrap: anywhere; }
@@ -125,6 +135,9 @@
     .open #burger i:nth-child(3) { transform: translateY(-7px) rotate(-45deg); }
     main { padding: 0 12px 24px; }
     .card { padding: 14px; }
+    .calHead { grid-template-columns: 16px minmax(0, 1fr) minmax(0, 1.2fr); padding: 8px; }
+    .calHead > :last-child { grid-column: 2 / -1; }
+    .calBody { padding: 12px 8px 16px; }
     #keys button { font-size: 13px; }
     #part { height: 240px; }
   }
@@ -139,6 +152,7 @@
   <nav id="tabs" role="tablist" data-i18n-label="page.sections" aria-orientation="vertical">
     <button role="tab" id="tab-screen" aria-controls="page-screen" aria-selected="true"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M5 12h3l2-4 4 8 2-4h3"/></svg><span class="label" data-i18n="page.screen"></span></button>
     <button role="tab" id="tab-files" aria-controls="page-files" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span class="label" data-i18n="page.files"></span></button>
+    <button role="tab" id="tab-calibration" aria-controls="page-calibration" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18a9 9 0 1 1 16 0M12 14l4-5"/><circle cx="12" cy="14" r="1.5"/></svg><span class="label" data-i18n="cal.title"></span></button>
     <button role="tab" id="tab-firmware" aria-controls="page-firmware" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></svg><span class="label" data-i18n="page.firmware"></span></button>
     <button role="tab" id="tab-stock" aria-controls="page-stock" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg><span class="label" data-i18n="page.stock"></span></button>
     <button role="tab" id="tab-settings" aria-controls="page-settings" aria-selected="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h8M18 7h2M4 17h2M12 17h8"/><circle cx="15" cy="7" r="3"/><circle cx="9" cy="17" r="3"/></svg><span class="label" data-i18n="page.settings"></span></button>
@@ -211,6 +225,26 @@
         <div class="row"><button id="csv" class="main" data-i18n="page.downloadCsv"></button><button id="gz" data-i18n="page.downloadGz"></button></div>
       </div>
       <div id="shotBox" class="stack"><img id="picture" data-i18n-alt="page.scopeScreenshot"><div class="row"><button id="png" class="main" data-i18n="page.downloadPng"></button></div></div>
+    </div>
+  </section>
+
+  <section id="page-calibration" role="tabpanel" aria-labelledby="tab-calibration" class="stack" style="max-width: 820px" hidden>
+    <h2 data-i18n="cal.title"></h2>
+    <p id="calStatus" role="status"></p>
+    <div class="card stack">
+      <h3 data-i18n="cal.zeroTitle"></h3>
+      <p data-i18n="cal.zeroHint"></p>
+      <div class="row"><button id="calZero" type="button" disabled data-i18n="cal.zeroButton"></button></div>
+    </div>
+    <div class="card stack">
+      <h3 data-i18n="cal.voltsTitle"></h3>
+      <p data-i18n="cal.voltsHint"></p>
+      <ul id="calList"></ul>
+      <div class="row">
+        <button id="calSave" type="button" class="main" disabled data-i18n="cal.save"></button>
+        <button id="calUndo" type="button" disabled data-i18n="cal.undo"></button>
+      </div>
+      <p class="hint" data-i18n="cal.safety"></p>
     </div>
   </section>
 

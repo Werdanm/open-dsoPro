@@ -123,6 +123,7 @@ std::string generate(const char* line) {
 namespace {
 std::string run(const std::string& c) {
     if (c.rfind("gen ", 0) == 0) return generate(c.c_str() + 4);
+    if (c.rfind("volts ", 0) == 0) { sim::setSignal([v = std::atof(c.c_str() + 6)](double) { return v; }); return "0 ok"; }   // любое: ЦАП генератора выше 3,3 В не даёт
     char name[32] = {};
     unsigned addr = 0, width = 0;
     int used = 0;

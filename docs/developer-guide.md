@@ -56,6 +56,9 @@ python tools/scope.py sweep=out
 | `unlock=spi.bin` | remove read protection. **Erases the internal flash**, requires a copy of the SPI flash |
 | `program`, `program=file.bin` | flash the built firmware or a file and verify. Foreign firmware is first saved to `before-….bin` |
 | `crash` | the scope crashed or hung: where and why. Don't switch the power off before this |
+| `cal` | voltage corrections |
+| `cal=5:0.404` | the multimeter shows 0.404 V at the input: adjust step 5 and save. 1...5 are the steps from 10 to 0.1 V/div with the probe at X1, 6 is the probe itself at X10 |
+| `zero` | adjust zero and save, disconnect the probe |
 | `phase` | check the moment of reading the ADC, short the input |
 
 - **The screenshot is sent compressed** (runs of identical pixels, lossless): about 50 exchanges with the scope instead of 940.
@@ -93,7 +96,7 @@ The same firmware also works [over USB](esp32.md#over-usb), then the page is ope
   it repeats the screen pixel by pixel, and then that is what gets saved.
 - The beam brightness in Phosphor mode is approximate on the page: it is estimated from the column height, while the scope computes it from the recording.
   Persistence is accumulated on the page and contains only the curves that reached it, so it is better to look for a rare event on the scope itself.
-- Sections on the left panel: “Screen”, “Files”, “Firmware”, “Stock”, “Settings”. The button with three bars collapses the panel to icons, on a narrow screen it opens the list of sections. The light on the connect button: gray no connection, yellow busy, green connected. The settings hold the ESP32 address, the theme (light, dark or as in the system; the colors are taken from the scope) and the [Wi-Fi of the board](esp32.md#setting-up-wi-fi): network, link quality, transmit power. The scope buttons and keys
+- Sections on the left panel: “Screen”, “Files”, “Calibration”, “Firmware”, “Stock”, “Settings”. The button with three bars collapses the panel to icons, on a narrow screen it opens the list of sections. The light on the connect button: gray no connection, yellow busy, green connected. The settings hold the ESP32 address, the theme (light, dark or as in the system; the colors are taken from the scope) and the [Wi-Fi of the board](esp32.md#setting-up-wi-fi): network, link quality, transmit power. The scope buttons and keys
   work only in the “Screen” section, in the others the curve isn't requested. The “Firmware” section updates [the scope](#updating-the-firmware-from-the-page) and [the ESP32 itself](esp32.md#updating-the-esp32-itself).
 - **The page language** is switched by the RU and EN buttons at the bottom of the side panel, on a narrow screen in the list of sections. The choice is remembered, the connection to the scope isn't broken.
   An error message already shown may stay in the previous language. The language of the scope itself is set on it separately.
@@ -101,6 +104,7 @@ The same firmware also works [over USB](esp32.md#over-usb), then the page is ope
 - **Viewing a recording:** the whole of it at the top, the part marked by the frame below. Zoom with the wheel and buttons, shift with the mouse, a finger or the slider. Under the cursor are the time from the trigger and the voltage.
 - **CSV table:** the whole recording or only the visible part. The Excel variant has a comma in numbers and `;` between columns, as Russian Excel expects. The plain one has a point and a comma.
   Columns: time and volts, for Peak the minimum and maximum. Without the page a similar table is made by `python tools/scope.py csv=dso12.gz`.
+- **Calibration** of zero and volts by a multimeter: [the procedure](storage.md#calibration). Needs firmware with the `Calibrate` command. The scope only measures and stores, the page computes the corrections.
 - **Deleting** asks for confirmation and touches only the named files, stock recordings stay. The scope gives the number of a deleted file to the next one,
   so the checksum is verified together with the number: a new file under an old number won't be deleted. The scope doesn't delete during a roll: erasing would break it.
   On timebases faster than 20 ms/div reading and deleting restart the capture. Deleting needs firmware with the `Delete` command.
@@ -342,8 +346,8 @@ JetBrains Mono, [OFL 1.1](../src/core/font/OFL.txt) license. To rebuild: `tools/
 | What | Where it comes from |
 |---|---|
 | Button codes | the order in the factory test of stock, the labels from a photo of the case |
-| Volts per division | gain_const of stock and 40 px per division (this is how stock computes Vpp), see `scales.hpp`. On the scope (X1) the steps 5 and 10, 2 and 1 V/div gave 2.63, 2.53 and 2.56 V on the same signal: they agree within 4%. Not checked against a multimeter |
-| X10 probe | divides by about 22 and not by 10, the same at all steps. On the scope on 27.12.2026 by comparison with X1: 21.6 at 1 V/div and 22.5 at 5 V/div. Stock has 23.0...24.0, which overstates. Not checked against a multimeter |
+| Volts per division | gain_const of stock and 40 px per division (this is how stock computes Vpp), see `scales.hpp`. On the scope (X1) the steps 5 and 10, 2 and 1 V/div gave 2.63, 2.53 and 2.56 V on the same signal: they agree within 4%. With a multimeter on 01.01.2027: [0.2...8.9% too high](hardware-limits.md#voltage-accuracy) before calibration |
+| X10 probe | divides by about 23 and not by 10, the same at all steps. On the scope on 01.01.2027 with a multimeter at 30 V: 22.9 ± 1%. Stock has its own number at each step, 23.0...24.0. The earlier 22 came from a comparison with X1, spoiled by the 0.1 V/div step |
 | PC9 = OE of the ADC | the battery measurement code and the TLC5510 datasheet |
 | PA3 = AC/DC, polarity | in stock it is one when the label says DC, `setAcCoupling`. **Confirmed on the scope:** in DC a constant voltage is visible, in AC it falls to zero within a few seconds |
 | The moment of reading the ADC | the datasheet, `kReadPhase` in `hal_gd32.cpp` |

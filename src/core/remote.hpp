@@ -8,12 +8,17 @@ namespace dso { class App; class Acquisition; struct TextItem; }
 
 namespace remote {
 
-enum class Cmd : uint32_t { None, Info, Shot, Record, Flash, Files, Get, Put, Curve, Delete, Reset };
+enum class Cmd : uint32_t { None, Info, Shot, Record, Flash, Files, Get, Put, Curve, Delete, Reset, Calibrate };
 // Info: arg 0 = прибор, 1 = плата. Get: arg = ключ файла. Put: arg = размер записи, которую пришлёт ПК.
 // Files: строки «номер.png=размер» и «номер.png.crc=сумма», новые первыми, в конце free=килобайт. Delete: arg = ключ файла, в начале data его сумма
 // из списка: под тем же номером мог появиться другой файл. В ответе deleted=1 или error=.
 // Reset: то же, что Menu, System, Defaults. В ответе reset=1 или error=foreign: в секторе настроек чужое, стереть его можно только с прибора.
 // Прошивка без этой команды отвечает пустым End.
+// Calibrate: поправки вольт. arg 0 = только прочитать, 1 = закончить замер, 2 = записать шесть слов из data: ступени 0...4 и щуп, 0,1%,
+// 3 = подстроить ноль, 8 + ступень = мерить на ней постоянное напряжение; без вопросов 5 с прибор возвращается к работе. В ответе
+// всегда поправки v0...v4 и probe, цена кода без поправок u0...u4, деление щупа x10, zero= чем кончилась подстройка нуля, gain=
+// на какой ступени меряем, -1 = нет; во время замера ещё seen= номер замера, mean_q8= среднее от нуля, коды × 256, min= и max=.
+// Отказ добавляет error=: range, foreign (в секторе чужое, см. Zero adjust), flash.
 enum class Kind : uint32_t { Text = 1, Samples = 4, Bytes, End, Need, Picture, Columns };   // 2 и 3 были у несжатых снимков
 // Need: прибор просит байты [x, x + w). ПК кладёт их в data и обнуляет full.
 // Picture: снимок. Каждый обмен с ПК по Wi-Fi ждёт сеть, поэтому куски отдаются только полными, а картинка

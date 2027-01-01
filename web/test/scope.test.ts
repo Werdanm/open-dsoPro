@@ -9,7 +9,8 @@ import { Dap } from '../src/dap.ts';
 import { imageCrc, inspect, installed, installOverStock, moreRam, parseImage, parseStock, restoreFlash, update } from '../src/flash.ts';
 import { copySpi, haltAtStart, keyEmpty, letRun, sameDevice, restoreSpi, StillHeld } from '../src/stock.ts';
 import { NoAnswer, NoStore, putStored, stored } from '../src/store.ts';
-import { type Key, Scope, unpack } from '../src/scope.ts';
+import { type Calibration, type Key, Scope, unpack } from '../src/scope.ts';
+import { kSteps, parseVolts, solve, uvPerCode } from '../src/calibration.ts';
 import { type Chip, start, type Fake } from './dap-sim.ts';
 import { again, frame, Frames, openUsb } from '../src/usb.ts';
 import { parseBoard, renew } from '../src/board.ts';
@@ -113,6 +114,46 @@ test('кривая: захват не перезапускается, меню �
   await tap(scope, 'run');
   assert.equal((await read()).fields.get('state'), 'STOP');
   assert.deepEqual((await read()).beam, (await read()).beam);
+}));
+
+test('калибровка: замер каждой ступени, щуп, запись, ноль', () => session(async (scope, _dap, fake) => {
+  const first = (await scope.calibration())!, uv = (await scope.info()).get('uv_div');
+  assert.deepEqual([first.trims, first.reading, first.x10], [[0, 0, 0, 0, 0, 0], undefined, 23]);
+  const trims = first.trims.slice();
+  for (const [i, s] of kSteps.entries()) {
+    const wrong = 1 + (i - 3) / 50;                          // на столько врёт прибор
+    await fake.volts(s.probe ? s.volts / 23 : s.volts);
+    let c = (await scope.calibration({ gain: s.gain }))!;
+    await sleep(300);                                        // замер мог начаться до нового напряжения
+    const readings = [], seen = new Set([(await scope.calibration())!.reading!.seen]);
+    for (const from = Date.now(); readings.length < 3; await sleep(20)) {
+      assert.ok(Date.now() - from < 8000, `ступень ${i}: замеров ${readings.length}`);
+      const r = (c = (await scope.calibration())!).reading!;
+      assert.equal(r.gain, s.gain);
+      if (!seen.has(r.seen)) { seen.add(r.seen); readings.push(r); }
+    }
+    const got = solve(c, i, readings, s.volts * wrong, trims), before = trims[s.probe ? 3 : 0];
+    assert.ok(typeof got === 'number', `ступень ${i}: ${got}`);
+    const want = s.probe ? wrong / (1 + before / 1000) : wrong;
+    assert.ok(Math.abs(got - (want - 1) * 1000) < 12, `ступень ${i}: ${got}`);
+    trims[s.probe ? 5 : i] = got;
+    assert.ok(Math.abs(readings[0].codes * uvPerCode(c, i, trims) / 1e6 / (s.volts * wrong) - 1) < 0.01);
+  }
+  fake.fail = () => { fake.fail = null; return 1; };         // обрыв посреди записи: повторяется сама
+  const saved = (await scope.calibration({ write: trims }))!;
+  assert.deepEqual([saved.trims, saved.error], [trims, undefined]);
+  assert.equal((await scope.calibration('end'))!.reading, undefined);
+  assert.equal((await scope.info()).get('uv_div'), uv, 'предел вернулся');
+  assert.equal((await scope.calibration({ write: [0, 0, 0, 0, 0, 999] }))!.error, 'range');
+  const zero = async () => {
+    let c = (await scope.calibration('zero'))!;
+    for (const from = Date.now(); c.zero === 'busy' && Date.now() - from < 15_000; await sleep(50)) c = (await scope.calibration())!;
+    return c;
+  };
+  assert.equal((await zero()).zero, 'signal');
+  await fake.volts(0);
+  const done = await zero();
+  assert.deepEqual([done.zero, done.trims], ['done', trims]);
 }));
 
 test('файлы: список, скачивание, удаление', () => session(async (scope, _dap, fake) => {
@@ -558,6 +599,22 @@ test('на быстром SWD прибор молчит, на медленном
     await Scope.find(dap);
     dap.close();
   } finally { fake.close(); }
+});
+
+test('калибровка: что вводят и от чего отказ', () => {
+  for (const [text, volts] of [['1,8', 1.8], [' 0.404 ', 0.404], ['18', 18], ['.4', 0.4], ['4,', 4], ['', null], ['0', null], ['-3', null], ['1,8 В', null], ['1.2.3', null], ['1e3', null]] as const)
+    assert.equal(parseVolts(text), volts, text);
+  const c: Calibration = { trims: [0, 0, 0, 0, 0, 0], uv: [182750, 92000, 38000, 18500, 4255], x10: 23, zero: 'none' };
+  const at = (codes: number, swing = 2) => [{ codes, min: 128 + Math.round(codes) - swing / 2, max: 128 + Math.round(codes) + swing / 2 }];
+  assert.equal(solve(c, 4, at(101.9), 0.404, c.trims), -68);   // замер на приборе 01.01.2027
+  assert.equal(solve(c, 4, at(101.9), 0.404, [0, 0, 0, 0, -92, 0]), -68, 'прежняя поправка не мешает');
+  assert.equal(solve(c, 5, at(73.2), 30, [0, 0, 0, -32, 0, 77]), -5);
+  assert.equal(solve(c, 4, at(126), 0.5, c.trims), 'cal.clipped');
+  assert.equal(solve(c, 4, at(20), 0.08, c.trims), 'cal.tooLow');
+  assert.equal(solve(c, 4, at(-90), 0.4, c.trims), 'cal.reversed');
+  assert.equal(solve(c, 4, at(90, 40), 0.4, c.trims), 'cal.unstable');
+  assert.equal(solve(c, 4, [...at(90), ...at(94)], 0.4, c.trims), 'cal.unstable');
+  assert.equal(solve(c, 4, at(94), 4, c.trims), 'cal.tooFar');
 });
 
 test('испорченный снимок', () => {

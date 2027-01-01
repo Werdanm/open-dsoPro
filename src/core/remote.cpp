@@ -276,6 +276,22 @@ void service(dso::App& app, void (*board)(Text&)) {
             send(Kind::Text, 0, 0, 0, 0, t.data(), t.size(), true);
             return;
         }
+        case Cmd::Calibrate: {
+            const char* why = nullptr;
+            if (arg == 1) app.endVolts();
+            if (arg == 2) {
+                int32_t v[6];
+                for (int i = 0; i < 24; ++i) reinterpret_cast<uint8_t*>(v)[i] = remoteBox.data[i];
+                why = app.writeVolts(v);
+            }
+            if (arg == 3) why = app.adjustZero();
+            if (arg >= 8 && arg < 13) app.watchVolts(int(arg - 8));
+            Text t;
+            app.reportCalibration(t);
+            if (why) t.add("error", why);
+            send(Kind::Text, 0, 0, 0, 0, t.data(), t.size(), true);
+            return;
+        }
         case Cmd::Curve:
             feed = app.capturing();
             sendCurve(app);

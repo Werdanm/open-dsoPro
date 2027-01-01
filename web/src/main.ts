@@ -5,6 +5,7 @@ import { copySpi, haltAtStart, keyEmpty, letRun, restoreSpi, sameDevice, type Sp
 import { crc32, type Image, inspect, installed, installOverStock, interrupted, moreRam, parseImage, parseStock, restoreFlash, update } from './flash.ts';
 import { NoAnswer, NoStore, putStored, stored } from './store.ts';
 import { parseBoard, renew } from './board.ts';
+import { CalibrationPanel } from './calibration.ts';
 import { FilePanel, save as saveFile } from './files.ts';
 import { Painter } from './screen.ts';
 import { bind, decimal, type Lang, put, setLang, t } from './lang.ts';
@@ -17,8 +18,8 @@ const form = $<HTMLFormElement>('form'), host = $<HTMLInputElement>('host'), con
 const status = $('status'), speed = $('speed'), screen = $<HTMLCanvasElement>('screen'), pad = $<HTMLFieldSetElement>('keys');
 const shot = $<HTMLButtonElement>('shot'), live = $<HTMLInputElement>('live'), save = $<HTMLButtonElement>('save');
 
-const files = new FilePanel();
-const kTabs = ['screen', 'files', 'firmware', 'stock', 'settings'] as const;
+const files = new FilePanel(), calibration = new CalibrationPanel();
+const kTabs = ['screen', 'files', 'calibration', 'firmware', 'stock', 'settings'] as const;
 let tab: typeof kTabs[number] = 'screen';
 const theme = $<HTMLSelectElement>('theme');
 
@@ -75,6 +76,7 @@ function setLink(next: typeof link) {
   if (next) $('idle').hidden = true;                         // дальше на экране остаётся последняя картинка
   lockButtons();
   files.setScope(next?.scope ?? null);
+  calibration.setScope(next?.scope ?? null);
 }
 
 function drop(message: () => string, bad = false) {
@@ -231,6 +233,7 @@ function openTab(next: typeof tab) {
   $('tabs').style.setProperty('--i', String(kTabs.indexOf(tab)));
   setMenu(false);
   files.setVisible(tab === 'files');
+  calibration.setVisible(tab === 'calibration');
   void showFirmware();
   void showNet();
 }

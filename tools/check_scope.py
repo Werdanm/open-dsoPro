@@ -226,6 +226,15 @@ with tempfile.TemporaryDirectory() as d:
     assert r.returncode == 0 and 'tb_ns = 2000000000' in r.stdout and 'state = ROLL' in r.stdout, r.stdout + r.stderr
     r = session(port + 2, 'sine', f('truth.png'), 'record=' + f('no.csv'))
     assert r.returncode != 0 and 'STOP' in r.stderr, 'запись на ходу должна быть отклонена'
+    # Калибровка: на входе 1 В, а «мультиметр» показывает 0,98 В. Щуп X10 делит на 23.
+    r = session(port + 7, 'dc', f('truth.png'), 'cal=4:0.98', 'cal=6:23', 'cal', 'info')
+    assert r.returncode == 0 and 'menu = 0' in r.stdout and 'state = CAL' not in r.stdout, r.stdout + r.stderr
+    last = [x for x in r.stdout.splitlines() if x.endswith('%')][-6:]
+    step, probe = (float(x.split(': ')[1][:-1]) for x in (last[3], last[5]))
+    assert abs(step + 2) < 1 and abs(probe - 2) < 1 and last[0].endswith('+0.0%'), r.stdout
+    for n, (act, why) in enumerate((('cal=1:1', 'мало'), ('cal=5:1', 'обрезан'), ('zero', 'сигнал'), ('cal=7:1', 'нужно cal='))):
+        r = session(port + 8 + n, 'dc', f('truth.png'), act)
+        assert r.returncode != 0 and why in r.stderr, act + ': ' + r.stdout + r.stderr
     # Файлы: сохранить на приборе (долгое 1X/10X, затем Both), забрать, вернуть обратно, открыть.
     r = session(port + 5, 'sine', f('truth.png'), 'tb=200us', 'wait300', 'run', 'wait200', f'record={f("live.csv")}', f'shot={f("live.png")}',
                 'probe+', 'down*2', 'ok', 'wait6000', 'files', 'get=1', 'info', 'put=dso1.gz', 'files', 'menu', 'down*4', 'ok*3', 'wait300',

@@ -153,7 +153,7 @@ void App::applyFrontEnd() {
 
 bool App::tape() const { return mode_ == TrigMode::Auto && tb_ >= kRollFrom && auto_ == Auto::Off; }
 
-SamplePlan App::plan() const { return plan(auto_ == Auto::Zero ? 11 : tb_); }
+SamplePlan App::plan() const { return plan(auto_ >= Auto::Zero ? 11 : tb_); }
 
 SamplePlan App::plan(int tb) const {
     const bool usual = auto_ == Auto::Off;  // автонастройке хватает обычного захвата
@@ -408,7 +408,7 @@ void App::keepShown() {
     if (average_.frames() && last_.lost) return;          // такой кадр в среднее не взяли и не показали: прежний ценнее
     kept_.clear();
     // Подстройка нуля начинается, когда last_ ещё событие. Свои записи она сама сюда не пускает.
-    if (!recLive_ || mode_ != TrigMode::Normal || (auto_ != Auto::Off && auto_ != Auto::Zero) || mapOn_ || !last_.length) return;
+    if (!recLive_ || mode_ != TrigMode::Normal || (auto_ != Auto::Off && auto_ < Auto::Zero) || mapOn_ || !last_.length) return;
     const uint64_t from = hal::now();
     kept_.keep(last_, (windowCycles(viewTb_) << 16) / kWaveW / last_.period, tapeEnd(last_) ? kWaveW : runTrigX_, set_.average || average_.frames());
     keptUs_ = uint32_t((hal::now() - from) / hal::kCyclesPerUs);
@@ -666,11 +666,20 @@ void App::onRecord() {
     afterSilence_ = fast_ && running_ && !stopping_ && auto_ == Auto::Off && mode_ == TrigMode::Normal && last_.triggered && !remeasure_ && !textDirty_ &&
                     meas_.valid && hal::now() - lastTrig_ > 1000 * kMs;
     if (last_.triggered) lastTrig_ = hal::now();
-    if (auto_ == Auto::Zero) {
+    if (auto_ >= Auto::Zero) {
         meas_ = measure(last_, 0, last_.length);
         wholeOk_ = false;
         recLive_ = false;                                 // это не сигнал: спрятанному событию такая запись не замена
-        zeroStep();
+        if (auto_ == Auto::Zero) zeroStep();
+        else {
+            if (meas_.valid && !last_.lost) {
+                voltsMeanQ8_ = uint16_t(meas_.meanQ8);
+                voltsMin_ = uint8_t(meas_.min);
+                voltsMax_ = uint8_t(meas_.max);
+                if (!++voltsSeen_) voltsSeen_ = 1;
+            }
+            restart();
+        }
         lateText_ = true;                                 // кривая на экране не от подстройки, цифры вернём ей
         if (kept_.empty()) meas_ = {};
         return;
@@ -871,8 +880,9 @@ void App::zeroStep() {
     }
     if (bad || zeroAt_ == 7) {
         auto_ = Auto::Off;
+        zeroEnd_ = ZeroEnd::Signal;
         if (bad) toast(tr("Remove the signal first", "Сначала снимите сигнал"_ru));
-        else { cal_ = newCal_; saveCal(tr("Zero adjusted", "Ноль подстроен"_ru), calForce_); }
+        else { cal_ = newCal_; zeroEnd_ = saveCal(tr("Zero adjusted", "Ноль подстроен"_ru), calForce_) ? ZeroEnd::Done : ZeroEnd::NotSaved; }
         recUv_ = uvPerCode(recGain_);
         applyFrontEnd();
     } else {
@@ -881,11 +891,90 @@ void App::zeroStep() {
     restart();
 }
 
-void App::saveCal(const char* done, bool force) {
+void App::startZero() {
+    menu_.go(MenuPage::Closed);
+    run();
+    auto_ = Auto::Zero;
+    zeroEnd_ = ZeroEnd::None;
+    zeroAt_ = 0;
+    dacLo_ = 0;
+    dacHi_ = 4095;
+    newCal_ = cal_;
+    hal::setAcCoupling(false);
+    zeroProbe();
+}
+
+// ---------------------------------------------------------------- калибровка с ПК
+
+// Настройки прибора не трогаем: ступень и ноль ставим прямо на входе, а в конце cancelAuto возвращает свои.
+void App::watchVolts(int gain) {
+    voltsAsked_ = uint32_t(hal::now() >> 20);
+    if (auto_ == Auto::Volts && voltsGain_ == gain) return;   // повтор после сбоя связи
+    closePopup();
+    if (picture_) closePicture();
+    cancelAuto();
+    menu_.go(MenuPage::Closed);
+    run();
+    auto_ = Auto::Volts;
+    voltsGain_ = uint8_t(gain);
+    voltsSeen_ = 0;
+    hal::setAcCoupling(false);
+    hal::setGain(gain);
+    hal::setGroundCode(128 + cal_.trim[gain]);
+    dirty_ |= PBars | PMenuAll;
+}
+
+const char* App::writeVolts(const int32_t (&v)[6]) {
+    for (const int32_t x : v) if (x < -kVoltsLimit || x > kVoltsLimit) return "range";
+    if (calibrationForeign()) return "foreign";           // стереть чужое разрешает человек: об этом спрашивает Zero adjust в меню
+    for (int i = 0; i < 5; ++i) cal_.volts[i] = int16_t(v[i]);
+    cal_.probe = int16_t(v[5]);
+    if (!viewing_) recUv_ = uvPerCode(recGain_);          // у файла своя калибровка
+    const bool saved = saveCal(tr("Volts saved", "Вольты записаны"_ru));
+    if (running_ && auto_ == Auto::Off) applyFrontEnd();
+    redrawVolts();
+    settingChanged(false);
+    return saved ? nullptr : "flash";
+}
+
+const char* App::adjustZero() {
+    if (auto_ == Auto::Zero) return nullptr;              // повтор после сбоя связи
+    if (calibrationForeign()) return "foreign";
+    closePopup();
+    if (picture_) closePicture();
+    cancelAuto();
+    calForce_ = false;
+    startZero();
+    dirty_ |= PBars | PMenuAll;
+    return nullptr;
+}
+
+void App::reportCalibration(remote::Text& t) {
+    char name[4] = "v0";
+    for (const int16_t v : cal_.volts) { t.add(name, v); ++name[1]; }
+    t.add("probe", cal_.probe);
+    name[0] = 'u'; name[1] = '0';
+    for (const int32_t uv : kUvPerCode) { t.add(name, uv); ++name[1]; }
+    t.add("x10", kProbeX10);
+    t.add("zero", auto_ == Auto::Zero ? "busy" : zeroEnd_ == ZeroEnd::Done ? "done" : zeroEnd_ == ZeroEnd::Signal ? "signal" :
+                  zeroEnd_ == ZeroEnd::NotSaved ? "flash" : zeroEnd_ == ZeroEnd::Canceled ? "canceled" : "none");
+    const bool on = auto_ == Auto::Volts;
+    t.add("gain", on ? voltsGain_ : -1);
+    if (!on) return;
+    voltsAsked_ = uint32_t(hal::now() >> 20);
+    t.add("seen", voltsSeen_);
+    t.add("mean_q8", int(voltsMeanQ8_) - (128 + cal_.trim[voltsGain_]) * 256);
+    t.add("min", voltsMin_);
+    t.add("max", voltsMax_);
+}
+
+bool App::saveCal(const char* done, bool force) {
     calDirty_ = false;
     acq_.stop();                                          // запись идёт десятки миллисекунд, поток всё равно порвался бы
-    toast(saveCalibration(cal_, force) ? done : !force && calibrationForeign() ? tr("NOT SAVED: Zero adjust", "Сперва Подстройка нуля"_ru) : tr("Set, but NOT SAVED", "Задано, НЕ ЗАПИСАНО"_ru));
+    const bool saved = saveCalibration(cal_, force);
+    toast(saved ? done : !force && calibrationForeign() ? tr("NOT SAVED: Zero adjust", "Сперва Подстройка нуля"_ru) : tr("Set, but NOT SAVED", "Задано, НЕ ЗАПИСАНО"_ru));
     if (running_) pending_ = true;
+    return saved;
 }
 
 // ---------------------------------------------------------------- кнопки
@@ -923,7 +1012,8 @@ void App::setMode(TrigMode m) {
 
 void App::cancelAuto() {
     if (auto_ == Auto::Off) return;
-    if (auto_ != Auto::Zero) {                            // пробные масштаб и развёртка никому не нужны
+    if (auto_ == Auto::Zero) zeroEnd_ = ZeroEnd::Canceled;
+    if (auto_ < Auto::Zero) {                             // пробные масштаб и развёртка никому не нужны
         restore(before_);
         acq_.stop();
         recLive_ = false;                                 // и запись, снятая с ними, тоже
@@ -1485,15 +1575,7 @@ void App::menuAction(MenuItem item, int dir) {
             if (dir) return;
             calForce_ = calibrationForeign();
             if (calForce_ && !confirm(item, eraseQuestion())) return;
-            menu_.go(MenuPage::Closed);
-            run();
-            auto_ = Auto::Zero;
-            zeroAt_ = 0;
-            dacLo_ = 0;
-            dacHi_ = 4095;
-            newCal_ = cal_;
-            hal::setAcCoupling(false);
-            zeroProbe();
+            startZero();
             return;
         case I::Volts: {                                  // со щупом X10 подстраиваем щуп, без него ступень
             if (!dir) return;
@@ -2002,6 +2084,8 @@ void App::closePicture() {
 
 // ---------------------------------------------------------------- главный цикл
 
+constexpr uint32_t kVoltsPatience = uint32_t(uint64_t(hal::kCpuHz) * 5 >> 20);   // страница спрашивает несколько раз в секунду
+
 void App::tick() {
     pollKeys();
     const uint64_t t = hal::now();
@@ -2019,6 +2103,7 @@ void App::tick() {
     updateState(t);
     // Пишем один раз, когда с пункта ушли, а не на каждое нажатие.
     if (calDirty_ && menu_.item(menu_.row) != MenuItem::Volts) saveCal(tr("Volts saved", "Вольты записаны"_ru));
+    if (auto_ == Auto::Volts && uint32_t(t >> 20) - voltsAsked_ > kVoltsPatience) cancelAuto();   // страницу закрыли
     if (shotAt_ && shotDue(t)) sendShot();
     if (menu_.page == MenuPage::Save && !running_ && !askTold_) {
         askTold_ = true;
@@ -2082,7 +2167,7 @@ const char* App::stateLabel(uint16_t& color) const {
     const Theme& t = theme();
     color = t.run;
     if (!running_) { color = t.stop; return viewing_ ? "FILE" : "STOP"; }
-    if (auto_ != Auto::Off) { color = t.wait; return auto_ == Auto::Zero ? "ZERO" : "SET"; }
+    if (auto_ != Auto::Off) { color = t.wait; return auto_ == Auto::Zero ? "ZERO" : auto_ == Auto::Volts ? "CAL" : "SET"; }
     if (mode_ == TrigMode::Auto && tb_ >= kRollFrom) return "ROLL";
     if (mode_ != TrigMode::Single && lastTrig_ && hal::now() - lastTrig_ < windowCycles(tb_) * 2 + 400 * kMs) return "T'D";
     if (mode_ == TrigMode::Auto) return "AUTO";

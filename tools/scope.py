@@ -15,6 +15,9 @@
   python tools/scope.py --under-reset program           прошить поверх стока; прежнюю прошивку сначала сохранит
   python tools/scope.py program=stock.bin               вернуть сохранённую
   python tools/scope.py crash                прибор завис или упал: где именно. Питание не выключать
+  python tools/scope.py cal                  поправки вольт; cal=5:0.404 на входе 0,404 В по мультиметру: подстроить ступень 5 и записать.
+                                             1...5 ступени от 10 до 0,1 В/дел, щуп в X1; 6 сам щуп, в X10
+  python tools/scope.py zero                 подстроить ноль и записать, щуп отключить
   python tools/scope.py phase                проверить момент чтения АЦП, вход замкнуть
   python tools/scope.py --esp32 dap.local program       любое действие без ST-Link, по Wi-Fi через ESP32
 
@@ -32,7 +35,7 @@ MAGIC = (0x4F736444, 0x31786F42)
 FIELDS = ['magic0', 'magic1', 'ticks', 'cmd', 'arg', 'keyMask', 'keyMs', 'stage', 'full', 'kind', 'x', 'y', 'w', 'h', 'bytes']
 OFFSET = {n: i * 4 for i, n in enumerate(FIELDS)}
 HEAD, DATA_WORDS = len(FIELDS), 640 // 4
-CMD = dict(info=1, shot=2, record=3, flash=4, files=5, get=6, put=7, curve=8, delete=9, reset=10)
+CMD = dict(info=1, shot=2, record=3, flash=4, files=5, get=6, put=7, curve=8, delete=9, reset=10, calibrate=11)
 TEXT, OLD_PIXELS, OLD_FILL, SAMPLES, BYTES, END, NEED, PICTURE = range(1, 9)
 KINDS = {'png': 1, 'gz': 2}                                    # FileKind в src/core/files.hpp
 KEYS = ['acdc', 'up', 'menu', 'run', 'left', 'ok', 'right', 'auto', 'probe', 'down', 'trig', 'half']
@@ -372,6 +375,72 @@ class Scope:
             k, _, v = line.partition('=')
             out[k] = int(v) if re.fullmatch(r'-?\d+', v) else v
         return out
+
+    def calibrate(self, arg=0, data=()):
+        """Cmd::Calibrate, см. src/core/remote.hpp. Возвращает ответ словарём."""
+        if data:
+            self.ocd.write(self.box + HEAD * 4, *(v & 0xFFFFFFFF for v in data))
+        text = b''.join(p[5] for p in self.ask('calibrate', arg) if p[0] == TEXT).decode()
+        out = {k: int(v) if re.fullmatch(r'-?\d+', v) else v for k, _, v in (line.partition('=') for line in text.splitlines())}
+        if not out:
+            raise Error('прошивка в приборе старая и этой команды не знает')
+        if 'error' in out:
+            raise Error({'foreign': 'в секторе калибровки чужие данные, стереть их разрешают на приборе: System, Zero adjust',
+                         'range': 'поправка больше 20%'}.get(out['error'], 'поправки не записались во флеш, действуют до выключения'))
+        return out
+
+    def cal(self, what=''):
+        names = ['10 и 5 В/дел', '2 В/дел', '1 В/дел', '0,5 и 0,2 В/дел', '0,1 и 0,05 В/дел', 'щуп X10']
+        if what:
+            m = re.fullmatch(r'([1-6]):(\d+(?:\.\d+)?)', what)
+            if not m or not float(m[2]):
+                raise Error('нужно cal=СТУПЕНЬ:ВОЛЬТЫ, например cal=5:0.404')
+            row, volts = int(m[1]) - 1, float(m[2])
+            gain, got, seen, last = 3 if row == 5 else row, [], 0, time.time()
+            r = self.calibrate(8 + gain)
+            try:
+                while len(got) < 6:                                          # первый замер мог начаться на прежней ступени
+                    r = self.calibrate()
+                    if r['gain'] != gain or time.time() - last > 10:
+                        raise Error('замер прерван: на приборе нажали кнопку, или он не меряет')
+                    if r['seen'] != seen:
+                        seen, last = r['seen'], time.time()
+                        if seen:
+                            got.append((r['mean_q8'] / 256, r['min'], r['max']))
+                    self.wait(20)
+            finally:
+                self.calibrate(1)
+            got = got[1:]
+            codes = sum(g[0] for g in got) / len(got)
+            if min(g[1] for g in got) == 0 or max(g[2] for g in got) == 255:
+                raise Error('сигнал обрезан: напряжение велико для этой ступени')
+            if max(g[2] - g[1] for g in got) > 24 or max(g[0] for g in got) - min(g[0] for g in got) > 2:
+                raise Error('напряжение меняется или сильно пульсирует')
+            if codes < 40:
+                raise Error(f'напряжение мало для этой ступени: {codes:.1f} шага АЦП, нужно хотя бы 40')
+            trims = [r[f'v{i}'] for i in range(5)] + [r['probe']]
+            uv = r[f'u{gain}'] * (r['x10'] * (1 + trims[gain] / 1000) if row == 5 else 1)
+            new = round((volts * 1e6 / (codes * uv) - 1) * 1000)
+            if abs(new) > 200:
+                raise Error(f'расхождение {new / 10:+.1f}%, больше 20%: проверь напряжение и положение щупа')
+            print(f'{names[row]}: {trims[row] / 10:+.1f}% -> {new / 10:+.1f}%, {codes:.2f} шага АЦП')
+            trims[row] = new
+            r = self.calibrate(2, trims)
+            if [r[f'v{i}'] for i in range(5)] + [r['probe']] != trims:
+                raise Error('поправки прочитались не такими, как записаны')
+        else:
+            r = self.calibrate()
+        for name, v in zip(names, [r[f'v{i}'] for i in range(5)] + [r['probe']]):
+            print(f'{name}: {v / 10:+.1f}%')
+
+    def zero(self):
+        r, last = self.calibrate(3), time.time()
+        while r['zero'] == 'busy' and time.time() - last < 20:
+            self.wait(100)
+            r = self.calibrate()
+        if r['zero'] != 'done':
+            raise Error({'signal': 'на входе есть сигнал: отключи щуп', 'flash': 'ноль не записался во флеш'}.get(r['zero'], 'подстройка нуля прервана'))
+        print('ноль подстроен и записан')
 
     def pixels(self):
         """Экран прибора: 320×240 точек RGB565 по строкам."""
@@ -850,6 +919,10 @@ def main():
                     print(f'{k} = {v}')
             elif act == 'phase':
                 phase(scope)
+            elif name == 'cal' and (value or act == 'cal'):
+                scope.cal(value)
+            elif act == 'zero':
+                scope.zero()
             elif act == 'files':
                 for number, ext, size in scope.files():
                     print(f'{number}.{ext}  {size}')

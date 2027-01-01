@@ -5,6 +5,7 @@
 
 #include "core/crc.hpp"
 #include "core/hal.hpp"
+#include "core/scales.hpp"
 
 namespace dso {
 namespace {
@@ -46,9 +47,12 @@ Calibration loadCalibration() {
     if (!ours(d)) return c;
     p = d + kOurs + 4;
     for (int8_t& t : c.trim) t = int8_t(getBe(p, 1));
-    ++p;
+    const uint32_t base = getBe(p, 1);
     for (int16_t& v : c.volts) v = int16_t(std::clamp<int>(int16_t(getBe(p, 2)), -kVoltsLimit, kVoltsLimit));
-    c.probe = int16_t(std::clamp<int>(int16_t(getBe(p, 2)), -kVoltsLimit, kVoltsLimit));
+    int probe = int16_t(getBe(p, 2));
+    // Ноль значит «не подстраивали»: тому нужно новое деление, а не прежнее.
+    if (base == 0xFF && probe) probe = ((1000 + probe) * 22 + kProbeX10 / 2) / kProbeX10 - 1000;
+    c.probe = int16_t(std::clamp(probe, -kVoltsLimit, kVoltsLimit));
     c.stockOffset = uint16_t(getBe(p, 2));
     c.stockScale = getBe(p, 4);
     return c;
@@ -71,7 +75,7 @@ bool saveCalibration(Calibration& c, bool force) {
     std::memcpy(p, kMagic, 4);
     p += 4;
     for (const int8_t t : c.trim) putBe(p, uint8_t(t), 1);
-    ++p;
+    putBe(p, uint32_t(kProbeX10), 1);
     for (const int16_t v : c.volts) putBe(p, uint16_t(v), 2);
     putBe(p, uint16_t(c.probe), 2);
     putBe(p, c.stockOffset, 2);

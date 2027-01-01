@@ -95,9 +95,29 @@ Cursors and STOP are not remembered. **System, Defaults** restores the factory s
 
 ## Calibration
 
-Both are in the **System** menu. First zero, then volts.
+First zero, then volts. Both can be done from the page in the browser or on the scope itself.
 
-**Zero adjust.** Disconnect the probe and USB, press OK, wait about two seconds. The scope measures which DAC code
+**From the page.** Section “Calibration” of the [page](developer-guide.md#control-from-a-browser), a multimeter and a DC source are needed.
+Zero has its own button: unplug the probe, but leave the ESP32 cord in the scope, the connection goes through it. With this cord zero on the scope was off by only half an ADC step on 01.01.2027. For volts there are six rows, one voltage each: the amplifier before the ADC has five steps, other ranges only draw the same signal at another scale.
+
+| Row | Apply | What is adjusted |
+|---|---|---|
+| 1 | about 18 V, 20 V at most | 10 and 5 V/div |
+| 2 | about 9 V | 2 V/div |
+| 3 | about 4 V | 1 V/div |
+| 4 | about 1.8 V | 0.5 and 0.2 V/div |
+| 5 | about 0.4 V | 0.1 and 0.05 V/div |
+| 6 | about 30 V, probe switch at X10 | the X10 probe, all ranges |
+
+Open a row, apply the voltage, type in what the multimeter shows and press “Measure”. The exact value doesn't matter, the rows are independent.
+Nothing is written until you press “Save to the scope”. If row 4 changes, the probe has to be measured again: it is measured on that step.
+While a row is open, the scope shows `CAL`, its settings come back afterwards. If the source doesn't go down to 0.4 V, use a divider of two resistors
+and connect the multimeter where the probe is. Connect over Wi-Fi and power the ESP32 from a power bank: [grounds may be connected](hardware-limits.md#5-safety).
+The same from the PC: `scope.py cal`. Volts were calibrated this way on the scope on 01.01.2027, the zero button and `scope.py cal` were checked only in the simulator.
+
+**On the scope.** Both are in the **System** menu.
+
+**Zero adjust.** Disconnect the probe and the charger, press OK, wait about two seconds. The scope measures which DAC code
 (the DAC shifts the signal) gives which ADC code, then the zero correction at each of the five gain steps.
 If there is a signal at the input, it refuses: `Remove the signal first`.
 
@@ -111,9 +131,10 @@ If there is a signal at the input, it refuses: `Remove the signal first`.
 
 **Where it is stored.** In the external flash at `0x13B000`, the same place as in stock. The first 6 bytes are in its format,
 so after a return to stock it will read the new zero. The corrections follow in the same sector, together with the original
-stock numbers and a checksum. It is written after `Zero adjust` and when you leave the `V` item,
+stock numbers and a checksum. It is written after `Zero adjust`, when you leave the `V` item and by the button on the page,
 then verified. If that failed: `Set, but NOT SAVED`, the corrections work until power-off.
 
+- The division of the X10 probe was 22 before, now it is 23. A probe correction made earlier is converted, so the volts stay the same.
 - Calibration in stock itself erases the whole sector, and our corrections are lost.
 - If the power is lost while writing (a fraction of a second), there will be no calibration left: repeat both.
 - If the sector holds something unknown (including a fragment of such a record), the firmware won't erase it by itself: you will see `NOT SAVED: Zero adjust`.
