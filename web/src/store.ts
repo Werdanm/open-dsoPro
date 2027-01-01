@@ -3,7 +3,7 @@
 // Файл всегда загружается в память целиком и сверяется: стирать прибор, пока он не здесь, нельзя.
 import { type Image, parseImage } from './flash.ts';
 import { t } from './lang.ts';
-import { type Cable, kGet, kPiece, kPut } from './usb.ts';
+import { type Cable, type kBoard, kGet, kPiece, kPut } from './usb.ts';
 
 /** Плата ответила, но прошивку не хранит или не показывает этой странице. */
 export class NoStore extends Error {}
@@ -63,15 +63,16 @@ async function giveWifi(address: string, data: Uint8Array<ArrayBuffer>): Promise
   const r = await ask(address, AbortSignal.timeout(90_000), data);
   return r.ok ? null : r.text().catch(() => String(r.status));
 }
-async function giveCable(cable: Cable, data: Uint8Array): Promise<string | null> {
+export async function giveCable(cable: Cable, kind: typeof kPut | typeof kBoard, data: Uint8Array, onShare = (_share: number) => {}): Promise<string | null> {
   for (let at = 0; at < data.length; at += kPiece) {
     const piece = data.subarray(at, at + kPiece), body = new Uint8Array(8 + piece.length), head = new DataView(body.buffer);
     head.setUint32(0, data.length, true);
     head.setUint32(4, at, true);
     body.set(piece, 8);
     let r: Uint8Array;
-    try { r = await cable.ask(kPut, body); } catch { throw new NoAnswer(t('store.putLost'), true); }
+    try { r = await cable.ask(kind, body); } catch { throw new NoAnswer(t('store.putLost'), true); }
     if (r[0] !== 0) return new TextDecoder().decode(r.subarray(1));
+    onShare(Math.min(1, (at + kPiece) / data.length));
   }
   return null;
 }
@@ -80,7 +81,7 @@ async function giveCable(cable: Cable, data: Uint8Array): Promise<string | null>
 export async function putStored(to: string | Cable, next: Image): Promise<Image> {
   let back: Image;
   try {
-    const data = new Uint8Array(next.data), why = await (typeof to === 'string' ? giveWifi(to, data) : giveCable(to, data));
+    const data = new Uint8Array(next.data), why = await (typeof to === 'string' ? giveWifi(to, data) : giveCable(to, kPut, data));
     if (why !== null) throw new Error(t('store.refused', { error: why }));
     back = await stored(to);
   } catch (e) { throw e instanceof NoAnswer ? new NoAnswer(t('store.putLost'), true) : e; }   // дошла ли замена, неизвестно

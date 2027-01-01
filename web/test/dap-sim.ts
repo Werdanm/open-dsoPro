@@ -410,6 +410,22 @@ export async function start(signal: string | null = 'sine', port = 0, own = fals
   async function serve(q: IncomingMessage, r: ServerResponse) {
     if (!own) { r.destroy(); return; }                       // у wireless-esp8266-dap страницы нет
     if (q.url === '/') { r.setHeader('Content-Type', 'text/html; charset=utf-8'); r.end(readFileSync(resolve(import.meta.dirname, '../dist/scope.html'))); return; }
+    if (net.away && net.away--) { r.destroy(); return; }
+    if (q.url!.startsWith('/api/') && q.headers.origin && q.headers.origin !== `http://${q.headers.host}`) {   // сюда и странице с диска нельзя, даже с галочкой
+      r.writeHead(403).end('The request is not from this page');
+      return;
+    }
+    if (q.url === '/api/board' && q.method === 'POST') {
+      for (let i = 0; sockets.size && i < 30; i++) await new Promise(ok => setTimeout(ok, 50));   // страница только что отключилась
+      if (sockets.size) { r.writeHead(409).end('The scope is being controlled by another program'); return; }
+      const parts: Buffer[] = [];
+      for await (const d of q) parts.push(d);
+      const all = Buffer.concat(parts), cut = store.cut === 'POST';
+      if (cut) { store.cut = ''; if (net.mute) net.take(all); r.destroy(); return; }   // mute: файл дошёл целиком, потерян только ответ
+      const why = net.take(all);
+      r.writeHead(why ? 400 : 200).end(why ?? 'ok');
+      return;
+    }
     if (q.url === '/api/net' && q.method === 'POST') {
       const parts: Buffer[] = [];
       for await (const d of q) parts.push(d);

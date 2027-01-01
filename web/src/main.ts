@@ -4,10 +4,11 @@ import { type Key, kHeight, kKeys, kWidth, Scope } from './scope.ts';
 import { copySpi, haltAtStart, keyEmpty, letRun, restoreSpi, sameDevice, type SpiCopy, StillHeld } from './stock.ts';
 import { crc32, type Image, inspect, installed, installOverStock, interrupted, moreRam, parseImage, parseStock, restoreFlash, update } from './flash.ts';
 import { NoAnswer, NoStore, putStored, stored } from './store.ts';
+import { parseBoard, renew } from './board.ts';
 import { FilePanel, save as saveFile } from './files.ts';
 import { Painter } from './screen.ts';
 import { bind, decimal, type Lang, put, setLang, t } from './lang.ts';
-import { type Cable, choosePort, openUsb, type Port, usbWorks } from './usb.ts';
+import { type Cable, choosePort, openUsb, type Port, samePort, usbWorks } from './usb.ts';
 import { asker, type Ask, type Check, check, join, kPowers, kUsualPower, type Net, NoNet, poor, reason, scan, type Step, tryPower, tunePower } from './wifi.ts';
 import { readVariant2 } from './transfer/image.ts';
 
@@ -87,7 +88,7 @@ async function dial(attach = (dap: Dap) => dap.connect()) {
   const address = host.value.trim(), usb = port;
   if (!usb && !/^[\w.-]+$/.test(address)) throw new Error(t('error.badAddress'));
   if (usb) await loading;                                    // порт могли открыть, чтобы прочитать прошивку из ESP32
-  const dap = await (usb ? Dap.over(async () => cable = await openUsb(usb)) : Dap.open(address));
+  const dap = await (usb ? Dap.over(async () => cable = await openUsb(port = await samePort(usb))) : Dap.open(address));
   try { await attach(dap); } catch (e) { dap.close(); throw e; }
   if (usb) return dap;
   try { localStorage.setItem(kHostKey, address); } catch { /* хранилище запрещено: адрес просто не запомнится */ }
@@ -278,21 +279,27 @@ let spiSaved = false;                                        // файл это�
 let flashCopy: Uint8Array | null = null, flashSaved = false; // то же про копию внутренней flash
 const title = (b: { version: string; id: string }) => t('firmware.build', { version: b.version, id: b.id });
 
+/** Прибор или плату сейчас занимает другая операция. netBusy здесь потому, что подбор мощности может оборвать связь посреди записи. */
+const busy = () => opening || flashing || netBusy;
+let missed = false;                                          // раздел открыли, пока было занято: показать его, когда освободится
+
 function lockButtons() {
   connect.disabled = opening || flashing;
   host.disabled = opening || flashing || !!link;
   byUsb.disabled = opening || flashing;
   byUsb.hidden = !usbWorks || !!link;
   document.body.dataset.link = opening || flashing ? 'busy' : link ? 'on' : 'off';
-  pick.disabled = replace.disabled = flashing || opening;
-  updateButton.disabled = opening || flashing || !image;
-  spiButton.disabled = opening || flashing;
+  pick.disabled = flashing || opening;
+  replace.disabled = busy();
+  updateButton.disabled = busy() || !image;
+  spiButton.disabled = busy();
   spiCheck.disabled = flashing || !spi;
-  var2.disabled = opening || flashing;
+  var2.disabled = busy();
   var2Check.disabled = flashing || !flashCopy;
-  $<HTMLButtonElement>('spiBack').disabled = $<HTMLButtonElement>('flashBack').disabled = opening || flashing;
-  installButton.disabled = opening || flashing || !image;
+  $<HTMLButtonElement>('spiBack').disabled = $<HTMLButtonElement>('flashBack').disabled = busy();
+  installButton.disabled = busy() || !image;
   lockNet();
+  if (missed && !busy()) { missed = false; setTimeout(() => { void showFirmware(); void showNet(); }); }
 }
 
 const replace = $<HTMLButtonElement>('replace'), replaceFile = $<HTMLInputElement>('replaceFile');
@@ -310,7 +317,7 @@ async function withBoard<T>(address: string, work: (at: string | Cable) => Promi
   if (!port) return work(storeAt(address));
   if (cable?.isOpen) return work(cable);
   let own: Cable;
-  try { own = await openUsb(port); } catch (e) { throw new NoAnswer((e as Error).message); }
+  try { own = await openUsb(port = await samePort(port)); } catch (e) { throw new NoAnswer((e as Error).message); }
   try { return await work(own); } finally { own.close(); }
 }
 const sentence = (s: string) => /[.!?…]$/.test(s) ? s : `${s}.`;
@@ -363,14 +370,16 @@ function loadStored() {
 async function showFirmware() {
   if (tab !== 'firmware' && tab !== 'stock') return;
   await loadStored();
-  if (tab === 'firmware') void showCurrent();
+  if (tab !== 'firmware') return;
+  await showBoard();
+  void showCurrent();
 }
 
 replace.onclick = () => { replace.blur(); replaceFile.click(); };
 replaceFile.onchange = async () => {
   const picked = replaceFile.files?.[0];
   replaceFile.value = '';
-  if (!picked || flashing || opening) return;
+  if (!picked || busy()) return;
   const address = host.value.trim(), bar = $<HTMLProgressElement>('storeProgress');
   flashing = true;
   lockButtons();
@@ -452,7 +461,7 @@ async function quiet(old: NonNullable<typeof link>): Promise<Dap | null> {
 }
 
 async function flash(next: Image) {
-  if (flashing || opening) return;
+  if (busy()) return;
   flashing = true;                                           // до первого ожидания: второе нажатие запустило бы второе обновление
   lockButtons();
   updateButton.blur();
@@ -502,7 +511,7 @@ async function flash(next: Image) {
 const tellSpi = line($('spiStatus'));
 
 async function saveSpi() {
-  if (flashing || opening) return;
+  if (busy()) return;
   flashing = true;
   spi = null;
   spiSaved = false;
@@ -567,7 +576,7 @@ spiFile.onchange = async () => {
 const tellVar = line($('varStatus'));
 
 async function grab2() {
-  if (flashing || opening) return;
+  if (busy()) return;
   flashing = true;
   flashCopy = null;
   flashSaved = false;
@@ -621,7 +630,7 @@ const tellBack = line($('backStatus'));
 
 /** Остановить прибор, записать в него, отпустить. Что получилось, говорит write. */
 async function restore(what: () => string, write: (dap: Dap, progress: (share: number) => void) => Promise<() => string>) {
-  if (flashing || opening) return;
+  if (busy()) return;
   flashing = true;
   lockButtons();
   const old = link;
@@ -693,8 +702,9 @@ for (const p of kPowers) {
 }
 
 function lockNet() {
-  const no = netBusy || opening || flashing;
-  for (const id of ['netUsb', 'netJoin', 'netScan', 'netCheck', 'powerTry']) $<HTMLButtonElement>(id).disabled = no;
+  const no = busy();
+  for (const id of ['boardUsb', 'boardPick', 'netUsb', 'netJoin', 'netScan', 'netCheck', 'powerTry']) $<HTMLButtonElement>(id).disabled = no;
+  $<HTMLButtonElement>('boardPick').disabled ||= !net?.build;
   $<HTMLButtonElement>('netCheck').disabled ||= !net?.connected;
   $<HTMLButtonElement>('powerAuto').disabled = no || !net?.connected;
   power.disabled = no;
@@ -702,7 +712,7 @@ function lockNet() {
 
 /** Поговорить с платой о сети. Ошибку получает say. */
 async function withNet(say: typeof tellNet, work: (ask: Ask) => Promise<void>) {
-  if (netBusy || opening || flashing) return;
+  if (busy()) return;
   const alone = port && !cable?.isOpen;                      // порт открываем сами: подключение в это время начинать нельзя
   netBusy = true;
   if (alone) opening = true;
@@ -734,12 +744,13 @@ function takeNet(next: Net) {
 }
 
 async function showNet() {
-  if (tab !== 'settings' || netBusy || opening || flashing) return;
+  if (tab !== 'settings') return;
   netCard.hidden = !port && !served && !usbWorks;
   $('netNeedsUsb').hidden = !!port || served;
   if (netCard.hidden) return;
   if (!port && !served) { hideNet(); tellNet(() => t('net.needsUsb')); return; }
   if (!net) tellNet(() => t('net.reading'));
+  if (busy()) { missed = true; return; }
   await withNet(tellNet, async ask => {
     const now = await ask('state');
     takeNet(now);
@@ -804,12 +815,75 @@ $('powerTry').onclick = () => {
   });
 };
 
+// ---- прошивка самой платы: board.ts
+const tellBoard = line($('boardNow')), tellRenew = line($('boardStatus')), boardFile = $<HTMLInputElement>('boardFile');
+
+async function showBoard() {
+  const reach = !!port || served;
+  $('boardCard').hidden = !reach && !usbWorks;
+  $('boardUsb').hidden = reach;
+  $('boardPick').hidden = !reach;
+  if (!reach) { tellBoard(() => t('board.needsUsb')); return; }
+  if (!net) {
+    tellBoard(() => t('net.reading'));
+    if (busy()) { missed = true; return; }
+    await withNet(tellBoard, async ask => takeNet(await ask('state')));
+  }
+  const now = net;
+  if (now) tellBoard(() => now.build ? t('board.now', { version: title({ version: now.version, id: now.build }) }) : t('board.old'), !now.build);
+  lockNet();
+}
+$('boardUsb').onclick = async () => { if (!opening && !flashing && await pickPort()) void showFirmware(); };
+$('boardPick').onclick = () => { $('boardPick').blur(); boardFile.click(); };
+boardFile.onchange = async () => {
+  const picked = boardFile.files?.[0], was = net;
+  boardFile.value = '';
+  if (!picked || !was || busy()) return;
+  const bar = $<HTMLProgressElement>('boardProgress');
+  flashing = true;
+  lockButtons();
+  try {
+    const next = parseBoard(new Uint8Array(await picked.arrayBuffer())), name = title({ version: next.version, id: next.build });
+    if (!confirm(t(next.build === was.build ? 'board.confirmSame' : 'board.confirm', { version: name }))) return;
+    await loading;                                           // чтение могло открыть порт
+    const old = link;
+    if (old) {                                               // прибор отпустить: плата перезапустится
+      const dap = await quiet(old);
+      if (!port) dap?.close();
+      say(() => t('status.notConnected'));
+    }
+    bar.hidden = false;
+    bar.removeAttribute('value');                            // по Wi-Fi браузер не говорит, сколько отправлено
+    tellRenew(() => t('board.sending'));
+    asked32 = '';                                            // вместе с платой сменится и вложенная прошивка осциллографа, даже если ответ потеряется
+    if (!byHand) image = null;
+    noImage(() => t('store.reading'));
+    const now = await withBoard(host.value.trim(), at => renew(at, next, {
+      onShare: share => { bar.value = share; },
+      onWait: () => { bar.removeAttribute('value'); tellRenew(() => t('board.restarting')); },
+      reopen: async () => openUsb(port = await samePort(port!), 3000),
+    }));
+    takeNet(now);
+    const fine = now.build === next.build;
+    tellRenew(() => fine ? t('board.done', { version: name }) + (served ? ` ${t('board.reload')}` : '') : t('board.back', { version: title({ version: now.version, id: now.build }) }), !fine);
+  } catch (e) {
+    net = null;
+    tellRenew(() => (e as Error).message, true);
+  } finally {
+    if (!link) cable?.close();
+    flashing = false;
+    bar.hidden = true;
+    lockButtons();
+    void showFirmware();
+  }
+};
+
 // ---- установка поверх стока
 const tellInstall = line($('installStatus'));
 
 /** copy: проверенная копия SPI-флеш этого прибора, если её сняли до установки. */
 async function install(next: Image, copy: SpiCopy | null) {
-  if (flashing || opening) return;
+  if (busy()) return;
   installButton.blur();
   if (!flashSaved && !confirm(t('install.noCopy'))) return;
   if (!confirm(t('install.confirm', { version: title(next) }))) return;

@@ -26,7 +26,7 @@ their files are on the Actions tab, under Artifacts: these need a sign-in and ar
 - `dsopro-firmware.bin`: the scope firmware separately. It is put into the ESP32 from the page, see below.
 - `scope.html`: the page separately, there is no firmware inside. Needed only to open it from the computer.
 
-If the port doesn't appear, reconnect USB with BOOT held down as well. Updating the ESP32 over Wi-Fi is not available yet.
+If the port doesn't appear, reconnect USB with BOOT held down as well. Later the board is [updated from the page](#updating-the-esp32-itself).
 
 ## The scope firmware in the ESP32
 
@@ -39,6 +39,20 @@ The board keeps one scope firmware for the “Firmware” and “Stock” sectio
 - Address: `http://dsopro.local/firmware.bin`, GET returns the firmware, POST replaces it. The built-in one is sent compressed, so save it with `curl --compressed`. Other sites are refused by the same rule as for controlling the scope.
 
 Verified on an ESP32-C3 on 31.12.2026: reading, replacing, an interrupted replacement, the refusal of other sites, and updating the board itself with the Wi-Fi settings kept. The firmware from the ESP32 was installed on the scope over stock the same day. Switching the power off during a replacement has not been verified.
+
+## Updating the ESP32 itself
+
+Section “Firmware” of the page, “Firmware of the ESP32 itself”: choose `esp32c3-full.bin` from a release (or `firmware.bin` from `esp32/.pio/build/c3`). Over Wi-Fi from the page served by the board,
+or over USB from a page opened from a file. The cable can stay in the scope, the Wi-Fi settings are kept. The bootloader and the flash layout don't change.
+
+- The file goes to the second place in the flash, the old firmware stays. An interrupted or damaged write won't start: the board checks the SHA-256 of the whole file.
+- After the restart the new firmware is on trial until someone reaches the board: the page does that by itself, `scope.py` counts too. If nobody could within 3 minutes or the board restarted, the old one comes back. While the scope is being controlled, the board doesn't restart by itself.
+  So don't unplug the board during that time.
+- While another program controls the scope, the board refuses to update over Wi-Fi. A page opened from a file can't do it over Wi-Fi even with the checkbox on `/wifi`.
+- Verified on an ESP32-C3 on 01.01.2027: writing takes 5–10 s over Wi-Fi and 11 s over USB, the restart up to 5 s. An interrupted write and a damaged file change nothing, a firmware
+  that crashes at startup was rolled back at once, one that nobody reached after 3 minutes. Switching the power off during the write is not verified.
+- Over USB the exchange was checked with a program, not with the page in Chrome. For now updating over Wi-Fi is more reliable: if opening the port restarts the board, the old firmware comes back.
+- A board with version 0.4 or older has to be flashed over USB once, like a new one: it can't update itself yet.
 
 ## Setting up Wi-Fi
 
@@ -62,7 +76,7 @@ In “Settings” of the page, over USB or over Wi-Fi (except a page opened from
 - “Transmit power”, usually 8.5 dBm. ⚠ **More is not better:** some cheap boards have a poor antenna, and at full power their network isn't visible even nearby.
   On our board on 01.01.2027 the router replied in 1–6 ms at 8.5 and 11 dBm, in 11–18 ms at 13 dBm, and from 15 dBm it didn't hear the board at all.
   So a new power is first a trial: the page compares the link before and after and goes back if it got worse. If the board disappeared, it goes back by itself in 30 seconds.
-- “Tune automatically”: the page goes up from 5 dBm until the link gets worse, and of equally good values takes the one closest to the usual. Takes up to a minute.
+- “Tune automatically”: the page goes up from 5 dBm until the link gets worse, and of equally good values takes the one closest to the usual. Usually up to a minute, longer if the board dropped off the network at some power.
   If the router doesn't answer such requests, tuning is impossible and the power stays as it was.
 
 ## Over USB
@@ -89,6 +103,8 @@ Large recordings gain little: the wires to the scope are the limit.
 
 - **One program controls the scope,** over Wi-Fi or USB. A second tab, a phone or `scope.py` is refused until the first one is closed.
 - **There is no password protection.** Anyone connected to the same Wi-Fi network can control the scope. The password of the `open-dsoPro` network is the same on all boards.
+  ⚠ **They can also write their own firmware to the ESP32 and learn your Wi-Fi password from it.** The mark in the file protects from a mistake, not from malice. Anyone near the board can do the same while it runs `open-dsoPro`:
+  during the first setup or when the home network is gone. So connect the board to a network where you trust everyone, or to a guest one. Other sites in the browser can't do this.
 - **The board doesn't let other sites in.** To the browser, a page opened as a file from disk is no different from another site, so it doesn't work either.
   It can be allowed with a checkbox on `/wifi`: this is needed only if you open `scope.html` from the computer and not from the board. But then any site open in the browser will be able to control the scope, erase its firmware and replace the one in the ESP32.
 - By a name like `dsopro.lan`, which some routers assign, the page opens but cannot control the scope: use `dsopro.local` or the IP.

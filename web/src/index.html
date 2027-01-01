@@ -240,6 +240,18 @@
       <p id="storeStatus" role="status"></p>
       <p class="hint" data-i18n="page.replacingDoesNotTouch"></p>
     </div>
+    <div class="card stack" id="boardCard" hidden>
+      <h3 data-i18n="board.title"></h3>
+      <p id="boardNow"></p>
+      <div class="row">
+        <button id="boardUsb" data-i18n="board.byUsb"></button>
+        <button id="boardPick" data-i18n="board.pick"></button>
+        <input id="boardFile" type="file" accept=".bin" hidden>
+      </div>
+      <progress id="boardProgress" max="1" hidden></progress>
+      <p id="boardStatus" role="status"></p>
+      <p class="hint" data-i18n="board.hint"></p>
+    </div>
   </section>
 
   <section id="page-stock" role="tabpanel" aria-labelledby="tab-stock" class="stack" style="max-width: 720px" hidden>

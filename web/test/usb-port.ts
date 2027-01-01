@@ -10,13 +10,14 @@ export interface FakePort extends Port {
   busy: boolean;                                             // прибором управляет другой
   deaf: number;                                              // сколько приветствий пропустить: плата ещё запускается
   mute: number;                                              // через сколько кусков прошивки плата замолчит, -1: никогда
+  leaves: boolean;                                           // порт при перезапуске платы пропадает
   tail: boolean;                                             // начать с хвоста чужого кадра
   gone(): void;                                              // плата отдала прибор
   unplug(): void;
 }
 
 export function usbPort(address: string, store?: Fake['store'], net?: NetSim): FakePort {
-  let coming: Buffer | null = null, done = 0;
+  let coming: Buffer | null = null, done = 0, board = Buffer.alloc(0), got = 0, lost = false;
   let readable: ReadableStream<Uint8Array> | null = null, writable: WritableStream<Uint8Array> | null = null;
   let out: ReadableStreamDefaultController<Uint8Array> | null = null, ws: WebSocket | null = null, ready: Promise<unknown> = Promise.resolve();
   const text = new TextEncoder().encode('network: 192.168.1.50\r\n');
@@ -61,6 +62,19 @@ export function usbPort(address: string, store?: Fake['store'], net?: NetSim): F
       done += b.copy(coming, at, 9);
       if (done === total) { if (store!.spoil) coming[3000] ^= 1; store!.put = coming; coming = null; }
       reply(7, 0);
+    } else if (body[0] === 9) {
+      if (!ws) { reply(5, 0); return; }
+      const b = Buffer.from(body), total = b.readUInt32LE(1), at = b.readUInt32LE(5);
+      if (!at) {
+        if (b.toString('latin1', 9 + 0x120, 9 + 0x128) !== 'dsoEsp32') { reply(9, 1, ...Buffer.from('Not a firmware of this board')); return; }
+        board = Buffer.alloc(total);
+        got = 0;
+      }
+      if (at !== got) { reply(9, 1, ...Buffer.from('did not arrive whole')); return; }
+      got += b.copy(board, at, 9);
+      const why = got === total ? net!.take(board) : null;
+      reply(9, why ? 1 : 0, ...Buffer.from(why ?? ''));
+      if (got === total && !why) { release(); fake.deaf = net!.away; net!.away = 0; if (fake.leaves) { lost = true; fake.unplug(); } }   // перезапуск
     } else if (body[0] === 8) {
       if (!ws) { reply(5, 0); return; }
       const { ok, text } = net!.hear(new TextDecoder().decode(body.subarray(1)), true);
@@ -68,10 +82,11 @@ export function usbPort(address: string, store?: Fake['store'], net?: NetSim): F
     } else if (body[0] === 4) { fake.log.push('bye'); release(); }
   };
   const fake: FakePort = {
-    log: [], busy: false, deaf: 0, mute: -1, tail: false,
+    log: [], busy: false, deaf: 0, mute: -1, leaves: false, tail: false,
     get readable() { return readable; },
     get writable() { return writable; },
     async open() {
+      if (lost) throw new DOMException('The device has been lost.', 'NetworkError');   // после переподключения нужен новый объект
       if (readable) throw new DOMException('The port is already open.', 'InvalidStateError');
       const frames = new Frames();
       let last = Promise.resolve();

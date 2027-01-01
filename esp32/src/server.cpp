@@ -102,6 +102,7 @@ void browser(int s) {
     }
     const std::string_view key = admit(s, request);
     if (key.empty() || !greet(s, key)) return;
+    reached();
     drop(request.size());
     patience(s, 0);
     for (;;) {
@@ -133,6 +134,7 @@ void openocd(int s) {
     drop(12);
     patience(s, 0);
     if (!sendAll(s, hello, sizeof hello)) return;
+    reached();
     for (;;) {
         if (have && in[0] == dap::kEnvelope) {
             const dap::Letter l = dap::letter(in, have);
@@ -226,7 +228,9 @@ void listenTask(void*) {
 
 // ---- USB
 constexpr uint32_t kTailMs = 100;                            // кадр приходит за миллисекунды: не пришёл хвост, значит его и не будет
-constexpr uint32_t kSilentMs = 10'000;                       // страница напоминает о себе каждые 2 с, фоновую вкладку браузер придерживает
+// Страница напоминает о себе каждые 2 с. Но давно скрытую вкладку браузер будит раз в минуту, а открытый вопрос confirm() останавливает её
+// совсем: тогда прибор могут забрать по Wi-Fi. Запись в него при этом не идёт, во время неё команды следуют одна за другой.
+constexpr uint32_t kSilentMs = 10'000;
 constexpr uint32_t kUnplugMs = 500;                          // isPlugged() на миг пропадает и на исправном кабеле
 TaskHandle_t usbTask = nullptr;
 uint8_t usbIn[usb::kMost + usb::kAround], usbOut[usb::kMost + usb::kAround];
@@ -251,6 +255,7 @@ void usbHear(const uint8_t* d, size_t n) {
         case usb::kHello: {
             usbLeave();                                       // страницу перезагрузили: начать с чистого листа
             bool mine = take(Owner::Usb);
+            reached();
             for (int i = 0; !mine && i < 20; ++i) { delay(50); mine = take(Owner::Usb); }   // прошлая могла уходить с Wi-Fi
             Serial.setTxTimeoutMs(100);
             usbTell(usb::kHello, !mine);
@@ -275,13 +280,14 @@ void usbHear(const uint8_t* d, size_t n) {
             usbSend(10 + p.size);
             break;
         }
-        case usb::kPut: {
+        case usb::kPut: case usb::kBoard: {
             if (owner != Owner::Usb) { usbTell(usb::kGone, 0); break; }
             if (n < 9) break;
-            static uint32_t ticket = 0;
-            const char* const why = putScopePiece(ticket, dap::u32(d + 1), dap::u32(d + 5), d + 9, n - 9);
+            static uint32_t tickets[2] = {};
+            const bool board = d[0] == usb::kBoard;
+            const char* const why = (board ? putBoardPiece : putScopePiece)(tickets[board], dap::u32(d + 1), dap::u32(d + 5), d + 9, n - 9);
             const size_t k = why ? strlen(why) : 0;
-            usbOut[4] = usb::kPut;
+            usbOut[4] = d[0];
             usbOut[5] = why != nullptr;
             if (k) memcpy(usbOut + 6, why, k);
             usbSend(2 + k);
@@ -333,5 +339,11 @@ void startDapServer() {
     xTaskCreate(usbLoop, "dap-usb", 8192, nullptr, 5, &usbTask);
     Serial.onEvent(ARDUINO_HW_CDC_RX_EVENT, [](void*, esp_event_base_t, int32_t, void*) { xTaskNotifyGive(usbTask); });
 }
+bool holdScope() {
+    bool mine = take(Owner::Net);
+    for (int i = 0; !mine && i < 30; ++i) { usbYield = true; delay(50); mine = take(Owner::Net); }   // страница только что отключилась
+    return mine;
+}
+void freeScope() { release(); }
 bool dapBusy() { return owner != Owner::None; }
 bool keyPressed() { return asked.exchange(false); }

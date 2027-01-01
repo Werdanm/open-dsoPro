@@ -11,7 +11,8 @@ import { copySpi, haltAtStart, keyEmpty, letRun, sameDevice, restoreSpi, StillHe
 import { NoAnswer, NoStore, putStored, stored } from '../src/store.ts';
 import { type Key, Scope, unpack } from '../src/scope.ts';
 import { type Chip, start, type Fake } from './dap-sim.ts';
-import { frame, Frames, openUsb } from '../src/usb.ts';
+import { again, frame, Frames, openUsb } from '../src/usb.ts';
+import { parseBoard, renew } from '../src/board.ts';
 import { type Ask, asker, check, join, Lost, poor, scan, type Step, tryPower, tunePower, worse } from '../src/wifi.ts';
 import { usbPort } from './usb-port.ts';
 
@@ -829,6 +830,16 @@ test('Wi-Fi платы: сеть по USB, мощность на пробу', as
     await assert.rejects(tune(web), /не ответил ни на одной/);
     assert.deepEqual([tried(), net.kept, net.power], [[20, 34, 44, 52], 60, 60]);
     net.mute = false;
+    net.power = net.kept = 34;
+    net.lost = p => p === 20 || p > 44 ? 20 : 0;             // на 5 дБм выпала из сети, а вернулась не сразу: остальные проверять после этого
+    assert.equal(await tune(web), 34);
+    assert.deepEqual([tried(), seen.map(s => !!s.check), net.kept, net.connected], [[20, 34, 44, 52], [false, true, true, false], 34, true]);
+    await tune(web);
+    net.trialMs = -1;                                        // проба кончилась раньше, чем её подтвердили
+    net.lost = () => 0;
+    await assert.rejects(tryPower(web, 44, fast), /уже закончилась/);
+    assert.equal(net.kept, 34);
+    net.trialMs = 30_000;
     let away = 0;                                            // на 11 дБм страница потеряла плату, та вернулась сама
     net.lost = () => 0;
     assert.equal(await tune(async c => {
@@ -842,6 +853,80 @@ test('Wi-Fi платы: сеть по USB, мощность на пробу', as
     await assert.rejects(web('power 84'), /No such/);
     fake.close();
     await assert.rejects(web('state'), /не отвечает/);
+  } finally { fake.close(); }
+});
+
+/** Похоже на прошивку ESP32-C3: заголовок, одна часть, паспорт, номер сборки. full: как esp32c3-full.bin. */
+function boardFile(build: number, full = false) {
+  const body = 80_000, end = (24 + 8 + body + 16 & ~15) + 32, d = Buffer.alloc(end, 7);
+  d.set([0xE9, 1]);
+  d.writeUInt16LE(5, 12);
+  d.writeUInt32LE(body, 28);
+  d.writeUInt32BE(build, 176);
+  d.write('dsoEsp320.5\0\0\0\0\0', 0x120, 'latin1');
+  if (!full) return new Uint8Array(d);
+  const all = Buffer.alloc(0x10000 + end, 0xFF);
+  all.set([0xE9], 0);
+  all.set([0xAA, 0x50], 0x8000);
+  all.set(d, 0x10000);
+  return new Uint8Array(all);
+}
+
+test('USB: порт после переподключения платы', () => {
+  const [a, b, c] = [1, 2, 3].map(() => usbPort(''));
+  assert.equal(again(a, [b, a]), a);
+  assert.equal(again(a, [b]), b);
+  assert.equal(again(a, [b, c]), a);                         // неясно, какой из них наш: скажет ошибка открытия
+  assert.equal(again(a, []), a);
+});
+
+test('прошивка ESP32: какой файл годится', () => {
+  const good = boardFile(0x12345678), next = parseBoard(good);
+  assert.deepEqual([next.version, next.build, next.data.length], ['0.5', '12345678', good.length]);
+  assert.deepEqual(parseBoard(boardFile(0x12345678, true)), next);
+  assert.deepEqual(parseBoard(new Uint8Array([...good, 255, 255])), next);   // хвост лишний
+  assert.throws(() => parseBoard(good.slice(0, -1)), /не целый/);
+  assert.throws(() => parseBoard(firmwareFile(70_000, '0.4', 1)), /не прошивка ESP32/);   // перепутали с прошивкой осциллографа
+  for (const at of [0, 12, 0x120]) { const d = good.slice(); d[at] ^= 1; assert.throws(() => parseBoard(d), /не прошивка ESP32/); }
+  assert.throws(() => parseBoard(new Uint8Array(10)), /не прошивка ESP32/);
+});
+
+test('прошивка ESP32: обновление по Wi-Fi и USB, возврат прежней', async () => {
+  const fake = await start(null, 0, true), { net } = fake, port = usbPort(`ws://127.0.0.1:${fake.port}/`, fake.store, net), at = `127.0.0.1:${fake.port}`;
+  let share = 0, waits = 0, opened = 0;
+  const how = { onShare: (s: number) => { share = s; }, onWait: () => { waits++; }, reopen: () => { opened++; return openUsb(port, 1000); }, every: 30, waitMs: 3000 };
+  try {
+    assert.equal((await renew(at, parseBoard(boardFile(1)), how)).build, '00000001');
+    net.spoilt = true;
+    assert.equal((await renew(at, parseBoard(boardFile(2)), how)).build, '00000001');   // вернулась прежняя
+    net.spoilt = false;
+    const dap = await Dap.open('127.0.0.1', fake.port);      // прибором управляют
+    await assert.rejects(renew(at, parseBoard(boardFile(3)), how), /being controlled/);
+    for (const origin of ['http://evil.com', 'null']) {      // и странице с диска
+      const r = await fetch(`http://${at}/api/board`, { method: 'POST', body: boardFile(3), headers: { origin } });
+      assert.deepEqual([r.status, net.build], [403, '00000001']);
+    }
+    dap.close();
+    await sleep(100);
+    for (const leaves of [false, true]) {                    // порт пережил перезапуск; пропал и появился
+      port.leaves = leaves;
+      const cable = await openUsb(port), next = usbPort(`ws://127.0.0.1:${fake.port}/`, fake.store, net), build = leaves ? 5 : 4;
+      assert.equal((await renew(cable, parseBoard(boardFile(build)), { ...how, reopen: () => { opened++; return openUsb(again(port, [next]), 1000); } })).build, `0000000${build}`);
+      assert.deepEqual([share, opened, cable.isOpen], [1, leaves ? 1 : 0, !leaves]);
+      cable.close();
+      await sleep(100);
+    }
+    fake.store.cut = 'POST';                                 // ответ потерялся, а файл дошёл
+    net.mute = true;
+    assert.equal((await renew(at, parseBoard(boardFile(7)), how)).build, '00000007');
+    fake.store.cut = 'POST';                                 // файл дошёл не целиком
+    net.mute = false;
+    await sleep(2100);                                       // плата работает давно, а не только что запустилась
+    await assert.rejects(renew(at, parseBoard(boardFile(8)), how), /не целиком/);
+    assert.equal(net.build, '00000007');
+    net.take = d => { net.build = 'ffffffff'; net.away = 1e6; return d.length ? null : ''; };
+    await assert.rejects(renew(at, parseBoard(boardFile(6)), { ...how, waitMs: 300 }), /не отвечает/);
+    assert.equal(waits, 7);
   } finally { fake.close(); }
 });
 

@@ -6,11 +6,15 @@
 #include <Preferences.h>
 #include <WiFi.h>
 #include <atomic>
+#include <esp_app_desc.h>
 #include <esp_http_server.h>
+#include <esp_ota_ops.h>
 #include <esp_partition.h>
 #include <ping/ping_sock.h>
 
+#include "../../src/core/version.hpp"
 #include "net.hpp"
+#include "ota.hpp"
 #include "server.hpp"
 #include "store.hpp"
 #include "usb.hpp"
@@ -19,6 +23,16 @@
 extern const uint8_t pageStart[] asm("_binary__pio_scope_html_gz_start"), pageEnd[] asm("_binary__pio_scope_html_gz_end");
 extern const uint8_t scopeStart[] asm("_binary__pio_firmware_bin_gz_start"), scopeEnd[] asm("_binary__pio_firmware_bin_gz_end");
 extern const uint8_t setupStart[] asm("_binary_src_setup_html_start"), setupEnd[] asm("_binary_src_setup_html_end");
+
+// Паспорт прошивки на известном месте файла: по нему страница и плата отличают свою. Версию из него читает netState,
+// и поэтому компоновщик его не выбрасывает.
+extern const ota::Passport passport;
+__attribute__((section(".rodata_custom_desc"), used)) const ota::Passport passport = [] {
+    ota::Passport p{};
+    for (int i = 0; i < 8; ++i) { p.magic[i] = ota::kMagic[i]; p.version[i] = dso::kVersion[i]; }
+    return p;
+}();
+extern "C" bool verifyRollbackLater() { return true; }        // иначе библиотека признала бы новую прошивку годной сразу при запуске
 
 namespace {
 constexpr char kName[] = "dsopro", kOwnNet[] = "open-dsoPro", kOwnPassword[] = "dsopro123";   // пароль описан в документации
@@ -111,10 +125,12 @@ esp_err_t json(httpd_req_t* r, const std::string& s) {
 }
 
 esp_err_t getSetup(httpd_req_t* r) {
+    reached();
     httpd_resp_set_type(r, "text/html; charset=utf-8");
     return httpd_resp_send(r, reinterpret_cast<const char*>(setupStart), setupEnd - setupStart);
 }
 esp_err_t getPage(httpd_req_t* r) {
+    reached();
     httpd_resp_set_type(r, "text/html; charset=utf-8");
     httpd_resp_set_hdr(r, "Content-Encoding", "gzip");
     httpd_resp_set_hdr(r, "Cache-Control", "no-cache");
@@ -158,27 +174,48 @@ std::string found(int n) {
     WiFi.scanDelete();
     return s + "]";
 }
-void letScan() { if (WiFi.status() != WL_CONNECTED) { WiFi.disconnect(); delay(100); tried = millis(); } }   // во время подключения поиск не работает
+/** Начать поиск. Он идёт сам, итог забирает takeScan. Вызывать под Lock, как и её. */
+void startScan() {
+    if (scanning) return;
+    if (WiFi.status() != WL_CONNECTED) { WiFi.disconnect(); delay(100); tried = millis(); }   // во время подключения поиск не работает
+    nets = "[]";
+    scanFailed = WiFi.scanNetworks(true) == WIFI_SCAN_FAILED;
+    scanning = !scanFailed;
+}
+void takeScan() {
+    if (!scanning) return;
+    const int n = WiFi.scanComplete();
+    if (n == WIFI_SCAN_RUNNING) return;
+    scanning = false;
+    scanFailed = n < 0;
+    nets = found(n);
+}
 
-/** Всё о сети. Вызывать под Lock. */
+std::string build() {                                        // номер сборки: начало её SHA-256, оно же лежит в файле
+    char s[9];
+    const uint8_t* h = esp_app_get_description()->app_elf_sha256;
+    snprintf(s, sizeof s, "%02x%02x%02x%02x", h[0], h[1], h[2], h[3]);
+    return s;
+}
+std::atomic<bool> onTrial = false;                           // новая прошивка, с которой ещё никто не связался
+std::atomic<uint32_t> restartAt = 0;
+
+/** Всё о плате и сети. Вызывать под Lock. */
 std::string netState() {
-    if (scanning) if (const int n = WiFi.scanComplete(); n != WIFI_SCAN_RUNNING) {
-        scanning = false;
-        scanFailed = n < 0;
-        nets = found(n);
-    }
+    takeScan();
     const bool online = WiFi.status() == WL_CONNECTED;
     const auto number = [](const char* name, long v) { return ",\"" + std::string(name) + "\":" + std::to_string(v); };
     const uint32_t got = check.got;
     return "{\"ssid\":" + ws::quoted(ssid().c_str()) + ",\"connected\":" + (online ? "true" : "false") +
            ",\"ip\":" + ws::quoted(online ? WiFi.localIP().toString().c_str() : "") + ",\"why\":" + ws::quoted(online ? "" : why()) +
-           ",\"file\":" + (fromDisk ? "true" : "false") + number("rssi", online ? WiFi.RSSI() : 0) + number("power", power) + number("kept", kept) +
+           ",\"file\":" + (fromDisk ? "true" : "false") + ",\"version\":" + ws::quoted(passport.version) + ",\"build\":\"" + build() + "\"" + number("up", millis() / 1000) + number("rssi", online ? WiFi.RSSI() : 0) + number("power", power) + number("kept", kept) +
            ",\"scan\":\"" + (scanning ? "running" : scanFailed ? "failed" : "done") + "\",\"nets\":" + nets +
            ",\"ping\":{\"running\":" + (check.running ? "true" : "false") + number("sent", check.sent) + number("got", got) +
            number("ms", got ? check.sum / got : 0) + number("worst", check.worst) + "}}";
 }
 /** Перейти в другую сеть. Вызывать под Lock. */
 void change(const net::Network& to) {
+    if (scanning) { WiFi.scanDelete(); scanning = false; }
     prefs.putString("ssid", to.name.c_str());
     prefs.putString("password", to.password.c_str());
     reason = 0;
@@ -195,11 +232,14 @@ esp_err_t getWifi(httpd_req_t* r) {
 esp_err_t postScan(httpd_req_t* r) {                         // POST: с ним браузер всегда сообщает, с какого сайта запрос
     if (!ours(r)) return refuse(r);
     if (dapBusy()) return fail(r, "409 Conflict", "The scope is being controlled, a network scan would break the link");
-    Lock l;
-    letScan();
-    const int n = WiFi.scanNetworks();
-    if (n < 0) return fail(r, "503 Service Unavailable", "The network scan failed");
-    return json(r, found(n));
+    { Lock l; startScan(); }
+    for (;;) {                                                // ждать без замка: под ним отвечает и USB
+        delay(100);
+        Lock l;
+        takeScan();
+        if (scanning) continue;
+        return scanFailed ? fail(r, "503 Service Unavailable", "The network scan failed") : json(r, nets);
+    }
 }
 esp_err_t postWifi(httpd_req_t* r) {
     if (!ours(r)) return refuse(r);
@@ -260,6 +300,7 @@ bool admit(httpd_req_t* r) {
 }
 esp_err_t getScope(httpd_req_t* r) {
     if (!admit(r)) return refuse(r);
+    reached();
     httpd_resp_set_type(r, "application/octet-stream");
     httpd_resp_set_hdr(r, "Cache-Control", "no-store");
     size_t size;
@@ -278,6 +319,7 @@ esp_err_t getScope(httpd_req_t* r) {
 }
 esp_err_t postScope(httpd_req_t* r) {
     if (!admit(r)) return refuse(r);
+    reached();
     if (!scopeFlash.part) return fail(r, "500 Internal Server Error", kNoRoom);
     const size_t size = r->content_len;
     uint32_t ticket;
@@ -297,6 +339,46 @@ esp_err_t postScope(httpd_req_t* r) {
     }
     return httpd_resp_sendstr(r, "ok");
 }
+// ---- прошивка самой платы: ota.hpp
+struct OtaFlash {
+    esp_ota_handle_t h = 0;
+    const esp_partition_t* to = nullptr;
+    bool open() {
+        if (h) esp_ota_abort(h);
+        h = 0;
+        to = esp_ota_get_next_update_partition(nullptr);
+        return to && esp_ota_begin(to, OTA_WITH_SEQUENTIAL_WRITES, &h) == ESP_OK;
+    }
+    bool write(const uint8_t* d, size_t n) { return esp_ota_write(h, d, n) == ESP_OK; }
+    bool close() {                                            // esp_ota_end сверяет SHA-256 всего файла
+        const bool whole = esp_ota_end(h) == ESP_OK;
+        h = 0;
+        return whole && esp_ota_set_boot_partition(to) == ESP_OK;
+    }
+} otaFlash;
+ota::Receiver receiver(otaFlash);
+
+esp_err_t postBoard(httpd_req_t* r) {                         // странице с диска нельзя никогда: чужой сайт оставил бы плату себе
+    if (!ours(r)) return refuse(r);
+    reached();                                                // иначе библиотека не даст писать поверх прошивки, которая нужна для возврата
+    if (!holdScope()) return fail(r, "409 Conflict", "The scope is being controlled by another program");
+    struct Hold { bool on = true; ~Hold() { if (on) freeScope(); } } hold;
+    const size_t size = r->content_len;
+    uint32_t ticket = 0;
+    size_t at = 0;
+    do {
+        const size_t n = std::min(sizeof piece, size - at);
+        for (size_t have = 0; have < n;) {
+            const int k = httpd_req_recv(r, reinterpret_cast<char*>(piece) + have, n - have);
+            if (k <= 0) return ESP_FAIL;
+            have += size_t(k);
+        }
+        if (const char* const why = putBoardPiece(ticket, size, at, piece, n)) return fail(r, "400 Bad Request", why);
+        at += n;
+    } while (at < size);
+    hold.on = false;                                          // до перезапуска прибор никому
+    return httpd_resp_sendstr(r, "ok");
+}
 esp_err_t lost(httpd_req_t* r, httpd_err_code_t) {            // сюда попадает и проверка интернета, которую делает телефон
     httpd_resp_set_status(r, "302 Found");
     httpd_resp_set_hdr(r, "Location", own ? "http://192.168.4.1/wifi" : "/");
@@ -305,7 +387,20 @@ esp_err_t lost(httpd_req_t* r, httpd_err_code_t) {            // сюда поп
 }  // namespace
 
 bool fileAllowed() { return fromDisk; }
+void reached() { if (onTrial.exchange(false)) esp_ota_mark_app_valid_cancel_rollback(); }
+const char* putBoardPiece(uint32_t& ticket, size_t total, size_t at, const uint8_t* d, size_t n) {
+    ShelfLock l;
+    switch (receiver.put(ticket, total, at, d, n)) {
+        case receiver.Taken: return nullptr;
+        case receiver.Foreign: return "Not a firmware of this board";
+        case receiver.Failed: return "The firmware did not arrive whole, the old one stays";
+        case receiver.Ready: break;
+    }
+    restartAt = millis() + 500;                               // ответу надо уйти
+    return nullptr;
+}
 std::string netCommand(std::string_view c, bool cable, bool& ok) {
+    reached();
     const auto no = [&](const char* why) { ok = false; return std::string(why); };
     Lock l;
     if (c == "state") return netState();
@@ -321,23 +416,19 @@ std::string netCommand(std::string_view c, bool cable, bool& ok) {
         trial = millis();
         return netState();
     }
-    if (c == "keep") {
+    if (c.starts_with("keep ")) {
+        if (net::power(c.substr(5)) != power) return no("The trial of the transmit power is over");
         if (power != kept) prefs.putChar("power", int8_t(kept = power));
         return netState();
     }
     if (!cable) return no("Unknown command");
     if (c == "scan") {
-        if (scanning) return netState();
-        letScan();
-        nets = "[]";
-        scanFailed = WiFi.scanNetworks(true) == WIFI_SCAN_FAILED;
-        scanning = !scanFailed;
+        startScan();
         return netState();
     }
     if (c.starts_with("wifi\n")) {
         net::Network to;
         if (const char* const why = net::parse(c.substr(5), to)) return no(why);
-        if (scanning) { WiFi.scanDelete(); scanning = false; }
         change(to);
         return netState();
     }
@@ -363,10 +454,12 @@ const char* putScopePiece(uint32_t& ticket, size_t total, size_t at, const uint8
 
 void setup() {
     Serial.setRxBufferSize(usb::kMost + usb::kAround);        // лишнее порт молча теряет, а страница шлёт и не дожидаясь ответа
-    Serial.setTxBufferSize(4096);
+    Serial.setTxBufferSize(usb::kMost + usb::kAround);        // самый длинный ответ целиком: мигнёт isPlugged(), и библиотека молча обрежет то, что не влезло
     Serial.begin(115200);
     Serial.setTxTimeoutMs(0);                                 // без компьютера на USB вывод просто теряется, ждать его нельзя
     lock = xSemaphoreCreateMutex();
+    esp_ota_img_states_t state;
+    onTrial = esp_ota_get_state_partition(esp_ota_get_running_partition(), &state) == ESP_OK && state == ESP_OTA_IMG_PENDING_VERIFY;
     prefs.begin("wifi");
     fromDisk = prefs.getBool("file", false);
     if (const int p = prefs.getChar("power", net::kUsual); net::power(std::to_string(p))) power = kept = p;
@@ -400,6 +493,7 @@ void setup() {
     on("/api/scan", HTTP_POST, postScan);
     on("/api/file", HTTP_POST, postFile);
     on("/api/net", HTTP_POST, postNet);
+    on("/api/board", HTTP_POST, postBoard);
     on("/firmware.bin", HTTP_GET, getScope);
     on("/firmware.bin", HTTP_POST, postScope);
     httpd_register_err_handler(h, HTTPD_404_NOT_FOUND, lost);
@@ -407,6 +501,9 @@ void setup() {
 }
 
 void loop() {
+    if (restartAt && int32_t(millis() - restartAt) >= 0) ESP.restart();
+    // До новой прошивки никто не достучался. Пока прибором управляют, не перезапускать: его могут прошивать.
+    if (onTrial && millis() > ota::kTrialMs && !dapBusy() && onTrial.exchange(false)) esp_ota_mark_app_invalid_rollback_and_reboot();
     {
         Lock l;
         if (own) dns.processNextRequest();

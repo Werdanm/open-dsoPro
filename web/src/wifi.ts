@@ -5,6 +5,7 @@ import { type Cable, kNet } from './usb.ts';
 
 export interface Check { running: boolean; sent: number; got: number; ms: number; worst: number }
 export interface Net {
+  version: string; build: string; up: number;                // прошивка платы и сколько секунд она работает
   ssid: string; connected: boolean; ip: string; why: string;
   rssi: number;                                              // как плата слышит роутер, дБм
   power: number; kept: number;                               // мощность сейчас и записанная, в четвертях дБм
@@ -22,6 +23,7 @@ const kWhy: Record<string, Key> = {                          // плата от�
   'The network name is missing or too long': 'net.badName',
   'A Wi-Fi password has 8 to 63 characters': 'net.badPassword',
   'The board is not connected to a network': 'net.offline',
+  'The trial of the transmit power is over': 'net.trialOver',
 };
 export const reason = (s: string) => s in kWhy ? t(kWhy[s]) : s;
 const sleep = (ms: number) => new Promise<void>(ok => setTimeout(ok, ms));
@@ -82,6 +84,15 @@ export const worse = (was: Check, now: Check) => was.got > 0 && (now.sent - now.
 /** Связь плохая: теряется больше одного ответа из десяти. Роутер, который не отвечает вовсе, ни о чём не говорит. */
 export const poor = (c: Check) => c.got > 0 && (c.sent - c.got) * 10 > c.sent;
 
+/** Дождаться, пока плата вернётся в сеть: ищет она раз в 12 с. false: не вернулась. */
+async function online(ask: Ask, every: number): Promise<boolean> {
+  for (let i = 0; i < 60; i++) {
+    try { if ((await ask('state')).connected) return true; } catch (e) { if (!(e instanceof Lost)) throw e; }
+    await sleep(every);
+  }
+  return false;
+}
+
 export interface Trial { was: Check | null; now: Check | null; stays: boolean }
 /** Попробовать мощность. Хуже: вернуть прежнюю. Если связь с платой пропадёт, она через полминуты вернёт её сама. */
 export async function tryPower(ask: Ask, power: number, every = 500): Promise<Trial> {
@@ -95,8 +106,10 @@ export async function tryPower(ask: Ask, power: number, every = 500): Promise<Tr
       stays = false;                                         // плата выпала из сети
     }
   }
-  if (!stays) await ask(`power ${before.kept}`);
-  await ask('keep');
+  const last = stays ? power : before.kept;
+  if (!stays) await ask(`power ${last}`);
+  await ask(`keep ${last}`);
+  if (was && !now) await online(ask, every);
   return { was, now, stays };
 }
 
@@ -115,9 +128,9 @@ export function best(steps: Step[]): number | undefined {
 export async function tunePower(ask: Ask, onStep: (steps: Step[], next: number) => void, every = 500): Promise<number> {
   const before = await ask('state'), steps: Step[] = [];
   if (!before.connected) throw new Error(reason('The board is not connected to a network'));
-  const back = async (power: number) => {                    // плата могла пропасть: дождаться, пока она вернёт прежнюю мощность сама
+  const settle = async (power: number) => {                  // плата могла пропасть: дождаться, пока она вернёт прежнюю мощность сама
     for (let i = 0; ; i++) {
-      try { await ask(`power ${power}`); return; } catch (e) { if (!(e instanceof Lost) || i === 20) throw e; }
+      try { await ask(`power ${power}`); await ask(`keep ${power}`); return; } catch (e) { if (!(e instanceof Lost) || i === 20) throw e; }
       await sleep(every * 4);
     }
   };
@@ -130,15 +143,17 @@ export async function tunePower(ask: Ask, onStep: (steps: Step[], next: number) 
         await ask(`power ${power}`);
         await sleep(every);
         now = await check(ask, every);
-      } catch (e) { if (!(e instanceof Lost) && (await ask('state')).connected) throw e; }
+      } catch (e) { if (!(e instanceof Lost) && (await ask('state').catch(() => null))?.connected) throw e; }
       steps.push({ power, check: now });
       const top = steps.find(s => s.power === best(steps))?.check;
       if (top ? power > kUsualPower && (!now || worse(top, now)) : power >= kGiveUp) break;
+      if (now) continue;
+      await settle(before.kept);                             // выпала из сети: следующую мощность проверять, только когда вернётся
+      if (!await online(ask, every)) break;
     }
     chosen = best(steps);
-  } finally { await back(chosen ?? before.kept); }
-  for (let i = 0; !(await ask('state')).connected && i < 40; i++) await sleep(every);   // могла выпасть из сети, вернётся сама
-  await ask('keep');
+  } finally { await settle(chosen ?? before.kept); }
+  await online(ask, every);
   if (chosen === undefined) throw new Error(t('net.cannotTune'));
   return chosen;
 }

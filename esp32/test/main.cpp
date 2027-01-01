@@ -8,6 +8,7 @@
 
 #include "dap.hpp"
 #include "net.hpp"
+#include "ota.hpp"
 #include "store.hpp"
 #include "usb.hpp"
 #include "ws.hpp"
@@ -372,6 +373,40 @@ void network() {
     CHECK(net::parse(std::string(33, 'a') + "\n12345678", n) && net::parse("a\n" + std::string(64, 'b'), n) && !net::parse(std::string(32, 'a') + "\n" + std::string(63, 'b'), n));
 }
 
+void boardUpdate() {
+    struct Flash {
+        Bytes d;
+        int left = -1, opened = 0, closed = 0;
+        bool fine() { return !left ? false : (left -= left > 0, true); }
+        bool open() { ++opened; d.clear(); return fine(); }
+        bool write(const uint8_t* s, size_t n) { if (!fine()) return false; d.insert(d.end(), s, s + n); return true; }
+        bool close() { ++closed; return fine(); }
+    } f;
+    ota::Receiver r(f);
+    Bytes file(ota::kLeast + 100);
+    for (size_t i = 0; i < file.size(); ++i) file[i] = uint8_t(i * 5 + (i >> 8));
+    file[0] = 0xE9; file[12] = 5; file[13] = 0;
+    std::memcpy(&file[ota::kPassportAt], "dsoEsp320.4\0\0\0\0", 16);
+    const auto send = [&](const Bytes& b, size_t upTo = ~size_t(0)) {
+        uint32_t t = 0;
+        auto last = r.Failed;
+        for (size_t at = 0; at < b.size() && at < upTo; at += ota::kPiece)
+            if (last = r.put(t, b.size(), at, b.data() + at, std::min(ota::kPiece, b.size() - at)); last == r.Failed || last == r.Foreign) break;
+        return last;
+    };
+    CHECK(send(file) == r.Ready && f.d == file && f.closed == 1);
+    for (const size_t at : {size_t(0), size_t(12), ota::kPassportAt}) { Bytes b = file; b[at] ^= 1; CHECK(send(b) == r.Foreign); }
+    CHECK(send(Bytes(file.begin(), file.begin() + 5000)) == r.Foreign && f.opened == 1);   // чужой файл и слишком короткий flash не трогают
+    Bytes huge(ota::kMost + 1); std::copy(file.begin(), file.end(), huge.begin()); CHECK(send(huge) == r.Foreign);
+    uint32_t a = 0, b = 0;
+    const size_t n = file.size();
+    CHECK(r.put(a, n, 0, file.data(), 4096) == r.Taken && r.put(a, n, 8192, &file[8192], 4096) == r.Failed && r.put(a, n, 4096, &file[4096], 100) == r.Failed);
+    CHECK(r.put(b, n, 0, file.data(), 4096) == r.Taken && r.put(a, n, 4096, &file[4096], 4096) == r.Failed && r.put(b, n, 4096, &file[4096], 4096) == r.Taken);
+    CHECK(send(file, 8192) == r.Taken && f.closed == 1);      // оборвалась: запускать нечего
+    for (int i = 0; i < 19; ++i) { f.left = i; CHECK(send(file) == r.Failed); f.left = -1; }   // 1 + 17 кусков + проверка
+    CHECK(send(file) == r.Ready);
+}
+
 void usbFrames() {
     const auto pack = [](Bytes body) {
         Bytes out(body.size() + usb::kAround);
@@ -401,7 +436,7 @@ void usbFrames() {
 }
 
 int main() {
-    transfers(); matching(); ownCommands(); cutStream(); letters(); broken(); web(); shelf(); uploads(); network(); usbFrames();
+    transfers(); matching(); ownCommands(); cutStream(); letters(); broken(); web(); shelf(); uploads(); network(); boardUpdate(); usbFrames();
     std::printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

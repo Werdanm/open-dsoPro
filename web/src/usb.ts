@@ -29,11 +29,19 @@ export async function choosePort(): Promise<Port | null> {
   }
 }
 
+/** Тот же порт среди доступных сейчас. Если плату переподключили, браузер выдаёт новый объект, а прежний уже не открыть. */
+export const again = (old: Port, known: Port[]) => known.includes(old) || known.length !== 1 ? old : known[0];
+export const samePort = async (old: Port) => again(old, await serial?.getPorts() ?? []);
+
 const kHello = 1, kCommand = 2, kAlive = 3, kBye = 4, kGone = 5;
 export const kGet = 6, kPut = 7, kPiece = 4096;              // прошивка осциллографа внутри ESP32: store.ts
 export const kNet = 8;                                       // Wi-Fi платы: wifi.ts
+export const kBoard = 9;                                     // прошивка самой платы: board.ts
 /** Связь по USB. Кроме команд отладчика умеет спросить саму плату, осциллограф при этом не нужен. */
-export interface Cable extends Wire { ask(kind: typeof kGet | typeof kPut | typeof kNet, body: Uint8Array): Promise<Uint8Array>; }
+export interface Cable extends Wire {
+  ask(kind: typeof kGet | typeof kPut | typeof kNet | typeof kBoard, body: Uint8Array): Promise<Uint8Array>;
+  greet(ms: number): Promise<boolean>;                       // плата перезапустилась: поздороваться снова, не закрывая порт
+}
 const kMost = 8193, kAround = 8;
 const kHelloMs = 400, kGreetMs = 8000;                       // открытие порта может перезапустить плату, тогда она отвечает не сразу
 const closing = new WeakMap<Port, Promise<void>>();          // порт закрывается не мгновенно, а открыть его могут тут же
@@ -91,6 +99,7 @@ export async function openUsb(port: Port, greetMs = kGreetMs): Promise<Cable> {
     get isOpen() { return open; },
     send(bytes) { post(kCommand, bytes).catch(() => finish()); },
     close() { finish(); },
+    async greet(ms) { return await hello(ms) === false; },
     async ask(kind, body) {
       if (!open || asked.has(kind)) throw new Error(t('error.linkLost'));
       let timer;
@@ -140,15 +149,20 @@ export async function openUsb(port: Port, greetMs = kGreetMs): Promise<Cable> {
     finish();
   })();
 
-  const answer = new Promise<boolean>(ok => { greeted = ok; }), until = Date.now() + greetMs;
-  let busy: boolean | null = null;
-  while (open && busy === null && Date.now() < until) {
-    frames.clear();                                          // мог остаться хвост от прошлой страницы
-    post(kHello).catch(() => finish());
-    let timer;
-    busy = await Promise.race([answer, new Promise<null>(ok => { timer = setTimeout(() => ok(null), kHelloMs); })]);
-    clearTimeout(timer);
+  /** Поздороваться. Возвращает, занят ли прибор, null: плата молчит. */
+  async function hello(ms: number): Promise<boolean | null> {
+    const answer = new Promise<boolean>(ok => { greeted = ok; }), until = Date.now() + ms;
+    let busy: boolean | null = null;
+    while (open && busy === null && Date.now() < until) {
+      frames.clear();                                        // мог остаться хвост от прошлой страницы
+      post(kHello).catch(() => finish());
+      let timer;
+      busy = await Promise.race([answer, new Promise<null>(ok => { timer = setTimeout(() => ok(null), kHelloMs); })]);
+      clearTimeout(timer);
+    }
+    return busy;
   }
+  const busy = await hello(greetMs);
   if (!open || busy !== false) {
     finish();
     await closing.get(port);
